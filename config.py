@@ -103,6 +103,18 @@ SHOW_CLOCK      = True
 SHOW_STATS      = True
 BANNER_DURATION = 3.0
 
+# ── [v6] Multi-Object Tracking (MOT) & Spatial Fusion -------------------------
+# Cho phep nhan dien CUNG LUC nhieu nguoi (3-8) ma khong nham lan du lieu
+# QR / khuon mat / trang phuc giua tung nguoi. Xem chi tiet: tracker.py
+MOT_ENABLE             = True   # Bat/tat Multi-Object Tracker
+MOT_DETECT_INTERVAL    = 3      # Chay HOG PersonDetector cho tracker moi N frame
+MOT_MAX_TRACKS         = 8      # Gioi han so nguoi theo doi cung luc
+MOT_MAX_DISAPPEARED    = 45     # So frame toi da 1 track duoc giu khi mat dau
+MOT_IOU_THRESHOLD      = 0.25   # Nguong IoU de khop track (uu tien)
+MOT_MAX_CENTROID_DIST  = 140.0  # px — nguong fallback khop theo centroid
+MOT_DRAW_TRACKS        = False  # Mac dinh tat ve debug box track_id (bat bang phim T)
+MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung track
+
 # ── MJPEG Preview Stream Server ----------------------------------------------
 # Bat/tat tinh nang stream giao dien da xu ly ve thiet bi camera
 STREAM_ENABLE   = True
