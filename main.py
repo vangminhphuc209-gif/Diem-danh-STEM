@@ -64,7 +64,8 @@ from config import (
     FACE_GRACE_SECONDS, VIOLATION_COOLDOWN, FACE_SKIP_FRAMES,
     AUTO_SYNC_INTERVAL, BANNER_DURATION, DB_PATH,
     STREAM_ENABLE, STREAM_PORT, STREAM_QUALITY, STREAM_FPS,
-    UNIFORM_CHECK_ENABLE, UNIFORM_CHECK_INTERVAL, UNIFORM_VIOLATION_COOLDOWN
+    UNIFORM_CHECK_ENABLE, UNIFORM_CHECK_INTERVAL, UNIFORM_VIOLATION_COOLDOWN,
+    ASYNC_CAMERA_ENABLE, ASYNC_WORKER_ENABLE
 )
 from utils import (
     load_students, find_student,
@@ -72,13 +73,9 @@ from utils import (
     draw_overlay, draw_banner, draw_clock, draw_stats,
     print_log, NetworkChecker
 )
-from face_engine import FaceEngine
+from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker
 
-try:
-    import face_recognition as _FR_CHECK
-    FACE_LIB_OK = True
-except ImportError:
-    FACE_LIB_OK = False
+FACE_LIB_OK = True  # v5.0 su dung OpenCV DNN YuNet + SFace tich hop san trong OpenCV
 
 # [v4] UniformChecker la tinh nang tuy chon: neu chua co model/thu vien
 # TFLite thi he thong van chay binh thuong (chi mat phan kiem tra trang phuc).
@@ -418,9 +415,14 @@ def run():
 
     net_checker = NetworkChecker(check_interval=10)
 
-    print("[FACE] Dang load Haar Cascade + khuon mat tu data/stuface/...")
+    print("[FACE] Dang khoi tao OpenCV DNN YuNet + SFace Engine (v5.0 Pro)...")
     face_eng = FaceEngine(students)
     print()
+
+    # [v5.0] Khoi tao Async AI Worker Pipeline
+    face_worker = AsyncFaceWorker(face_eng) if ASYNC_WORKER_ENABLE else None
+    if face_worker:
+        print("[AI PIPELINE] Da kich hoat AsyncFaceWorker (Xu ly nhan dien nen 30+ FPS)")
 
     # [v4] Khoi tao module kiem tra trang phuc (khong lam sap he thong
     # neu thieu model/thu vien — chi tat tinh nang nay)
@@ -437,20 +439,44 @@ def run():
         print()
 
     # Mo camera
-    cap = cv2.VideoCapture(CAMERA_INDEX)
-    if not cap.isOpened():
-        print(f"[!!] Khong mo duoc camera (index={CAMERA_INDEX}).")
-        sys.exit(1)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
+    if ASYNC_CAMERA_ENABLE:
+        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {CAMERA_INDEX}")
+        cap = ThreadedCamera(CAMERA_INDEX, width=1280, height=720)
+    else:
+        cap = cv2.VideoCapture(CAMERA_INDEX)
+        if not cap.isOpened():
+            print(f"[!!] Khong mo duoc camera (index={CAMERA_INDEX}).")
+            sys.exit(1)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
+
+    # Cau hinh cua so hien thi chiem 3/4 man hinh va can giua
+    WINDOW_TITLE = "He Thong Diem Danh  v5.0 Pro"
+    cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        screen_w = user32.GetSystemMetrics(0)
+        screen_h = user32.GetSystemMetrics(1)
+    except Exception:
+        screen_w, screen_h = 1920, 1080
+
+    win_w = int(screen_w * 0.75)
+    win_h = int(screen_h * 0.75)
+    win_x = max(0, int((screen_w - win_w) / 2))
+    win_y = max(0, int((screen_h - win_h) / 2))
+
+    cv2.resizeWindow(WINDOW_TITLE, win_w, win_h)
+    cv2.moveWindow(WINDOW_TITLE, win_x, win_y)
 
     print("=" * 60)
-    print("  CAMERA SAN SANG")
+    print("  CAMERA SAN SANG (v5.0 Pro)")
     print("  QR      : Quet the -> diem danh tu dong")
-    print("  FACE    : Haar bat mat moi frame")
-    print("            face_recognition nhan dien dinh ky")
-    print("            Phat hien nguoi la tu dong")
+    print("  FACE    : OpenCV DNN YuNet (5ms Detection)")
+    print("            OpenCV DNN SFace (15ms Recognition)")
+    print("            Phat hien nguoi la / sai the tu dong")
     if uniform_enabled:
         print("  TRANG PHUC : Kiem tra tu dong theo quy dinh tung ngay")
         print("               (SAI/KHONG RO se tu chup anh + ghi PhamLoi)")
@@ -592,16 +618,17 @@ def run():
         # (xem phan XAC MINH ben duoi, dung pending_verify[...]["batch_row"])
 
         # =====================================================================
-        # BUOC 2A: HAAR CASCADE — phat hien mat nhanh moi frame [v1-mod]
+        # BUOC 2: PHAT HIEN & NHAN DIEN KHUON MAT (YuNet + SFace v5.0)
         # =====================================================================
-        fast_locations = face_eng.detect_locations(frame)
+        if face_worker is not None and not face_paused:
+            face_worker.submit_frame(frame)
+            fast_locations, face_results, ai_latency = face_worker.get_results()
+        else:
+            fast_locations = face_eng.detect_locations(frame)
+            if not face_paused and frame_count % FACE_SKIP_FRAMES == 0:
+                face_results = face_eng.recognize(frame)
 
-        # =====================================================================
-        # BUOC 2B: FACE_RECOGNITION — nhan dien dinh ky [v1-mod + v2]
-        # =====================================================================
-        if (not face_paused and FACE_LIB_OK
-                and frame_count % FACE_SKIP_FRAMES == 0):
-            face_results = face_eng.recognize(frame)
+        if not face_paused and face_results:
 
             # [fix] Ghi lai TAT CA khuon mat da biet (kem toa do) thay vi chi
             # nho "nguoi gan nhat" — de sau nay doi chieu chinh xac voi

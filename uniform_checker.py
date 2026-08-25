@@ -56,11 +56,11 @@ WEEKDAY_RULES = {
 
 # Hiển thị tiếng Việt
 RULE_DISPLAY = {
-    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phục dân tộc",
-    UniformRule.AO_TRANG           : "Áo trắng",
-    UniformRule.TU_DO_CO_CO        : "Tự do (phải có cổ)",
-    UniformRule.AO_DOAN            : "Áo đoàn viên",
-    UniformRule.NGHI               : "Nghỉ - Không yêu cầu",
+    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phuc dan toc",
+    UniformRule.AO_TRANG           : "Ao trang",
+    UniformRule.TU_DO_CO_CO        : "Tu do([áo có cổ])",
+    UniformRule.AO_DOAN            : "Ao doan vien",
+    UniformRule.NGHI               : "Ngay nghi",
 }
 
 # Màu hiển thị trên camera (BGR)
@@ -345,7 +345,7 @@ class UniformChecker:
         cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
 
         # Dòng 1: Quy định hôm nay
-        weekday_names = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "CN"]
+        weekday_names = ["Thu 2", "Thu 3", "Thu 4", "Thu 5", "Thu 6", "Thu 7", "CN"]
         today_name    = weekday_names[datetime.now().weekday()]
         cv2.putText(frame, f"{today_name}: {rule}",
                     (x, y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1)
