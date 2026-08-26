@@ -262,6 +262,136 @@ class PersonDetector:
             "source"    : "unknown",
         }
 
+    def extract_zones(self, frame: np.ndarray, body_box: tuple) -> dict:
+        """
+        Trích xuất phân vùng áo/quần và cắt ảnh crop ứng với từng body_box (track_id).
+        """
+        h_frame, w_frame = frame.shape[:2]
+        parsed = self._parse_body_box(body_box, w_frame, h_frame)
+        sx, sy, sw, sh = parsed["shirt_box"]
+        px, py, pw, ph = parsed["pants_box"]
+
+        shirt_crop = frame[sy:sy + sh, sx:sx + sw] if sw > 0 and sh > 0 else frame
+        pants_crop = frame[py:py + ph, px:px + pw] if pw > 0 and ph > 0 else frame
+
+        parsed["shirt_crop"] = shirt_crop
+        parsed["pants_crop"] = pants_crop
+        return parsed
+
+    @staticmethod
+    def draw_target_boxes(frame: np.ndarray,
+                          body_box: tuple,
+                          face_location: tuple = None,
+                          label_info: dict = None,
+                          force_red: bool = False) -> np.ndarray:
+        """
+        Vẽ Bounding Box động (Visual Flagging) theo từng trạng thái của target:
+        - 🟩 Xanh lá (0, 220, 80) : Hợp lệ (Quét thẻ + Khớp mặt + Đúng đồng phục)
+        - 🟨 Vàng (0, 220, 255)   : Đang xử lý / Chờ quét thẻ
+        - 🟥 Đỏ (0, 0, 255) + Nhấp nháy : Vi phạm (Hiển thị nhãn lỗi cụ thể)
+        """
+        import time
+        img = frame.copy()
+        if body_box is None:
+            return img
+
+        bx, by, bw, bh = body_box
+
+        # Xác định trạng thái mục tiêu
+        is_violation = force_red
+        is_valid = False
+        violation_label = ""
+
+        if label_info:
+            if label_info.get("is_violation", False):
+                is_violation = True
+                violation_label = label_info.get("violation_label", "VI PHAM")
+
+            uniform = label_info.get("uniform_status", "")
+            spoof = label_info.get("spoof_status", "REAL")
+            is_stranger = label_info.get("is_stranger", False)
+            qr_scanned = label_info.get("qr_scanned", False)
+            face_matched = label_info.get("face_matched", False)
+
+            if spoof in ("SPOOF_SCREEN", "SPOOF_PHOTO"):
+                is_violation = True
+                violation_label = f"LOI: GIA MAO KHUON MAT ({spoof})"
+            elif uniform == "FAIL":
+                is_violation = True
+                violation_label = label_info.get("message", "LOI: Sai trang phuc")
+            elif is_stranger:
+                is_violation = True
+                violation_label = "LOI: NGUOI LA"
+            elif qr_scanned and face_matched and uniform in ("OK", "SKIP"):
+                is_valid = True
+
+        # Màu Bounding Box & nhấp nháy
+        if is_violation:
+            # Hiệu ứng nhấp nháy đỏ 250ms
+            flash = (int(time.time() * 4) % 2 == 0)
+            body_color = (0, 0, 255) if flash else (50, 50, 255)
+            corner_color = (0, 0, 255)
+            thick = 3
+        elif is_valid:
+            body_color = (0, 220, 80)      # Xanh lá hợp lệ
+            corner_color = (0, 255, 100)
+            thick = 2
+        else:
+            body_color = (0, 220, 255)     # Vàng đang xử lý
+            corner_color = (0, 255, 255)
+            thick = 2
+
+        # 1. Vẽ Khung cơ thể (Body Box)
+        cv2.rectangle(img, (bx, by), (bx + bw, by + bh), body_color, thick)
+
+        # Góc Target Accent
+        line_len = min(22, max(6, bw // 4), max(6, bh // 4))
+        # Top-Left
+        cv2.line(img, (bx, by), (bx + line_len, by), corner_color, thick + 1)
+        cv2.line(img, (bx, by), (bx, by + line_len), corner_color, thick + 1)
+        # Top-Right
+        cv2.line(img, (bx + bw, by), (bx + bw - line_len, by), corner_color, thick + 1)
+        cv2.line(img, (bx + bw, by), (bx + bw, by + line_len), corner_color, thick + 1)
+        # Bottom-Left
+        cv2.line(img, (bx, by + bh), (bx + line_len, by + bh), corner_color, thick + 1)
+        cv2.line(img, (bx, by + bh), (bx, by + bh - line_len), corner_color, thick + 1)
+        # Bottom-Right
+        cv2.line(img, (bx + bw, by + bh), (bx + bw - line_len, by + bh), corner_color, thick + 1)
+        cv2.line(img, (bx + bw, by + bh), (bx + bw, by + bh - line_len), corner_color, thick + 1)
+
+        # 2. Vẽ Khung khuôn mặt (Face Box)
+        if face_location is not None:
+            top, right, bottom, left = face_location
+            face_color = body_color
+            cv2.rectangle(img, (left, top), (right, bottom), face_color, 2)
+            tag = "VI PHAM" if is_violation else ("HOP LE" if is_valid else "FACE TARGET")
+            cv2.putText(img, tag, (left, max(15, top - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, face_color, 1)
+
+        # 3. Panel nhãn Visual Flagging trên Target
+        if label_info:
+            trk_id = label_info.get("track_id", "?")
+            name = label_info.get("name", "Nguoi dung")
+            sid = label_info.get("student_id", "")
+            uniform = label_info.get("uniform_status", "CHUA_CHECK")
+
+            if is_violation:
+                text = f"[TARGET #{trk_id}] {name} ({sid}) | {violation_label}"
+                bg_color = (0, 0, 180)
+            elif is_valid:
+                text = f"[TARGET #{trk_id}] {name} ({sid}) | HOP LE [OK]"
+                bg_color = (0, 140, 40)
+            else:
+                text = f"[TARGET #{trk_id}] {name} ({sid if sid else 'N/A'}) | Uni:{uniform} | CHUYEN CAN..."
+                bg_color = (20, 20, 20)
+
+            pad_w = min(img.shape[1] - bx, len(text) * 9 + 12)
+            cv2.rectangle(img, (bx, max(0, by - 26)), (bx + pad_w, max(26, by)), bg_color, -1)
+            cv2.putText(img, text, (bx + 6, max(18, by - 7)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
+
+        return img
+
     # ──────────────────────────────────────────────────────────────────
     # VẼ BOUNDING BOX LÊN FRAME (Debug / UI)
     # ──────────────────────────────────────────────────────────────────

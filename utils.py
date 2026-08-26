@@ -126,37 +126,63 @@ def draw_banner(frame, message: str, color: tuple, alpha: float = 1.0):
     return frame
 
 
+# ── Đếm FPS thực tế ────────────────────────────────────────────────────────────
+class FPSCounter:
+    """Đếm FPS thực tế bằng thuật toán Moving Average (window 30 frame)."""
+    def __init__(self, window_size: int = 30):
+        self.window_size = window_size
+        self.timestamps = []
+
+    def update(self) -> float:
+        now = time.time()
+        self.timestamps.append(now)
+        if len(self.timestamps) > self.window_size:
+            self.timestamps.pop(0)
+        if len(self.timestamps) > 1:
+            elapsed = self.timestamps[-1] - self.timestamps[0]
+            return (len(self.timestamps) - 1) / elapsed if elapsed > 0 else 0.0
+        return 0.0
+
+
 # ── Dong ho goc tren phai ─────────────────────────────────────────────────────
-def draw_clock(frame):
+def draw_clock(frame, fps: float = 0.0):
     if not SHOW_CLOCK:
         return frame
     h, w = frame.shape[:2]
     ov   = frame.copy()
-    cv2.rectangle(ov, (w - 180, 0), (w, 55), (10, 10, 10), -1)
+    cv2.rectangle(ov, (w - 210, 0), (w, 60), (10, 10, 10), -1)
     cv2.addWeighted(ov, 0.65, frame, 0.35, 0, frame)
-    cv2.putText(frame, time.strftime("%H:%M:%S"), (w - 170, 25),
+    cv2.putText(frame, time.strftime("%H:%M:%S"), (w - 200, 25),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 220, 200), 2)
-    cv2.putText(frame, time.strftime("%d/%m/%Y"), (w - 170, 46),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 180, 180), 1)
+
+    fps_str = f"FPS: {fps:.1f}" if fps > 0 else "FPS: --"
+    cv2.putText(frame, f"{time.strftime('%d/%m/%Y')} | {fps_str}", (w - 200, 48),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (180, 180, 180), 1)
     return frame
 
 
 # ── Thong ke co/vang mat goc tren trai ───────────────────────────────────────
-def draw_stats(frame, count_map: dict, total_students: int):
+def draw_stats(frame, count_map: dict, total_students: int, violation_count: int = 0, mot_count: int = 0):
     if not SHOW_STATS:
         return frame
     present = sum(1 for c in count_map.values() if c % 2 == 1)
     absent  = total_students - present
-    lines   = [f"Co mat : {present}/{total_students}", f"Vang   : {absent}"]
+    lines   = [
+        f"Co mat  : {present}/{total_students}",
+        f"Vang    : {absent}",
+        f"Vi pham : {violation_count}",
+        f"MOT Track: {mot_count}"
+    ]
     x, y0   = 10, 10
     ov = frame.copy()
     cv2.rectangle(ov, (x - 5, y0 - 5),
-                  (x + 190, y0 + len(lines) * 25 + 5), (10, 10, 10), -1)
+                  (x + 205, y0 + len(lines) * 22 + 8), (10, 10, 10), -1)
     cv2.addWeighted(ov, 0.65, frame, 0.35, 0, frame)
+    colors = [COLOR_SUCCESS, COLOR_ERROR, (0, 0, 255), (0, 220, 255)]
     for i, line in enumerate(lines):
-        color = COLOR_SUCCESS if i == 0 else COLOR_ERROR
-        cv2.putText(frame, line, (x, y0 + 20 + i * 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
+        color = colors[i % len(colors)]
+        cv2.putText(frame, line, (x, y0 + 18 + i * 22),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 1)
     return frame
 
 

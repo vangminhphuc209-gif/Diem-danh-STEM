@@ -482,9 +482,19 @@ if __name__ == "__main__":
     recog_results = []
 
     while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
+        grabbed, frame = cap.read()
+        if not grabbed:
+            time.sleep(0.1)
+            # Tu dong ket noi lai camera neu mat tin hieu (Auto-reconnect)
+            try:
+                cap.release()
+                time.sleep(0.3)
+                cap = cv2.VideoCapture(0)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            except Exception:
+                pass
+            continue
         frame_count += 1
 
         fast_locs = engine.detect_locations(frame)

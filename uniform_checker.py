@@ -296,6 +296,77 @@ class UniformChecker:
         result["body_box"] = body_box
         return result
 
+    def predict_track(self, frame: np.ndarray, track, weekday_override: int = None) -> dict:
+        """
+        Nhận diện trang phục cho 1 track (TrackState hoặc dict có body_box).
+        Cập nhật trực tiếp `track.uniform_status = result["status"]`.
+        """
+        body_box = getattr(track, "body_box", None)
+        if isinstance(track, dict):
+            body_box = track.get("body_box", None)
+
+        result = self.predict(frame, body_box=body_box, weekday_override=weekday_override)
+
+        status = result.get("status", "UNCLEAR")
+        if hasattr(track, "uniform_status"):
+            track.uniform_status = status
+            track.status_time = time.time()
+        elif isinstance(track, dict):
+            track["uniform_status"] = status
+
+        return result
+
+    def predict_tracks(self, frame: np.ndarray, tracks,
+                       frame_count: int = 0,
+                       check_interval: int = 15,
+                       weekday_override: int = None) -> dict:
+        """
+        Phân tích trang phục ĐA MỤC TIÊU cho danh sách các tracks.
+
+        Giảm tải CPU:
+        - Chỉ chạy kiểm tra khi frame_count % check_interval == 0 HOẶC
+          khi track chưa được kiểm tra bao giờ (uniform_status is None).
+
+        Args:
+            frame           : Frame camera BGR
+            tracks          : Dict {track_id: TrackState} hoặc List[TrackState]
+            frame_count     : Số thứ tự frame hiện tại
+            check_interval  : N frame chạy kiểm tra 1 lần
+            weekday_override: Override ngày trong tuần
+
+        Returns:
+            Dict {track_id: uni_result}
+        """
+        import time
+        results = {}
+        if not tracks:
+            return results
+
+        track_list = tracks.values() if isinstance(tracks, dict) else tracks
+
+        for trk in track_list:
+            trk_id = getattr(trk, "id", None)
+            current_status = getattr(trk, "uniform_status", None)
+
+            # Optim: chạy kiểm tra nếu chưa check hoặc đến frame chu kỳ N
+            should_check = (current_status is None) or (frame_count % check_interval == 0)
+
+            if should_check:
+                res = self.predict_track(frame, trk, weekday_override=weekday_override)
+                if trk_id is not None:
+                    results[trk_id] = res
+            elif trk_id is not None and current_status is not None:
+                results[trk_id] = self._result(
+                    label=current_status,
+                    conf=1.0,
+                    correct=(current_status in ("OK", "SKIP")),
+                    rule=self.get_today_rule_display(weekday_override),
+                    status=current_status,
+                    msg=f"Trang phuc: {current_status}"
+                )
+
+        return results
+
 
     def _check_rule(self, predicted_label: str, rule: UniformRule) -> bool:
         """Kiểm tra nhãn dự đoán có khớp với quy định hôm nay không."""

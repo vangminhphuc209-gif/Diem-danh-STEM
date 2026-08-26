@@ -2,7 +2,8 @@
 =================================================
   HE THONG DIEM DANH QR CODE + NHAN DIEN MAT
        + KIEM TRA TRANG PHUC TU DONG
-  v4.0 — MERGE v1-modified + v2 + Uniform Module
+  v5.0 Pro — MULTI-OBJECT TRACKING + ANTI-SPOOFING
+             + SMART BEST-SHOT + ASYNC I/O WORKER
 =================================================
 TU V1-MODIFIED (tinh nang ban them vao):
   [+] FaceEngine 2 lop: Haar nhanh moi frame + face_recognition dinh ky
@@ -22,22 +23,15 @@ TU V2 (bug fix + tinh nang v2):
   [+] draw_clock, draw_stats tren camera
   [+] Auto sync offline -> Sheets background
 
-TU V4 (tich hop module trang phuc — TRUOC DAY la script rieng le,
-       CHUA duoc goi trong main.py):
-  [+] Tich hop UniformChecker (HOG PersonDetector + AI TFLite + HSV Color
-      Analyzer) truc tiep vao vong lap camera chinh, chay song song voi
-      luong diem danh QR + khuon mat, khong can mo script rieng.
-  [+] Ket qua trang phuc duoc gan voi DANH TINH hoc sinh dang duoc nhan
-      dien gan nhat (current_identity), thay vi chi hien "???" nhu ban
-      test doc lap truoc day.
-  [+] Trang phuc SAI / KHONG RO se tu dong chup anh + ghi vao sheet
-      PhamLoi kem ly do chi tiet, dung chung ha tang voi vi pham "chua
-      quet the" / "nguoi la" (co cooldown rieng UNIFORM_VIOLATION_COOLDOWN
-      de tranh chup lap).
-  [+] Chi chay HOG+AI moi UNIFORM_CHECK_INTERVAL frame (mac dinh 15) de
-      giam tai CPU — khong chay tren tung frame nhu ban test doc lap.
-  [+] Phim tat moi: U = Bat/tat kiem tra trang phuc.
-  [+] HUD hien quy dinh trang phuc hom nay + so luot vi pham trang phuc.
+TU V4 & V5 PRO (Multi-Object Tracking, Anti-Spoofing, Visual Flagging,
+               Smart Best-Shot Auto Capture, Async I/O Background Queue):
+  [+] MultiObjectTracker (IoU + Centroid): theo doi 3-8 nguoi cung luc.
+  [+] Spatial Fusion: QR / khuon mat / trang phuc gan vao DUNG track_id.
+  [+] UniformChecker: phan tich trang phuc theo quy dinh thu trong tuan.
+  [+] AntiSpoofingDetector: phat hien gian lan anh chụp/man hinh.
+  [+] Visual Flagging: HUD dong 🟩 Xanh la, 🟨 Vang, 🟥 Do nhap nhay.
+  [+] SmartCaptureEngine: chup 2 anh (chan dung + toan canh co watermark).
+  [+] BackgroundLogger: luong ghi I/O ngam 0ms delay luong camera.
 
 Cach chay:
     python main.py
@@ -64,24 +58,22 @@ from config import (
     FACE_GRACE_SECONDS, VIOLATION_COOLDOWN, FACE_SKIP_FRAMES,
     AUTO_SYNC_INTERVAL, BANNER_DURATION, DB_PATH,
     STREAM_ENABLE, STREAM_PORT, STREAM_QUALITY, STREAM_FPS,
-    UNIFORM_CHECK_ENABLE, UNIFORM_CHECK_INTERVAL, UNIFORM_VIOLATION_COOLDOWN
+    UNIFORM_CHECK_ENABLE, UNIFORM_CHECK_INTERVAL, UNIFORM_VIOLATION_COOLDOWN,
+    ASYNC_CAMERA_ENABLE, ASYNC_WORKER_ENABLE,
+    MOT_ENABLE, MOT_DETECT_INTERVAL, MOT_MAX_TRACKS, MOT_MAX_DISAPPEARED,
+    MOT_IOU_THRESHOLD, MOT_MAX_CENTROID_DIST, MOT_DRAW_TRACKS,
+    MOT_ATTENDANCE_COOLDOWN,
 )
 from utils import (
     load_students, find_student,
     beep_success, beep_error,
     draw_overlay, draw_banner, draw_clock, draw_stats,
-    print_log, NetworkChecker
+    print_log, NetworkChecker, FPSCounter
 )
-from face_engine import FaceEngine
+from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker
 
-try:
-    import face_recognition as _FR_CHECK
-    FACE_LIB_OK = True
-except ImportError:
-    FACE_LIB_OK = False
+FACE_LIB_OK = True  # v5.0 su dung OpenCV DNN YuNet + SFace tich hop san trong OpenCV
 
-# [v4] UniformChecker la tinh nang tuy chon: neu chua co model/thu vien
-# TFLite thi he thong van chay binh thuong (chi mat phan kiem tra trang phuc).
 try:
     from uniform_checker import UniformChecker, COLOR_FAIL, COLOR_UNCLEAR
     UNIFORM_LIB_OK = True
@@ -91,6 +83,36 @@ except ImportError as e:
     UNIFORM_LIB_OK = False
     COLOR_FAIL    = (0, 50, 220)
     COLOR_UNCLEAR = (0, 165, 255)
+
+try:
+    from tracker import MultiObjectTracker
+    from person_detector import PersonDetector
+    MOT_LIB_OK = True
+except ImportError as e:
+    print(f"[WARN] Khong the nap module MOT (tracker.py): {e}")
+    print("       He thong van chay binh thuong, chi bo qua theo doi da nguoi.")
+    MOT_LIB_OK = False
+
+try:
+    from anti_spoofing import AntiSpoofingDetector
+    SPOOF_LIB_OK = True
+except ImportError as e:
+    print(f"[WARN] Khong the nap module anti_spoofing: {e}")
+    SPOOF_LIB_OK = False
+
+try:
+    from smart_capture import SmartCaptureEngine
+    SMART_CAP_LIB_OK = True
+except ImportError as e:
+    print(f"[WARN] Khong the nap module smart_capture: {e}")
+    SMART_CAP_LIB_OK = False
+
+try:
+    from async_logger import BackgroundLogger
+    ASYNC_LOG_LIB_OK = True
+except ImportError as e:
+    print(f"[WARN] Khong the nap module async_logger: {e}")
+    ASYNC_LOG_LIB_OK = False
 
 
 # =============================================================================
@@ -134,7 +156,7 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
             "<!DOCTYPE html><html><head>"
             "<meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>Diem Danh STEM - Live</title>"
+            "<title>Diem Danh STEM - Live Preview v5.0</title>"
             "<style>"
             "body{margin:0;background:#0d1117;display:flex;flex-direction:column;"
             "align-items:center;justify-content:center;min-height:100vh;"
@@ -144,7 +166,7 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
             "p{margin:10px;font-size:12px;opacity:.6;}"
             "</style></head><body>"
             "<img src='/stream' />"
-            "<p>He Thong Diem Danh STEM &mdash; Preview truc tiep (lam moi tu dong)</p>"
+            "<p>He Thong Diem Danh STEM v5.0 Pro &mdash; Preview truc tiep (lam moi tu dong)</p>"
             "</body></html>"
         )
         body = html.encode("utf-8")
@@ -223,7 +245,6 @@ def connect_sheets():
         sheet_stu = ss.worksheet(SHEET_STUDENTS)
         sheet_vio = ss.worksheet(SHEET_VIOLATIONS)
 
-        # Tao sheet TongKet neu chua co
         try:
             sheet_sum = ss.worksheet(SHEET_SUMMARY)
         except gspread.WorksheetNotFound:
@@ -351,18 +372,23 @@ def get_status_cache(count_map: dict, student_id: str) -> str:
 
 
 # =============================================================================
-# Ghi Sheets (fallback SQLite)
+# Ghi Sheets (fallback SQLite & Background Queue)
 # =============================================================================
+bg_logger = None
+
 def flush_qr_batch(sheet_log, conn, batch: list) -> bool:
     if not batch:
         return True
+    if bg_logger is not None:
+        bg_logger.log_attendance_async(batch)
+        return True
     try:
         sheet_log.append_rows(batch, value_input_option="RAW")
-        save_to_db(conn, batch, synced=1) # Log locally as already synced
+        save_to_db(conn, batch, synced=1)
         return True
     except Exception as e:
         print(f"[!!] Loi ghi QR Sheets (luu offline): {e}")
-        save_to_db(conn, batch, synced=0) # Log locally as unsynced
+        save_to_db(conn, batch, synced=0)
         return False
 
 
@@ -370,23 +396,29 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
     ts       = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
     filename = os.path.basename(photo_path)
     row = [ts, student_id, student_name, reason, filename, photo_path]
+    if bg_logger is not None:
+        bg_logger.log_violation_async(student_id, student_name, photo_path, reason)
+        return
     try:
         sheet_vio.append_row(row, value_input_option="RAW")
         print(f"  [VI PHAM] {ts} | {student_id} | {student_name} | {reason}")
-        save_violation_to_db(conn, row, synced=1) # Log locally as already synced
+        save_violation_to_db(conn, row, synced=1)
     except Exception as e:
         print(f"  [!!] Loi ghi vi pham (luu offline): {e}")
-        save_violation_to_db(conn, row, synced=0) # Log locally as unsynced
+        save_violation_to_db(conn, row, synced=0)
 
 
 def write_daily_summary(sheet_sum, count_map, total_students,
                          violation_count, stranger_count, start_time):
+    present = sum(1 for c in count_map.values() if c % 2 == 1)
+    if bg_logger is not None:
+        bg_logger.write_summary_async(total_students, present, violation_count, stranger_count, start_time)
+        return
+
     today    = date.today().strftime("%d/%m/%Y")
-    present  = sum(1 for c in count_map.values() if c % 2 == 1)
     absent   = total_students - present
     end_ts   = datetime.now().strftime("%H:%M:%S")
     start_ts = start_time.strftime("%H:%M:%S")
-    # [v3] Them cot Nguoi La
     row = [today, total_students, present, absent,
            violation_count, stranger_count, start_ts, end_ts]
     try:
@@ -401,13 +433,13 @@ def write_daily_summary(sheet_sum, count_map, total_students,
 # =============================================================================
 def run():
     print("=" * 60)
-    print("  DIEM DANH STEM")
-    print("  Haar Cascade + face_recognition + Offline Buffer")
+    print("  HE THONG DIEM DANH STEM v5.0 Pro")
+    print("  YuNet Face Detection + SFace Recognition + MOT + Anti-Spoof")
+    print("  Smart Best-Shot Capture + Async I/O Worker Queue")
     print("=" * 60)
 
     start_time = datetime.now()
 
-    # Ket noi Sheets
     sheet_log, sheet_stu, sheet_vio, sheet_sum = connect_sheets()
     students = load_students(sheet_stu)
     print(f"[OK] Da tai {len(students)} hoc sinh.\n")
@@ -418,12 +450,14 @@ def run():
 
     net_checker = NetworkChecker(check_interval=10)
 
-    print("[FACE] Dang load Haar Cascade + khuon mat tu data/stuface/...")
+    print("[FACE] Dang khoi tao OpenCV DNN YuNet + SFace Engine (v5.0 Pro)...")
     face_eng = FaceEngine(students)
     print()
 
-    # [v4] Khoi tao module kiem tra trang phuc (khong lam sap he thong
-    # neu thieu model/thu vien — chi tat tinh nang nay)
+    face_worker = AsyncFaceWorker(face_eng) if ASYNC_WORKER_ENABLE else None
+    if face_worker:
+        print("[AI PIPELINE] Da kich hoat AsyncFaceWorker (Xu ly nhan dien nen 30+ FPS)")
+
     uniform_checker = None
     uniform_enabled = UNIFORM_CHECK_ENABLE and UNIFORM_LIB_OK
     if uniform_enabled:
@@ -436,43 +470,117 @@ def run():
             uniform_enabled = False
         print()
 
-    # Mo camera
-    cap = cv2.VideoCapture(CAMERA_INDEX)
-    if not cap.isOpened():
-        print(f"[!!] Khong mo duoc camera (index={CAMERA_INDEX}).")
-        sys.exit(1)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
+    mot_tracker      = None
+    mot_person_det   = None
+    mot_enabled      = MOT_ENABLE and MOT_LIB_OK
+    if mot_enabled:
+        print("[MOT] Dang khoi tao Multi-Object Tracker (IoU + Centroid)...")
+        try:
+            mot_tracker = MultiObjectTracker(
+                max_disappeared=MOT_MAX_DISAPPEARED,
+                iou_threshold=MOT_IOU_THRESHOLD,
+                max_centroid_dist=MOT_MAX_CENTROID_DIST,
+                max_tracks=MOT_MAX_TRACKS,
+            )
+            if uniform_enabled and uniform_checker.person_detector is not None:
+                mot_person_det = uniform_checker.person_detector
+            else:
+                mot_person_det = PersonDetector(use_face_fallback=True, verbose=False)
+            print(f"[MOT] San sang theo doi toi da {MOT_MAX_TRACKS} nguoi cung luc.")
+        except Exception as e:
+            print(f"[MOT] Loi khoi tao, tat tinh nang theo doi da nguoi: {e}")
+            mot_enabled = False
+        print()
+
+    anti_spoof_detector = None
+    if SPOOF_LIB_OK:
+        try:
+            anti_spoof_detector = AntiSpoofingDetector()
+            print("[ANTI-SPOOF] AntiSpoofingDetector (Multi-factor Liveness Check) da san sang.")
+        except Exception as e:
+            print(f"[ANTI-SPOOF] Loi khoi tao AntiSpoofingDetector: {e}")
+        print()
+
+    smart_capture = None
+    if SMART_CAP_LIB_OK:
+        try:
+            smart_capture = SmartCaptureEngine()
+            print("[SMART CAPTURE] SmartCaptureEngine (Best-Shot + Watermark) da san sang.")
+        except Exception as e:
+            print(f"[SMART CAPTURE] Loi khoi tao SmartCaptureEngine: {e}")
+        print()
+
+    global bg_logger
+    if ASYNC_LOG_LIB_OK:
+        try:
+            bg_logger = BackgroundLogger(sheet_log, sheet_vio, sheet_sum, conn, net_checker)
+        except Exception as e:
+            print(f"[ASYNC LOG] Loi khoi tao BackgroundLogger: {e}")
+
+    fps_counter = FPSCounter()
+    _start_stream_server()
+
+    if ASYNC_CAMERA_ENABLE:
+        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {CAMERA_INDEX}")
+        cap = ThreadedCamera(CAMERA_INDEX, width=1280, height=720)
+    else:
+        cap = cv2.VideoCapture(CAMERA_INDEX)
+        if not cap.isOpened():
+            print(f"[!!] Khong mo duoc camera (index={CAMERA_INDEX}).")
+            sys.exit(1)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
+
+    WINDOW_TITLE = "He Thong Diem Danh  v5.0 Pro"
+    cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        screen_w = user32.GetSystemMetrics(0)
+        screen_h = user32.GetSystemMetrics(1)
+    except Exception:
+        screen_w, screen_h = 1920, 1080
+
+    win_w = int(screen_w * 0.75)
+    win_h = int(screen_h * 0.75)
+    win_x = max(0, int((screen_w - win_w) / 2))
+    win_y = max(0, int((screen_h - win_h) / 2))
+
+    cv2.resizeWindow(WINDOW_TITLE, win_w, win_h)
+    cv2.moveWindow(WINDOW_TITLE, win_x, win_y)
 
     print("=" * 60)
-    print("  CAMERA SAN SANG")
+    print("  CAMERA SAN SANG (v5.0 Pro)")
     print("  QR      : Quet the -> diem danh tu dong")
-    print("  FACE    : Haar bat mat moi frame")
-    print("            face_recognition nhan dien dinh ky")
-    print("            Phat hien nguoi la tu dong")
+    print("  FACE    : OpenCV DNN YuNet (5ms Detection)")
+    print("            OpenCV DNN SFace (15ms Recognition)")
+    print("            Phat hien nguoi la / sai the tu dong")
     if uniform_enabled:
         print("  TRANG PHUC : Kiem tra tu dong theo quy dinh tung ngay")
         print("               (SAI/KHONG RO se tu chup anh + ghi PhamLoi)")
     else:
         print("  TRANG PHUC : [TAT] (thieu model hoac bi tat trong config.py)")
+    if mot_enabled:
+        print(f"  MOT (v6)   : Theo doi toi da {MOT_MAX_TRACKS} nguoi cung luc (IoU+Centroid)")
+        print("               Spatial Fusion: QR/Mat/Trang phuc gan dung track_id")
+    else:
+        print("  MOT (v6)   : [TAT] (thieu tracker.py hoac bi tat trong config.py)")
     print("  Phim    : Q/ESC=Thoat  S=Thong ke  R=Reload")
     print("            P=Pause mat  A=Them mat live  U=Bat/tat trang phuc")
+    print("            T=Bat/tat khung debug track_id (MOT)")
     print("=" * 60)
 
-    # Tracking
     cooldown_map    = {}
     vio_cooldown    = {}
     recently_scan   = {}
     last_results    = {}
-    fast_locations  = []    # [v1-mod] Haar locations moi frame
-    face_results    = []    # face_recognition results dinh ky
+    fast_locations  = []
+    face_results    = []
 
-    # [XAC MINH] pending_verify: luu thong tin quet the, CHO xac minh mat
-    # Cau truc: {card_id: {"scan_time", "name", "ts", "status", "batch_row"}}
-    # Chi ghi vao Sheets/count_map KHI khuon mat KHOP. Neu khong khop -> huy.
-    VERIFY_WINDOW   = 15   # Giay cho doi nhan dien mat sau khi quet the
-    pending_verify  = {}   # {card_id: dict}
+    VERIFY_WINDOW   = 15
+    pending_verify  = {}
 
     banner_msg   = ""
     banner_color = (0, 220, 80)
@@ -480,27 +588,22 @@ def run():
     face_paused  = False
 
     violation_count = 0
-    stranger_count  = 0   # [v3] dem nguoi la
+    stranger_count  = 0
     last_sync_time  = time.time()
 
-    # [v4] Trang phuc
     uniform_paused       = False
-    uniform_cooldown     = {}     # {key: last_capture_ts}
+    uniform_cooldown     = {}
     uniform_fail_count   = 0
     uniform_unclear_count = 0
-    last_uniform_result  = None   # Ket qua gan nhat de ve lien tuc giua cac lan check
+    last_uniform_result  = None
 
-    # [fix] Truoc day dung 1 bien current_identity = "mat nhan dien gan nhat"
-    # de gan cho MOI ket qua trang phuc -> sai neu 2 hoc sinh dung gan nhau
-    # (gan nham nguoi). Nay giu 1 danh sach ngan cac mat da nhan duoc kem
-    # toa do, va CHI gan danh tinh cho ket qua trang phuc neu tam khuon mat
-    # do thuc su nam trong (hoac gan) body_box dang duoc cham diem.
-    recent_faces     = []   # [{"sid","name","location":(top,right,bottom,left),"ts"}]
-    IDENTITY_TIMEOUT = 5.0  # Giay — mat nhan dien qua cu se khong con duoc doi chieu
+    mot_draw_debug        = MOT_DRAW_TRACKS
+    mot_attendance_cool   = {}
+
+    recent_faces     = []
+    IDENTITY_TIMEOUT = 5.0
 
     def _face_center_in_box(location, box, margin_ratio: float = 0.35) -> bool:
-        """[fix] Kiem tra tam khuon mat co nam trong body_box (co bien do
-        margin_ratio de bu sai so uoc luong cua HOG/fallback) hay khong."""
         if box is None:
             return False
         top, right, bottom, left = location
@@ -527,7 +630,6 @@ def run():
         now        = time.time()
         frame_count += 1
 
-        # Don dep RAM dinh ky
         if frame_count % 300 == 0:
             cutoff       = now - 600
             recently_scan = {k: v for k, v in recently_scan.items() if v > cutoff}
@@ -535,17 +637,18 @@ def run():
                 for k in list(last_results.keys())[:-10]:
                     del last_results[k]
 
-        # Background sync
         if net_checker.is_online and (now - last_sync_time) > AUTO_SYNC_INTERVAL:
             last_sync_time = now
-            threading.Thread(
-                target=sync_offline_to_sheets,
-                args=(conn, sheet_log, sheet_vio), daemon=True
-            ).start()
+            if bg_logger is not None:
+                bg_logger.trigger_sync_async()
 
-        # =====================================================================
-        # BUOC 1: QUET QR CODE
-        # =====================================================================
+        if mot_enabled and frame_count % MOT_DETECT_INTERVAL == 0:
+            try:
+                mot_detections = mot_person_det.detect(frame)
+                mot_tracker.update([d["body_box"] for d in mot_detections])
+            except Exception as e:
+                print(f"[MOT] Loi cap nhat tracker: {e}")
+
         decoded = pyzbar.decode(frame)
 
         for obj in decoded:
@@ -565,11 +668,14 @@ def run():
                 banner_end   = now + BANNER_DURATION
                 continue
 
-            # Tinh trang (Vao/Ra) dua tren count_map HIEN TAI (chua cap nhat)
+            if mot_enabled and mot_tracker is not None:
+                qr_track = mot_tracker.find_track_for_qr(obj.rect)
+                if qr_track is not None:
+                    mot_tracker.link_qr(qr_track, raw, name)
+
             status = get_status_cache(count_map, raw)
             ts     = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
 
-            # [XAC MINH] Chi luu vao hang doi, CHUA ghi Sheets / count_map
             pending_verify[raw] = {
                 "scan_time": now,
                 "name":      name,
@@ -588,24 +694,25 @@ def run():
             banner_color = (0, 200, 80) if status == "Vao" else (0, 160, 255)
             banner_end   = now + VERIFY_WINDOW
 
-        # Du lieu the QR duoc flush SAU khi xac minh khuon mat thanh cong
-        # (xem phan XAC MINH ben duoi, dung pending_verify[...]["batch_row"])
+        if face_worker is not None and not face_paused:
+            face_worker.submit_frame(frame)
+            fast_locations, face_results, ai_latency = face_worker.get_results()
+        else:
+            fast_locations = face_eng.detect_locations(frame)
+            if not face_paused and frame_count % FACE_SKIP_FRAMES == 0:
+                face_results = face_eng.recognize(frame)
 
-        # =====================================================================
-        # BUOC 2A: HAAR CASCADE — phat hien mat nhanh moi frame [v1-mod]
-        # =====================================================================
-        fast_locations = face_eng.detect_locations(frame)
+        if not face_paused and face_results:
 
-        # =====================================================================
-        # BUOC 2B: FACE_RECOGNITION — nhan dien dinh ky [v1-mod + v2]
-        # =====================================================================
-        if (not face_paused and FACE_LIB_OK
-                and frame_count % FACE_SKIP_FRAMES == 0):
-            face_results = face_eng.recognize(frame)
+            if mot_enabled and mot_tracker is not None:
+                for fr in face_results:
+                    face_track = mot_tracker.find_track_for_face(fr["location"])
+                    if face_track is not None:
+                        mot_tracker.link_face(
+                            face_track, fr.get("student_id"),
+                            fr.get("name"), fr["location"]
+                        )
 
-            # [fix] Ghi lai TAT CA khuon mat da biet (kem toa do) thay vi chi
-            # nho "nguoi gan nhat" — de sau nay doi chieu chinh xac voi
-            # body_box thay vi doan mo.
             for fr in face_results:
                 if fr.get("student_id") and fr.get("status") != "stranger":
                     recent_faces.append({
@@ -620,7 +727,6 @@ def run():
                 if (now - t) < FACE_GRACE_SECONDS
             }
 
-            # [XAC MINH] Don dep pending_verify HET HAN -> huy, khong ghi
             expired = {
                 k: v for k, v in pending_verify.items()
                 if (now - v["scan_time"]) >= VERIFY_WINDOW
@@ -639,10 +745,50 @@ def run():
                 sid    = fr["student_id"]
                 name   = fr["name"]
                 status = fr["status"]
+                loc    = fr["location"]
 
-                # ── [XAC MINH] So sanh the vua quet vs khuon mat nhan dien ──
+                if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None:
+                    liveness = anti_spoof_detector.check_liveness(frame, loc)
+                    if not liveness["is_real"]:
+                        trk_spoof = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
+                        if trk_spoof:
+                            mot_tracker.link_spoof(trk_spoof, True, liveness["status"])
+
+                        key_spoof = f"SPOOF_{sid if sid else 'UNKNOWN'}"
+                        if now - vio_cooldown.get(key_spoof, 0) >= VIOLATION_COOLDOWN:
+                            vio_cooldown[key_spoof] = now
+                            violation_count += 1
+                            target_info = {
+                                "track_id": trk_spoof.id if trk_spoof else "?",
+                                "name": name if name else "Gia mao",
+                                "student_id": sid if sid else "SPOOF",
+                                "uniform_status": trk_spoof.uniform_status if trk_spoof else "N/A",
+                                "spoof_status": liveness["status"],
+                                "is_violation": True,
+                                "violation_label": f"LOI: GIA MAO ({liveness['status']})"
+                            }
+                            if smart_capture is not None:
+                                portrait_p, scene_p = smart_capture.capture_best_shot(
+                                    frame, loc, trk_spoof.body_box if trk_spoof else None,
+                                    target_info, violation_type=f"LOI_GIA_MAO_{liveness['status']}"
+                                )
+                                path = scene_p
+                            else:
+                                target_frame = PersonDetector.draw_target_boxes(
+                                    frame, trk_spoof.body_box if trk_spoof else None,
+                                    loc, target_info, force_red=True
+                                ) if PersonDetector is not None else frame.copy()
+                                path = face_eng.capture_violation(target_frame, sid if sid else "SPOOF", name if name else "Khong ro", reason=liveness['message'])
+
+                            if path:
+                                log_violation(sheet_vio, conn, sid if sid else "SPOOF", name if name else "Nguoi dung gia mao", path, reason=liveness["message"])
+                            beep_error()
+                            banner_msg   = f"[CANH BAO GIAN LAN] {name}: {liveness['message']}"
+                            banner_color = (0, 0, 255)
+                            banner_end   = now + BANNER_DURATION * 2
+                        continue
+
                 if sid and pending_verify:
-                    # Tim the con trong cua so xac minh khop voi mat nay
                     matched_card = None
                     for card_id, entry in list(pending_verify.items()):
                         if card_id.strip().upper() == sid.strip().upper():
@@ -650,13 +796,9 @@ def run():
                             break
 
                     if matched_card:
-                        # ==== KHOP ==== -> commit ghi nhan diem danh ====
                         entry = pending_verify.pop(matched_card)
-                        # Ghi vao count_map (cap nhat trang thai)
                         count_map[matched_card] = count_map.get(matched_card, 0) + 1
-                        # Ghi vao Sheets / SQLite
                         flush_qr_batch(sheet_log, conn, [entry["batch_row"]])
-                        # Cap nhat recently_scan de bo qua canh bao chua quet
                         recently_scan[matched_card] = now
                         print_log(entry["ts"], matched_card, entry["name"], entry["status"])
                         print(f"  [KHOP] The '{matched_card}' - Mat '{sid}' ({name}) -> XAC NHAN DIEM DANH")
@@ -664,8 +806,16 @@ def run():
                         banner_color = (0, 220, 80)
                         banner_end   = now + BANNER_DURATION * 1.5
 
+                        if mot_enabled and mot_tracker is not None:
+                            commit_track = mot_tracker.find_track_for_face(fr["location"])
+                            if commit_track is not None:
+                                last_commit = mot_attendance_cool.get(commit_track.id, 0)
+                                if now - last_commit >= MOT_ATTENDANCE_COOLDOWN:
+                                    mot_attendance_cool[commit_track.id] = now
+                                    commit_track.attendance_done = True
+                                    commit_track.status_time = now
+
                     else:
-                        # ==== KHONG KHOP ==== -> huy ca 2, ghi vi pham ====
                         for card_id, entry in list(pending_verify.items()):
                             card_name = entry["name"]
                             key_mismatch = f"MISMATCH_{card_id}"
@@ -673,7 +823,6 @@ def run():
                                 continue
                             vio_cooldown[key_mismatch] = now
                             violation_count += 1
-                            # Xoa khoi hang doi -> KHONG ghi count_map, KHONG ghi Sheets
                             pending_verify.pop(card_id, None)
                             print(f"  [GIAN LAN] The '{card_id}' ({card_name}) - Mat '{sid}' ({name}) -> KHONG KHOP! HUY GHI NHAN CA 2")
                             path = face_eng.capture_violation(
@@ -691,9 +840,6 @@ def run():
                             banner_end   = now + BANNER_DURATION * 2
                             break
 
-                # ── Ket thuc XAC MINH ──
-
-                # [v1-mod] Hoc sinh chua quet QR
                 if status == "warn" and sid not in grace_ids:
                     if now - vio_cooldown.get(sid, 0) < VIOLATION_COOLDOWN:
                         continue
@@ -710,7 +856,6 @@ def run():
                         banner_color = (0, 60, 230)
                         banner_end   = now + BANNER_DURATION * 1.5
 
-                # [v1-mod] Nguoi la
                 elif status == "stranger":
                     key_stranger = f"STRANGER_{int(now/VIOLATION_COOLDOWN)}"
                     if now - vio_cooldown.get(key_stranger, 0) < VIOLATION_COOLDOWN:
@@ -728,97 +873,135 @@ def run():
                         banner_color = (0, 0, 200)
                         banner_end   = now + BANNER_DURATION * 1.5
 
-        # =====================================================================
-        # BUOC 2C: KIEM TRA TRANG PHUC [v4] — HOG + AI TFLite / HSV Color
-        # =====================================================================
+        def _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=None):
+            """Xu ly 1 ket qua kiem tra trang phuc — Smart Best-Shot Dual Capture voi Target Bounding Box & Watermark."""
+            nonlocal uniform_fail_count, uniform_unclear_count
+            nonlocal banner_msg, banner_color, banner_end
+
+            u_status = uni_result["status"]
+            if u_status in ("FAIL", "UNCLEAR"):
+                vio_tag = f"UNIFORM_{u_status}"
+                if track_obj is not None and hasattr(track_obj, "captured_violations") and vio_tag in track_obj.captured_violations:
+                    return
+
+                key = f"UNIFORM_{u_status}_{cooldown_key}"
+                if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
+                    uniform_cooldown[key] = now
+                    if u_status == "FAIL":
+                        uniform_fail_count += 1
+                    else:
+                        uniform_unclear_count += 1
+
+                    label_info = {
+                        "track_id": getattr(track_obj, "id", "?"),
+                        "name": name_u,
+                        "student_id": sid_u,
+                        "uniform_status": u_status,
+                        "spoof_status": getattr(track_obj, "spoof_status", "REAL"),
+                        "confidence": uni_result.get("confidence", None),
+                        "is_violation": True,
+                        "violation_label": f"LOI: {uni_result['message']}"
+                    }
+
+                    if smart_capture is not None:
+                        portrait_p, scene_p = smart_capture.capture_best_shot(
+                            frame,
+                            getattr(track_obj, "face_location", None),
+                            getattr(track_obj, "body_box", None),
+                            label_info,
+                            violation_type=f"LOI: {uni_result['message']}"
+                        )
+                        path = scene_p
+                    else:
+                        target_frame = PersonDetector.draw_target_boxes(
+                            frame,
+                            getattr(track_obj, "body_box", None),
+                            getattr(track_obj, "face_location", None),
+                            label_info,
+                            force_red=True
+                        ) if PersonDetector is not None else frame.copy()
+                        path = face_eng.capture_violation(target_frame, sid_u, name_u, reason=uni_result['message'])
+
+                    if track_obj is not None and hasattr(track_obj, "captured_violations"):
+                        track_obj.captured_violations.add(vio_tag)
+
+                    if path:
+                        log_violation(
+                            sheet_vio, conn, sid_u, name_u, path,
+                            reason=f"Trang phuc ({uni_result['rule']}): {uni_result['message']}"
+                        )
+                    beep_error()
+                    banner_msg   = f"[TRANG PHUC] {name_u}: {uni_result['message']}"
+                    banner_color = COLOR_FAIL if u_status == "FAIL" else COLOR_UNCLEAR
+                    banner_end   = now + BANNER_DURATION * 1.5
+
         if (uniform_enabled and not uniform_paused
                 and frame_count % UNIFORM_CHECK_INTERVAL == 0):
             try:
-                detections = uniform_checker.get_body_boxes(frame)
-                body_box   = detections[0]["body_box"] if detections else None
-                uni_result = uniform_checker.predict(frame, body_box=body_box)
-                last_uniform_result = uni_result
-                u_status = uni_result["status"]
+                if mot_enabled and mot_tracker is not None and mot_tracker.count() > 0:
+                    track_results = uniform_checker.predict_tracks(frame, mot_tracker.tracks, frame_count, UNIFORM_CHECK_INTERVAL)
+                    for trk_id, uni_result in track_results.items():
+                        last_uniform_result = uni_result
+                        trk = mot_tracker.get_track(trk_id)
+                        sid_u  = trk.student_id if (trk and trk.student_id) else f"TRACK{trk_id}"
+                        name_u = trk.name if (trk and trk.name) else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
+                        cooldown_key = sid_u
 
-                # [fix] Chi gan danh tinh neu co khuon mat THUC SU nam trong
-                # body_box dang duoc cham trang phuc (tranh gan nham khi 2
-                # hoc sinh dung gan nhau trong khung hinh).
-                recent_faces = [f for f in recent_faces if now - f["ts"] <= IDENTITY_TIMEOUT]
-                matched = next(
-                    (f for f in recent_faces if _face_center_in_box(f["location"], body_box)),
-                    None
-                )
-                sid_u  = matched["sid"]  if matched else "UNKNOWN"
-                name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
+                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk)
+                else:
+                    detections = uniform_checker.get_body_boxes(frame)
+                    body_box   = detections[0]["body_box"] if detections else None
+                    uni_result = uniform_checker.predict(frame, body_box=body_box)
+                    last_uniform_result = uni_result
 
-                if u_status == "FAIL":
-                    key = f"UNIFORM_FAIL_{sid_u}"
-                    if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
-                        uniform_cooldown[key] = now
-                        uniform_fail_count += 1
-                        path = face_eng.capture_violation(
-                            frame.copy(), sid_u, name_u,
-                            reason=f"SAI TRANG PHUC: {uni_result['message']}"
-                        )
-                        if path:
-                            log_violation(
-                                sheet_vio, conn, sid_u, name_u, path,
-                                reason=f"Trang phuc ({uni_result['rule']}): {uni_result['message']}"
-                            )
-                        beep_error()
-                        banner_msg   = f"[TRANG PHUC] {name_u}: {uni_result['message']}"
-                        banner_color = COLOR_FAIL
-                        banner_end   = now + BANNER_DURATION * 1.5
+                    recent_faces = [f for f in recent_faces if now - f["ts"] <= IDENTITY_TIMEOUT]
+                    matched = next(
+                        (f for f in recent_faces if _face_center_in_box(f["location"], body_box)),
+                        None
+                    )
+                    sid_u  = matched["sid"]  if matched else "UNKNOWN"
+                    name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
 
-                elif u_status == "UNCLEAR":
-                    key = f"UNIFORM_UNCLEAR_{sid_u}"
-                    if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
-                        uniform_cooldown[key] = now
-                        uniform_unclear_count += 1
-                        path = face_eng.capture_violation(
-                            frame.copy(), sid_u, name_u,
-                            reason=f"TRANG PHUC KHONG RO: {uni_result['message']}"
-                        )
-                        if path:
-                            log_violation(
-                                sheet_vio, conn, sid_u, name_u, path,
-                                reason=f"Can kiem tra thu cong: {uni_result['message']}"
-                            )
-                        banner_msg   = f"[TRANG PHUC] {name_u}: Can kiem tra lai"
-                        banner_color = COLOR_UNCLEAR
-                        banner_end   = now + BANNER_DURATION
-
-                # OK / SKIP: khong ghi log, chi hien thi tren HUD
+                    _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None)
             except Exception as e:
-                # [v4] Loi kiem tra trang phuc KHONG duoc lam sap he thong diem danh
                 print(f"[UNIFORM] Loi khi kiem tra: {e}")
 
-        # =====================================================================
-        # BUOC 3: VE OVERLAY
-        # =====================================================================
         result_display = {"text": "", "status": "", "name": "", "ok": True}
         if last_results:
             result_display = list(last_results.values())[-1]
 
         frame = draw_overlay(frame, decoded, result_display)
 
-        # [v1-mod] Ve overlay Haar + face_recognition
         grace_ids_draw = {
             sid for sid, t in recently_scan.items()
             if (now - t) < FACE_GRACE_SECONDS
         }
         frame = face_eng.draw_overlay(frame, fast_locations, face_results, grace_ids_draw)
 
-        # [v2] HUD
-        frame = draw_clock(frame)
-        frame = draw_stats(frame, count_map, len(students))
+        if mot_enabled and mot_tracker is not None:
+            for trk in mot_tracker.get_active_tracks():
+                trk_info = {
+                    "track_id": trk.id,
+                    "name": trk.name if trk.name else "Nguoi dung",
+                    "student_id": trk.student_id if trk.student_id else "",
+                    "uniform_status": trk.uniform_status if trk.uniform_status else "CHUA_CHECK",
+                    "spoof_status": trk.spoof_status if trk.spoof_status else "REAL",
+                    "is_stranger": trk.is_stranger,
+                    "qr_scanned": trk.qr_scanned,
+                    "face_matched": trk.face_matched,
+                }
+                frame = PersonDetector.draw_target_boxes(frame, trk.body_box, trk.face_location, trk_info) if PersonDetector is not None else frame
 
-        # [v2] Banner fade-out
+        real_fps = fps_counter.update()
+        frame = draw_clock(frame, fps=real_fps)
+        mot_cnt = mot_tracker.count() if (mot_enabled and mot_tracker is not None) else 0
+        frame = draw_stats(frame, count_map, len(students), violation_count=violation_count, mot_count=mot_cnt)
+        _push_stream_frame(frame)
+
         if now < banner_end and banner_msg:
             alpha = min(1.0, (banner_end - now) / 0.5)
             frame = draw_banner(frame, banner_msg, banner_color, alpha)
 
-        # Trang thai
         h_f, w_f = frame.shape[:2]
         if face_paused:
             cv2.putText(frame, "[P] Nhan dien mat: TAM DUNG",
@@ -831,17 +1014,16 @@ def run():
                     (w_f - 260, h_f - 85),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, net_color, 1)
 
-        # HUD Haar + recog
         n_haar = len(fast_locations)
         n_recg = len(face_results)
         n_qr   = len(decoded)
         cv2.putText(frame,
-                    f"Haar:{n_haar}  Nhan:{n_recg}  QR:{n_qr}  Nguoi la:{stranger_count}"
-                    f"  AoSai:{uniform_fail_count}  KhongRo:{uniform_unclear_count}",
+                    f"FPS:{real_fps:.1f}  Haar:{n_haar}  Nhan:{n_recg}  QR:{n_qr}  Nguoi la:{stranger_count}"
+                    f"  AoSai:{uniform_fail_count}  KhongRo:{uniform_unclear_count}"
+                    f"  MOT:{mot_cnt}",
                     (10, h_f - 58),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 255), 1)
 
-        # [v4] Ve ket qua trang phuc gan nhat (goc tren-trai, duoi cac HUD khac)
         if not uniform_enabled:
             cv2.putText(frame, "[TRANG PHUC: KHONG KHA DUNG]", (10, 90),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (140, 140, 140), 1)
@@ -851,11 +1033,8 @@ def run():
                 cv2.putText(frame, "[U] TAM DUNG", (10, 130),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
 
-        cv2.imshow("He Thong Diem Danh  v4.0", frame)
+        cv2.imshow("He Thong Diem Danh  v5.0 Pro", frame)
 
-        # =====================================================================
-        # PHIM TAT
-        # =====================================================================
         key = cv2.waitKey(1) & 0xFF
 
         if key == ord("q") or key == 27:
@@ -874,6 +1053,12 @@ def run():
                 print(f"  Sai trang phuc  : {uniform_fail_count}")
                 print(f"  Trang phuc KR   : {uniform_unclear_count}")
                 print(f"  Quy dinh hom nay: {UniformChecker.get_today_rule_display()}")
+            if mot_enabled and mot_tracker is not None:
+                print(f"  MOT dang track  : {mot_tracker.count()} nguoi")
+                for trk in mot_tracker.get_active_tracks():
+                    print(f"    - Track#{trk.id}: {trk.name or '???'} "
+                          f"QR={trk.qr_scanned} Mat={trk.face_matched} "
+                          f"AoQuan={trk.uniform_status} NguoiLa={trk.is_stranger}")
             print("=" * 44 + "\n")
 
         elif key == ord("u"):
@@ -882,6 +1067,13 @@ def run():
             else:
                 uniform_paused = not uniform_paused
                 print(f"[UNIFORM] {'TAM DUNG' if uniform_paused else 'TIEP TUC'} kiem tra trang phuc.")
+
+        elif key == ord("t"):
+            if not mot_enabled:
+                print("[MOT] Khong the bat: thieu tracker.py/person_detector.py hoac da tat trong config.py.")
+            else:
+                mot_draw_debug = not mot_draw_debug
+                print(f"[MOT] {'BAT' if mot_draw_debug else 'TAT'} hien thi khung debug track_id.")
 
         elif key == ord("r"):
             print("\n[RELOAD] Dang tai lai...")
@@ -913,14 +1105,12 @@ def run():
                     banner_color = (0, 0, 200)
                     banner_end   = now + BANNER_DURATION
 
-    # Tong ket cuoi ngay
     write_daily_summary(sheet_sum, count_map, len(students),
                          violation_count, stranger_count, start_time)
 
-    # Dong bo cuoi
-    if net_checker.is_online:
-        print("[SYNC] Dong bo lan cuoi...")
-        sync_offline_to_sheets(conn, sheet_log, sheet_vio)
+    if bg_logger is not None:
+        print("[SYNC] Dam bao tat ca log ngam da ghi xong...")
+        bg_logger.shutdown()
 
     conn.close()
     cap.release()
@@ -936,6 +1126,5 @@ def run():
     print("[OK] He thong da dong. Tam biet!")
 
 
-# =============================================================================
 if __name__ == "__main__":
     run()

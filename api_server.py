@@ -13,6 +13,7 @@ CORS(app)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "data", "database.db")
 VIOLATIONS_DIR = os.path.join(BASE_DIR, "data", "violations")
+STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 def get_db_connection():
     conn = sqlite3.connect(DB_PATH, timeout=10)
@@ -264,10 +265,22 @@ new Chart(document.getElementById('pieChart'), {{
 </html>"""
     return html
 
-# ── MOBILE WEB WEB APP INTERFACE (HOMEPAGE) ──
+# ── PWA STATIC FILE SERVING ──────────────────────────────────────────────────
+@app.route('/static/<path:filename>')
+def serve_static(filename):
+    """Serve PWA static assets (index.html, manifest.json, sw.js, icons…)"""
+    return send_from_directory(STATIC_DIR, filename)
+
+# ── PWA HOMEPAGE — redirects to static/index.html ────────────────────────────
 @app.route('/')
 def index_web_app():
-    """Serves a unified mobile web app dashboard so users don't need to compile any iOS/Android app."""
+    """Serves the new PWA Web Dashboard from static/index.html"""
+    return send_from_directory(STATIC_DIR, 'index.html')
+
+# ── LEGACY DASHBOARD (kept for compatibility) ─────────────────────────────────
+@app.route('/legacy')
+def index_legacy():
+    """Legacy inline dashboard — kept for backwards-compatibility."""
     html = """<!DOCTYPE html>
 <html lang="vi">
 <head>
