@@ -1,7 +1,8 @@
 import json, sys
 from pathlib import Path
+from config import CREDENTIALS_FILE
 
-cred_file = Path("reflecting-site-494013-b3-9978cb2582bd.json")
+cred_file = Path(CREDENTIALS_FILE)
 print("=== KIEM TRA CREDENTIALS FILE ===")
 if not cred_file.exists():
     print("[MISS] File KHONG TON TAI:", cred_file)

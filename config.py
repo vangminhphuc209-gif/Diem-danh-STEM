@@ -13,7 +13,7 @@ SPREADSHEET_ID   = os.environ.get("STEM_SPREADSHEET_ID",
 SHEET_LOG        = "Log"
 SHEET_STUDENTS   = "HocSinh"
 SHEET_VIOLATIONS = "PhamLoi"
-SHEET_SUMMARY    = "TongKet"        # [v2] Tong ket cuoi ngay
+SHEET_SUMMARY    = "TongKet"        # Tong ket cuoi ngay
 
 # [fix-security] KHONG hard-code ten file credentials trong code nua —
 # file JSON cu (chua khoa Google that) tung bi commit len GitHub public va
@@ -46,7 +46,7 @@ else:
         print("            ngoai thu muc du an de tranh lo khoa nhu truoc day.")
 
 # ── Camera -------------------------------------------------------------------
-CAMERA_INDEX = 0   # 0 = webcam mac dinh, 1 = ngoai, hoac URL IP cam http://192.168.1.38:4747/video
+CAMERA_INDEX = "rtsp://admin:VBTBWG@192.168.43.45:554/h264/ch1/sub/av_stream"   # 0 = webcam mac dinh, 1 = ngoai, hoac URL IP cam http://192.168.1.38:4747/video
 
 # ── Logic diem danh ----------------------------------------------------------
 COOLDOWN_SECONDS = 5
@@ -55,20 +55,30 @@ COOLDOWN_SECONDS = 5
 OFFLINE_MODE       = False
 AUTO_SYNC_INTERVAL = 60   # giay
 
-# ── Nhan dien khuon mat ------------------------------------------------------
+# ── Nhan dien khuon mat (v5.0 OpenCV DNN YuNet + SFace) ----------------------
+MODELS_DIR     = os.path.join(BASE_DIR, "assets", "models")
+YUNET_MODEL    = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
+SFACE_MODEL    = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
+
 FACE_DB_PATH   = os.path.join(BASE_DIR, "data", "stuface")
+FACE_CACHE_PATH= os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
 VIOLATION_PATH = os.path.join(BASE_DIR, "data", "violations")
 
-FACE_GRACE_SECONDS = 30     # Grace window sau khi quet QR (giay)
-FACE_TOLERANCE     = 0.5    # Nguong face_recognition (0.4=chat, 0.6=thoang)
-VIOLATION_COOLDOWN = 60     # Cooldown ghi vi pham (giay)
-CAPTURE_COOLDOWN   = 30     # Cooldown chup anh (giay)
+FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
+YUNET_SCORE_THRESHOLD  = 0.6    # Nguong phat hien mat YuNet (0.5-0.8)
+YUNET_NMS_THRESHOLD    = 0.3    # NMS threshold YuNet
+SFACE_COSINE_THRESHOLD = 0.363  # Nguong so khop SFace Cosine (0.363 la mac dinh OpenCV)
+FACE_TOLERANCE         = 0.5    # Fallback cho face_recognition cu
+VIOLATION_COOLDOWN     = 60     # Cooldown ghi vi pham (giay)
+CAPTURE_COOLDOWN       = 30     # Cooldown chup anh (giay)
 
-# [v2] Nhan dien face_recognition moi N frame
-FACE_SKIP_FRAMES = 5
-FACE_SCALE       = 0.5      # Ti le thu nho anh truoc khi nhan dien
+# [v5.0] Pipeline va da luong
+ASYNC_CAMERA_ENABLE    = True   # Luong capture rieng khong lag camera RTSP/Webcam
+ASYNC_WORKER_ENABLE    = True   # Worker background cho AI / QR
+FACE_SKIP_FRAMES       = 1      # Voi YuNet/SFace co the chay moi 1-2 frame
+FACE_SCALE             = 1.0    # YuNet chay truc tiep 1.0 hoac 0.5 tuy do phan giai
 
-# [v1-mod] Haar Cascade — phat hien mat nhanh moi frame
+# [v1-mod Legacy Fallback] Haar Cascade
 HAAR_SCALE_FACTOR  = 1.05
 HAAR_MIN_NEIGHBORS = 4
 HAAR_MIN_SIZE      = (40, 40)   # pixel
@@ -92,6 +102,18 @@ COLOR_FACE_SCAN     = (180, 180, 180)   # Xam      - dang quet Haar nhanh
 SHOW_CLOCK      = True
 SHOW_STATS      = True
 BANNER_DURATION = 3.0
+
+# ── [v6] Multi-Object Tracking (MOT) & Spatial Fusion -------------------------
+# Cho phep nhan dien CUNG LUC nhieu nguoi (3-8) ma khong nham lan du lieu
+# QR / khuon mat / trang phuc giua tung nguoi. Xem chi tiet: tracker.py
+MOT_ENABLE             = True   # Bat/tat Multi-Object Tracker
+MOT_DETECT_INTERVAL    = 3      # Chay HOG PersonDetector cho tracker moi N frame
+MOT_MAX_TRACKS         = 8      # Gioi han so nguoi theo doi cung luc
+MOT_MAX_DISAPPEARED    = 45     # So frame toi da 1 track duoc giu khi mat dau
+MOT_IOU_THRESHOLD      = 0.25   # Nguong IoU de khop track (uu tien)
+MOT_MAX_CENTROID_DIST  = 140.0  # px — nguong fallback khop theo centroid
+MOT_DRAW_TRACKS        = False  # Mac dinh tat ve debug box track_id (bat bang phim T)
+MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung track
 
 # ── MJPEG Preview Stream Server ----------------------------------------------
 # Bat/tat tinh nang stream giao dien da xu ly ve thiet bi camera

@@ -33,6 +33,21 @@ TU V4 & V5 PRO (Multi-Object Tracking, Anti-Spoofing, Visual Flagging,
   [+] SmartCaptureEngine: chup 2 anh (chan dung + toan canh co watermark).
   [+] BackgroundLogger: luong ghi I/O ngam 0ms delay luong camera.
 
+TU V6 (Multi-Object Tracking + Spatial Fusion — tracker.py):
+  [+] MultiObjectTracker (IoU + Centroid, nhe, khong can GPU): moi nguoi
+      xuat hien trong camera duoc cap 1 track_id ON DINH, duy tri xuyen
+      suot cac frame (ke ca khi tam bi che khuat), thay vi chi dua vao
+      "nguoi nhan dien gan nhat" nhu truoc day.
+  [+] Spatial Fusion: QR / khuon mat / ket qua trang phuc duoc gan vao
+      DUNG track_id theo toa do bounding box, khong con bi nham lan khi
+      3-8 hoc sinh dung gan nhau trong khung hinh cung luc.
+  [+] Moi track_id mang trang thai DOC LAP: {id, student_id, name,
+      qr_scanned, face_matched, uniform_status, is_stranger, status_time}.
+  [+] Kiem tra trang phuc gio chay TREN TUNG TRACK dang active (truoc day
+      chi cham 1 nguoi dau tien phat hien duoc) -> nhieu hoc sinh diem
+      danh + duoc cham trang phuc DOC LAP, dong thoi, khong can xep hang.
+  [+] Phim tat moi: T = Bat/tat ve khung debug track_id tren camera.
+
 Cach chay:
     python main.py
 """
@@ -84,6 +99,12 @@ except ImportError as e:
     COLOR_FAIL    = (0, 50, 220)
     COLOR_UNCLEAR = (0, 165, 255)
 
+<<<<<<< HEAD
+=======
+# [v6] MultiObjectTracker + PersonDetector la tinh nang tuy chon: neu loi
+# (VD thieu numpy/opencv-contrib) thi he thong van chay binh thuong nhu
+# truoc, chi mat phan theo doi da nguoi + spatial fusion.
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
 try:
     from tracker import MultiObjectTracker
     from person_detector import PersonDetector
@@ -93,6 +114,7 @@ except ImportError as e:
     print("       He thong van chay binh thuong, chi bo qua theo doi da nguoi.")
     MOT_LIB_OK = False
 
+<<<<<<< HEAD
 try:
     from anti_spoofing import AntiSpoofingDetector
     SPOOF_LIB_OK = True
@@ -114,6 +136,8 @@ except ImportError as e:
     print(f"[WARN] Khong the nap module async_logger: {e}")
     ASYNC_LOG_LIB_OK = False
 
+=======
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
 
 # =============================================================================
 # MJPEG Stream Server — Phat giao dien da xu ly ve thiet bi camera
@@ -454,10 +478,19 @@ def run():
     face_eng = FaceEngine(students)
     print()
 
+<<<<<<< HEAD
+=======
+    # [v5.0] Khoi tao Async AI Worker Pipeline
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
     face_worker = AsyncFaceWorker(face_eng) if ASYNC_WORKER_ENABLE else None
     if face_worker:
         print("[AI PIPELINE] Da kich hoat AsyncFaceWorker (Xu ly nhan dien nen 30+ FPS)")
 
+<<<<<<< HEAD
+=======
+    # [v4] Khoi tao module kiem tra trang phuc (khong lam sap he thong
+    # neu thieu model/thu vien — chi tat tinh nang nay)
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
     uniform_checker = None
     uniform_enabled = UNIFORM_CHECK_ENABLE and UNIFORM_LIB_OK
     if uniform_enabled:
@@ -470,6 +503,13 @@ def run():
             uniform_enabled = False
         print()
 
+<<<<<<< HEAD
+=======
+    # [v6] Khoi tao Multi-Object Tracker + Spatial Fusion (theo doi 3-8
+    # nguoi cung luc, gan QR/mat/trang phuc dung track_id theo toa do).
+    # Tai su dung PersonDetector cua UniformChecker neu co san de khong
+    # phai nap HOG SVM 2 lan; neu khong thi tao rieng 1 PersonDetector.
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
     mot_tracker      = None
     mot_person_det   = None
     mot_enabled      = MOT_ENABLE and MOT_LIB_OK
@@ -492,6 +532,7 @@ def run():
             mot_enabled = False
         print()
 
+<<<<<<< HEAD
     anti_spoof_detector = None
     if SPOOF_LIB_OK:
         try:
@@ -520,6 +561,9 @@ def run():
     fps_counter = FPSCounter()
     _start_stream_server()
 
+=======
+    # Mo camera
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
     if ASYNC_CAMERA_ENABLE:
         print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {CAMERA_INDEX}")
         cap = ThreadedCamera(CAMERA_INDEX, width=1280, height=720)
@@ -532,6 +576,10 @@ def run():
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
 
+<<<<<<< HEAD
+=======
+    # Cau hinh cua so hien thi chiem 3/4 man hinh va can giua
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
     WINDOW_TITLE = "He Thong Diem Danh  v5.0 Pro"
     cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
     try:
@@ -597,11 +645,25 @@ def run():
     uniform_unclear_count = 0
     last_uniform_result  = None
 
+<<<<<<< HEAD
     mot_draw_debug        = MOT_DRAW_TRACKS
     mot_attendance_cool   = {}
 
     recent_faces     = []
     IDENTITY_TIMEOUT = 5.0
+=======
+    # [v6] Multi-Object Tracking
+    mot_draw_debug        = MOT_DRAW_TRACKS
+    mot_attendance_cool   = {}    # {track_id: last_commit_ts} — chong commit lap
+
+    # [fix] Truoc day dung 1 bien current_identity = "mat nhan dien gan nhat"
+    # de gan cho MOI ket qua trang phuc -> sai neu 2 hoc sinh dung gan nhau
+    # (gan nham nguoi). Nay giu 1 danh sach ngan cac mat da nhan duoc kem
+    # toa do, va CHI gan danh tinh cho ket qua trang phuc neu tam khuon mat
+    # do thuc su nam trong (hoac gan) body_box dang duoc cham diem.
+    recent_faces     = []   # [{"sid","name","location":(top,right,bottom,left),"ts"}]
+    IDENTITY_TIMEOUT = 5.0  # Giay — mat nhan dien qua cu se khong con duoc doi chieu
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
 
     def _face_center_in_box(location, box, margin_ratio: float = 0.35) -> bool:
         if box is None:
@@ -649,6 +711,25 @@ def run():
             except Exception as e:
                 print(f"[MOT] Loi cap nhat tracker: {e}")
 
+<<<<<<< HEAD
+=======
+        # =====================================================================
+        # BUOC 0: MOT — CAP NHAT MULTI-OBJECT TRACKER (v6)
+        # =====================================================================
+        # Chay HOG PersonDetector moi MOT_DETECT_INTERVAL frame de tim body_box
+        # cua tat ca nguoi trong khung hinh, roi cap nhat tracker de duy tri
+        # track_id on dinh cho tung nguoi (phuc vu Spatial Fusion o Buoc 1/2/2C).
+        if mot_enabled and frame_count % MOT_DETECT_INTERVAL == 0:
+            try:
+                mot_detections = mot_person_det.detect(frame)
+                mot_tracker.update([d["body_box"] for d in mot_detections])
+            except Exception as e:
+                print(f"[MOT] Loi cap nhat tracker: {e}")
+
+        # =====================================================================
+        # BUOC 1: QUET QR CODE
+        # =====================================================================
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
         decoded = pyzbar.decode(frame)
 
         for obj in decoded:
@@ -668,11 +749,21 @@ def run():
                 banner_end   = now + BANNER_DURATION
                 continue
 
+<<<<<<< HEAD
+=======
+            # [v6 Spatial Fusion] Gan the QR vua quet vao dung track_id
+            # (nguoi) theo toa do — de UniformChecker + HUD biet chinh xac
+            # LA AI trong so 3-8 nguoi dang dung truoc camera da quet the.
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
             if mot_enabled and mot_tracker is not None:
                 qr_track = mot_tracker.find_track_for_qr(obj.rect)
                 if qr_track is not None:
                     mot_tracker.link_qr(qr_track, raw, name)
 
+<<<<<<< HEAD
+=======
+            # Tinh trang (Vao/Ra) dua tren count_map HIEN TAI (chua cap nhat)
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
             status = get_status_cache(count_map, raw)
             ts     = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
 
@@ -702,8 +793,28 @@ def run():
             if not face_paused and frame_count % FACE_SKIP_FRAMES == 0:
                 face_results = face_eng.recognize(frame)
 
+<<<<<<< HEAD
         if not face_paused and face_results:
 
+=======
+        # =====================================================================
+        # BUOC 2: PHAT HIEN & NHAN DIEN KHUON MAT (YuNet + SFace v5.0)
+        # =====================================================================
+        if face_worker is not None and not face_paused:
+            face_worker.submit_frame(frame)
+            fast_locations, face_results, ai_latency = face_worker.get_results()
+        else:
+            fast_locations = face_eng.detect_locations(frame)
+            if not face_paused and frame_count % FACE_SKIP_FRAMES == 0:
+                face_results = face_eng.recognize(frame)
+
+        if not face_paused and face_results:
+
+            # [v6 Spatial Fusion] Gan tung khuon mat phat hien duoc vao dung
+            # track_id (than nguoi) theo toa do bounding box — day la co che
+            # chinh giup he thong khong nham lan danh tinh khi nhieu hoc sinh
+            # (3-8 nguoi) dung gan nhau trong cung 1 khung hinh.
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
             if mot_enabled and mot_tracker is not None:
                 for fr in face_results:
                     face_track = mot_tracker.find_track_for_face(fr["location"])
@@ -806,6 +917,15 @@ def run():
                         banner_color = (0, 220, 80)
                         banner_end   = now + BANNER_DURATION * 1.5
 
+<<<<<<< HEAD
+=======
+                        # [v6 Spatial Fusion] Danh dau DOC LAP cho dung track_id
+                        # (than nguoi) vua duoc xac nhan diem danh — cho phep
+                        # nhieu hoc sinh (3-8 nguoi) diem danh dong thoi ma
+                        # khong anh huong lan nhau, vi moi track giu trang
+                        # thai rieng. Cooldown MOT_ATTENDANCE_COOLDOWN tranh
+                        # gan lai attendance_done lien tuc cho cung 1 track.
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
                         if mot_enabled and mot_tracker is not None:
                             commit_track = mot_tracker.find_track_for_face(fr["location"])
                             if commit_track is not None:
@@ -873,12 +993,24 @@ def run():
                         banner_color = (0, 0, 200)
                         banner_end   = now + BANNER_DURATION * 1.5
 
+<<<<<<< HEAD
         def _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=None):
             """Xu ly 1 ket qua kiem tra trang phuc — Smart Best-Shot Dual Capture voi Target Bounding Box & Watermark."""
+=======
+        # =====================================================================
+        # BUOC 2C: KIEM TRA TRANG PHUC [v4] — HOG + AI TFLite / HSV Color
+        # [v6] Khi MOT bat: cham DOC LAP tren TUNG track dang active (3-8
+        # nguoi cung luc) thay vi chi cham 1 nguoi dau tien phat hien duoc.
+        # =====================================================================
+        def _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key):
+            """Xu ly 1 ket qua kiem tra trang phuc (dung chung cho ca 2 che
+            do MOT-bat va MOT-tat) — cap nhat dem + banner + ghi vi pham."""
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
             nonlocal uniform_fail_count, uniform_unclear_count
             nonlocal banner_msg, banner_color, banner_end
 
             u_status = uni_result["status"]
+<<<<<<< HEAD
             if u_status in ("FAIL", "UNCLEAR"):
                 vio_tag = f"UNIFORM_{u_status}"
                 if track_obj is not None and hasattr(track_obj, "captured_violations") and vio_tag in track_obj.captured_violations:
@@ -925,6 +1057,17 @@ def run():
                     if track_obj is not None and hasattr(track_obj, "captured_violations"):
                         track_obj.captured_violations.add(vio_tag)
 
+=======
+            if u_status == "FAIL":
+                key = f"UNIFORM_FAIL_{cooldown_key}"
+                if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
+                    uniform_cooldown[key] = now
+                    uniform_fail_count += 1
+                    path = face_eng.capture_violation(
+                        frame.copy(), sid_u, name_u,
+                        reason=f"SAI TRANG PHUC: {uni_result['message']}"
+                    )
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
                     if path:
                         log_violation(
                             sheet_vio, conn, sid_u, name_u, path,
@@ -932,13 +1075,39 @@ def run():
                         )
                     beep_error()
                     banner_msg   = f"[TRANG PHUC] {name_u}: {uni_result['message']}"
+<<<<<<< HEAD
                     banner_color = COLOR_FAIL if u_status == "FAIL" else COLOR_UNCLEAR
                     banner_end   = now + BANNER_DURATION * 1.5
 
+=======
+                    banner_color = COLOR_FAIL
+                    banner_end   = now + BANNER_DURATION * 1.5
+
+            elif u_status == "UNCLEAR":
+                key = f"UNIFORM_UNCLEAR_{cooldown_key}"
+                if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
+                    uniform_cooldown[key] = now
+                    uniform_unclear_count += 1
+                    path = face_eng.capture_violation(
+                        frame.copy(), sid_u, name_u,
+                        reason=f"TRANG PHUC KHONG RO: {uni_result['message']}"
+                    )
+                    if path:
+                        log_violation(
+                            sheet_vio, conn, sid_u, name_u, path,
+                            reason=f"Can kiem tra thu cong: {uni_result['message']}"
+                        )
+                    banner_msg   = f"[TRANG PHUC] {name_u}: Can kiem tra lai"
+                    banner_color = COLOR_UNCLEAR
+                    banner_end   = now + BANNER_DURATION
+            # OK / SKIP: khong ghi log, chi hien thi tren HUD
+
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
         if (uniform_enabled and not uniform_paused
                 and frame_count % UNIFORM_CHECK_INTERVAL == 0):
             try:
                 if mot_enabled and mot_tracker is not None and mot_tracker.count() > 0:
+<<<<<<< HEAD
                     track_results = uniform_checker.predict_tracks(frame, mot_tracker.tracks, frame_count, UNIFORM_CHECK_INTERVAL)
                     for trk_id, uni_result in track_results.items():
                         last_uniform_result = uni_result
@@ -963,6 +1132,40 @@ def run():
                     name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
 
                     _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None)
+=======
+                    # ── [v6] MOT: cham TUNG track dang active, doc lap ──
+                    active_tracks = mot_tracker.get_active_tracks()
+                    for trk in active_tracks:
+                        uni_result = uniform_checker.predict(frame, body_box=trk.body_box)
+                        last_uniform_result = uni_result  # ket qua gan nhat de ve HUD don gian
+
+                        mot_tracker.link_uniform(trk, uni_result["status"])
+
+                        sid_u  = trk.student_id if trk.student_id else f"TRACK{trk.id}"
+                        name_u = trk.name if trk.name else f"Nguoi #{trk.id} (chua xac dinh danh tinh)"
+                        cooldown_key = trk.student_id if trk.student_id else f"TRACK{trk.id}"
+
+                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key)
+                else:
+                    # ── Fallback: khong co MOT -> cham 1 nguoi dau tien (hanh vi cu) ──
+                    detections = uniform_checker.get_body_boxes(frame)
+                    body_box   = detections[0]["body_box"] if detections else None
+                    uni_result = uniform_checker.predict(frame, body_box=body_box)
+                    last_uniform_result = uni_result
+
+                    # [fix] Chi gan danh tinh neu co khuon mat THUC SU nam trong
+                    # body_box dang duoc cham trang phuc (tranh gan nham khi 2
+                    # hoc sinh dung gan nhau trong khung hinh).
+                    recent_faces = [f for f in recent_faces if now - f["ts"] <= IDENTITY_TIMEOUT]
+                    matched = next(
+                        (f for f in recent_faces if _face_center_in_box(f["location"], body_box)),
+                        None
+                    )
+                    sid_u  = matched["sid"]  if matched else "UNKNOWN"
+                    name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
+
+                    _handle_uniform_result(uni_result, sid_u, name_u, sid_u)
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
             except Exception as e:
                 print(f"[UNIFORM] Loi khi kiem tra: {e}")
 
@@ -978,6 +1181,7 @@ def run():
         }
         frame = face_eng.draw_overlay(frame, fast_locations, face_results, grace_ids_draw)
 
+<<<<<<< HEAD
         if mot_enabled and mot_tracker is not None:
             for trk in mot_tracker.get_active_tracks():
                 trk_info = {
@@ -997,6 +1201,16 @@ def run():
         mot_cnt = mot_tracker.count() if (mot_enabled and mot_tracker is not None) else 0
         frame = draw_stats(frame, count_map, len(students), violation_count=violation_count, mot_count=mot_cnt)
         _push_stream_frame(frame)
+=======
+        # [v6] Ve khung debug Multi-Object Tracking (track_id + trang thai
+        # QR/mat/trang phuc doc lap cua tung nguoi) — bat/tat bang phim T
+        if mot_enabled and mot_draw_debug and mot_tracker is not None:
+            frame = mot_tracker.draw_tracks(frame)
+
+        # [v2] HUD
+        frame = draw_clock(frame)
+        frame = draw_stats(frame, count_map, len(students))
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
 
         if now < banner_end and banner_msg:
             alpha = min(1.0, (banner_end - now) / 0.5)
@@ -1017,10 +1231,17 @@ def run():
         n_haar = len(fast_locations)
         n_recg = len(face_results)
         n_qr   = len(decoded)
+        n_mot = mot_tracker.count() if (mot_enabled and mot_tracker is not None) else 0
         cv2.putText(frame,
+<<<<<<< HEAD
                     f"FPS:{real_fps:.1f}  Haar:{n_haar}  Nhan:{n_recg}  QR:{n_qr}  Nguoi la:{stranger_count}"
                     f"  AoSai:{uniform_fail_count}  KhongRo:{uniform_unclear_count}"
                     f"  MOT:{mot_cnt}",
+=======
+                    f"Haar:{n_haar}  Nhan:{n_recg}  QR:{n_qr}  Nguoi la:{stranger_count}"
+                    f"  AoSai:{uniform_fail_count}  KhongRo:{uniform_unclear_count}"
+                    f"  MOT:{n_mot}",
+>>>>>>> ac4abce16ed9522215379031f144774db664083f
                     (10, h_f - 58),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 255), 1)
 
