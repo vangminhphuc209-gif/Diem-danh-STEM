@@ -46,7 +46,7 @@ else:
         print("            ngoai thu muc du an de tranh lo khoa nhu truoc day.")
 
 # ── Camera -------------------------------------------------------------------
-CAMERA_INDEX = "rtsp://admin:VBTBWG@192.168.43.45:554/h264/ch1/sub/av_stream"   # 0 = webcam mac dinh, 1 = ngoai, hoac URL IP cam http://192.168.1.38:4747/video
+CAMERA_INDEX = 0   # 0 = webcam mac dinh, 1 = ngoai, hoac URL IP cam http://192.168.1.38:4747/video
 
 # ── Logic diem danh ----------------------------------------------------------
 COOLDOWN_SECONDS = 5

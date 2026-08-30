@@ -18,7 +18,7 @@
     Chạy test ảnh file  : python uniform_checker.py --image path/to/img.jpg
 =============================================================
 """
-
+import time
 import json
 import numpy as np
 import cv2

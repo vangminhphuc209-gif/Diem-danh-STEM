@@ -46,9 +46,11 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -96,11 +98,13 @@ BASE_DIR       = Path(__file__).resolve().parent
 STATIC_DIR     = BASE_DIR / "static"
 DATA_DIR       = BASE_DIR / "data"
 VIOLATIONS_DIR = DATA_DIR / "violations"
+STUFACE_DIR    = DATA_DIR / "stuface"
 DB_PATH        = DATA_DIR / "database.db"
 
 # Tạo thư mục nếu chưa tồn tại
 DATA_DIR.mkdir(exist_ok=True)
 VIOLATIONS_DIR.mkdir(exist_ok=True)
+STUFACE_DIR.mkdir(exist_ok=True)
 STATIC_DIR.mkdir(exist_ok=True)
 
 # ──────────────────────────────────────────────────────────────
@@ -167,9 +171,46 @@ class StatsResponse(BaseModel):
 
 
 class StudentRecord(BaseModel):
-    ma_hs:  str
-    ho_ten: str
-    lop:    Optional[str] = None
+    ma_hs:         str
+    ho_ten:        str
+    lop:           Optional[str] = None
+    ngay_sinh:     Optional[str] = None
+    sdt_phu_huynh: Optional[str] = None
+    ten_phu_huynh: Optional[str] = None
+    photo_url:     Optional[str] = None
+    status:        Optional[str] = "APPROVED"
+
+
+class ClassCreate(BaseModel):
+    name:         str
+    grade:        Optional[str] = ""
+    teacher_name: Optional[str] = ""
+
+
+class ParentLinkRequest(BaseModel):
+    ma_hs:        str
+    parent_name:  str
+    parent_phone: str
+
+
+class DisputeCreate(BaseModel):
+    attendance_log_id: Optional[int] = None
+    ma_hs:             str
+    ho_ten:            Optional[str] = ""
+    lop:               Optional[str] = ""
+    reason:            str
+    proof_image_url:   Optional[str] = None
+
+
+class LeaveRequestCreate(BaseModel):
+    ma_hs:        str
+    ho_ten:       Optional[str] = ""
+    lop:          Optional[str] = ""
+    parent_name:  str
+    parent_phone: str
+    start_date:   str
+    end_date:     Optional[str] = None
+    reason:       str
 
 
 # ──────────────────────────────────────────────────────────────
@@ -540,10 +581,53 @@ async def ensure_schema() -> None:
     """Đảm bảo bảng cần thiết tồn tại khi server khởi động."""
     schema = """
     CREATE TABLE IF NOT EXISTS HocSinh (
-        ma_hs   TEXT PRIMARY KEY,
-        ho_ten  TEXT NOT NULL,
-        lop     TEXT,
-        tao_luc TEXT DEFAULT (datetime('now','localtime'))
+        ma_hs          TEXT PRIMARY KEY,
+        ho_ten         TEXT NOT NULL,
+        lop            TEXT,
+        ngay_sinh      TEXT,
+        sdt_phu_huynh  TEXT,
+        ten_phu_huynh  TEXT,
+        photo_url      TEXT,
+        status         TEXT DEFAULT 'APPROVED',
+        face_embedding TEXT,
+        tao_luc        TEXT DEFAULT (datetime('now','localtime'))
+    );
+    CREATE TABLE IF NOT EXISTS classes (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        name         TEXT UNIQUE NOT NULL,
+        grade        TEXT,
+        teacher_name TEXT,
+        invite_code  TEXT,
+        created_at   TEXT DEFAULT (datetime('now','localtime'))
+    );
+    CREATE TABLE IF NOT EXISTS disputes (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        attendance_log_id INTEGER,
+        ma_hs             TEXT NOT NULL,
+        ho_ten            TEXT,
+        lop               TEXT,
+        level             TEXT DEFAULT 'LEVEL_1_TEACHER',
+        reason            TEXT,
+        proof_image_url   TEXT,
+        status            TEXT DEFAULT 'PENDING',
+        resolution_note   TEXT,
+        resolver_name     TEXT,
+        created_at        TEXT DEFAULT (datetime('now','localtime')),
+        resolved_at       TEXT
+    );
+    CREATE TABLE IF NOT EXISTS leave_requests (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        ma_hs        TEXT NOT NULL,
+        ho_ten       TEXT,
+        lop          TEXT,
+        parent_name  TEXT,
+        parent_phone TEXT,
+        start_date   TEXT,
+        end_date     TEXT,
+        reason       TEXT,
+        status       TEXT DEFAULT 'PENDING',
+        approved_by  TEXT,
+        created_at   TEXT DEFAULT (datetime('now','localtime'))
     );
     CREATE TABLE IF NOT EXISTS offline_log (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -579,6 +663,38 @@ async def ensure_schema() -> None:
     """
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.executescript(schema)
+        # Migrate columns for existing HocSinh table
+        cols_to_add = [
+            ("ngay_sinh", "TEXT"),
+            ("sdt_phu_huynh", "TEXT"),
+            ("ten_phu_huynh", "TEXT"),
+            ("photo_url", "TEXT"),
+            ("status", "TEXT DEFAULT 'APPROVED'"),
+            ("face_embedding", "TEXT"),
+        ]
+        for col_name, col_type in cols_to_add:
+            try:
+                await db.execute(f"ALTER TABLE HocSinh ADD COLUMN {col_name} {col_type}")
+            except Exception:
+                pass
+
+        # Seed default classes if none exist
+        res = await (await db.execute("SELECT COUNT(*) AS c FROM classes")).fetchone()
+        if res and res[0] == 0:
+            default_classes = [
+                ("10A1", "10", "Cô Nguyễn Mai Hương", "INV-10A1"),
+                ("10A2", "10", "Thầy Trần Văn Bình", "INV-10A2"),
+                ("10A3", "10", "Cô Lê Thu Hà", "INV-10A3"),
+                ("11A1", "11", "Thầy Phạm Đức Minh", "INV-11A1"),
+                ("11A2", "11", "Cô Hoàng Lan Anh", "INV-11A2"),
+                ("12A1", "12", "Thầy Vũ Quốc Hùng", "INV-12A1"),
+            ]
+            for c_name, c_grade, c_teacher, c_inv in default_classes:
+                await db.execute(
+                    "INSERT OR IGNORE INTO classes (name, grade, teacher_name, invite_code) VALUES (?, ?, ?, ?)",
+                    (c_name, c_grade, c_teacher, c_inv)
+                )
+
         await db.commit()
     log.info("[DB] Schema kiểm tra / tạo xong.")
 
@@ -729,6 +845,14 @@ if VIOLATIONS_DIR.exists():
         "/violations",
         StaticFiles(directory=str(VIOLATIONS_DIR)),
         name="violations",
+    )
+
+# Mount thư mục ảnh học sinh tại /stuface/
+if STUFACE_DIR.exists():
+    app.mount(
+        "/stuface",
+        StaticFiles(directory=str(STUFACE_DIR)),
+        name="stuface",
     )
 
 # Mount toàn bộ static/ tại /static/
@@ -1091,13 +1215,595 @@ async def get_students(
                 params.extend([f"%{search}%", f"%{search}%"])
 
             where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
-            query = f"SELECT ma_hs, ho_ten, lop FROM HocSinh {where} ORDER BY lop, ho_ten LIMIT ? OFFSET ?"
+            query = f"SELECT ma_hs, ho_ten, lop, ngay_sinh, sdt_phu_huynh, ten_phu_huynh, photo_url, status FROM HocSinh {where} ORDER BY lop, ho_ten LIMIT ? OFFSET ?"
             params.extend([limit, offset])
 
             rows = await (await db.execute(query, params)).fetchall()
-            return [{"ma_hs": r["ma_hs"], "ho_ten": r["ho_ten"], "lop": r["lop"]} for r in rows]
+            return [
+                {
+                    "ma_hs":         r["ma_hs"],
+                    "ho_ten":        r["ho_ten"],
+                    "lop":           r["lop"],
+                    "ngay_sinh":     r["ngay_sinh"] if "ngay_sinh" in r.keys() else None,
+                    "sdt_phu_huynh": r["sdt_phu_huynh"] if "sdt_phu_huynh" in r.keys() else None,
+                    "ten_phu_huynh": r["ten_phu_huynh"] if "ten_phu_huynh" in r.keys() else None,
+                    "photo_url":     r["photo_url"] if "photo_url" in r.keys() else None,
+                    "status":        r["status"] if "status" in r.keys() else "APPROVED",
+                }
+                for r in rows
+            ]
     except Exception as e:
         log.error(f"[API] /students error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── POST /api/v1/students/register ───────────────────────────
+
+def _clean_ascii(text: str) -> str:
+    import unicodedata
+    nfkd = unicodedata.normalize('NFKD', text)
+    ascii_txt = "".join([c for c in nfkd if not unicodedata.combining(c)])
+    return re.sub(r'[^a-zA-Z0-9_]', '', ascii_txt.replace(' ', '_'))
+
+
+@app.post(
+    "/api/v1/students/register",
+    status_code = status.HTTP_201_CREATED,
+    tags        = ["Students"],
+    summary     = "Đăng ký học sinh mới trực tuyến kèm chụp ảnh",
+)
+async def register_student(
+    ho_ten:        str                  = Form(...),
+    lop:           str                  = Form(...),
+    ma_hs:         Optional[str]        = Form(None),
+    ngay_sinh:     Optional[str]        = Form(None),
+    sdt_phu_huynh: Optional[str]        = Form(None),
+    ten_phu_huynh: Optional[str]        = Form(None),
+    photo_base64:  Optional[str]        = Form(None),
+    photo:         Optional[UploadFile] = File(None),
+    direct_approve: Optional[bool]      = Form(False),
+):
+    """
+    Học sinh / Phụ huynh / GVCN đăng ký học sinh trực tuyến từ Web App.
+    - Lưu ảnh vào data/stuface/
+    - Lưu thông tin vào SQLite HocSinh
+    - Trạng thái: 'APPROVED' nếu GVCN tạo, 'PENDING' nếu học sinh tự đăng ký
+    - Broadcast WebSocket sự kiện tới các trang quản trị
+    """
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+
+            # 1. Tự sinh mã học sinh nếu chưa có
+            student_id = ma_hs.strip().upper() if (ma_hs and ma_hs.strip()) else None
+            if not student_id:
+                rows = await (await db.execute("SELECT ma_hs FROM HocSinh WHERE ma_hs LIKE 'HS%'")).fetchall()
+                max_num = 0
+                for r in rows:
+                    m = re.match(r'HS(\d+)', r[0], re.IGNORECASE)
+                    if m:
+                        num = int(m.group(1))
+                        if num > max_num:
+                            max_num = num
+                student_id = f"HS{max_num + 1:03d}"
+
+            # 2. Xử lý lưu ảnh chân dung
+            photo_url = None
+            clean_name = _clean_ascii(ho_ten)
+            file_name = f"{student_id}_{clean_name}.jpg"
+            dest_path = STUFACE_DIR / file_name
+
+            if photo and photo.filename:
+                contents = await photo.read()
+                with open(dest_path, "wb") as f:
+                    f.write(contents)
+                photo_url = f"/stuface/{file_name}"
+            elif photo_base64 and len(photo_base64) > 50:
+                # Base64 data URL từ webcam (data:image/jpeg;base64,...)
+                if "," in photo_base64:
+                    photo_base64 = photo_base64.split(",", 1)[1]
+                img_data = base64.b64decode(photo_base64)
+                with open(dest_path, "wb") as f:
+                    f.write(img_data)
+                photo_url = f"/stuface/{file_name}"
+
+            # 3. Trạng thái phê duyệt
+            initial_status = "APPROVED" if direct_approve else "PENDING"
+
+            # 4. Ghi DB
+            await db.execute(
+                """
+                INSERT OR REPLACE INTO HocSinh 
+                (ma_hs, ho_ten, lop, ngay_sinh, sdt_phu_huynh, ten_phu_huynh, photo_url, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (student_id, ho_ten.strip(), lop.strip(), ngay_sinh, sdt_phu_huynh, ten_phu_huynh, photo_url, initial_status)
+            )
+            await db.commit()
+
+        # 5. Broadcast WebSocket
+        await ws_manager.broadcast({
+            "event": "student_registered",
+            "data": {
+                "ma_hs": student_id,
+                "ho_ten": ho_ten,
+                "lop": lop,
+                "photo_url": photo_url,
+                "status": initial_status,
+                "time": datetime.now().isoformat()
+            }
+        })
+
+        return {
+            "status": "success",
+            "message": "Đăng ký học sinh thành công",
+            "student": {
+                "ma_hs": student_id,
+                "ho_ten": ho_ten,
+                "lop": lop,
+                "photo_url": photo_url,
+                "status": initial_status
+            }
+        }
+    except Exception as e:
+        log.error(f"[API] Register student error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── GET /api/v1/students/pending ─────────────────────────────
+
+@app.get(
+    "/api/v1/students/pending",
+    tags    = ["Students"],
+    summary = "Danh sách học sinh chờ GVCN phê duyệt",
+)
+async def get_pending_students(lop: Optional[str] = None):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            query = "SELECT ma_hs, ho_ten, lop, ngay_sinh, sdt_phu_huynh, ten_phu_huynh, photo_url, status, tao_luc FROM HocSinh WHERE status = 'PENDING'"
+            params = []
+            if lop:
+                query += " AND lop = ?"
+                params.append(lop)
+            query += " ORDER BY tao_luc DESC"
+            rows = await (await db.execute(query, params)).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── POST /api/v1/students/{ma_hs}/approve ────────────────────
+
+@app.post(
+    "/api/v1/students/{ma_hs}/approve",
+    tags    = ["Students"],
+    summary = "GVCN phê duyệt học sinh 1-chạm",
+)
+async def approve_student(ma_hs: str):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute("UPDATE HocSinh SET status = 'APPROVED' WHERE ma_hs = ?", (ma_hs,))
+            await db.commit()
+
+        await ws_manager.broadcast({
+            "event": "student_approved",
+            "data": {"ma_hs": ma_hs}
+        })
+        return {"status": "success", "message": f"Đã duyệt học sinh {ma_hs}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── POST /api/v1/students/{ma_hs}/reject ─────────────────────
+
+@app.post(
+    "/api/v1/students/{ma_hs}/reject",
+    tags    = ["Students"],
+    summary = "Từ chối hồ sơ đăng ký của học sinh",
+)
+async def reject_student(ma_hs: str):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute("UPDATE HocSinh SET status = 'REJECTED' WHERE ma_hs = ?", (ma_hs,))
+            await db.commit()
+        return {"status": "success", "message": f"Đã từ chối học sinh {ma_hs}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── DELETE /api/v1/students/{ma_hs} ──────────────────────────
+
+@app.delete(
+    "/api/v1/students/{ma_hs}",
+    tags    = ["Students"],
+    summary = "Xóa học sinh khỏi hệ thống",
+)
+async def delete_student(ma_hs: str):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute("DELETE FROM HocSinh WHERE ma_hs = ?", (ma_hs,))
+            await db.commit()
+        return {"status": "success", "message": f"Đã xóa học sinh {ma_hs}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── POST /api/v1/students/import-batch ───────────────────────
+
+@app.post(
+    "/api/v1/students/import-batch",
+    tags    = ["Students"],
+    summary = "Import danh sách học sinh từ file Excel/CSV",
+)
+async def import_students_batch(students: List[Dict[str, Any]]):
+    try:
+        count = 0
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            for s in students:
+                ma_hs = s.get("ma_hs", "").strip()
+                ho_ten = s.get("ho_ten", "").strip()
+                lop = s.get("lop", "").strip()
+                if not ma_hs or not ho_ten:
+                    continue
+                ngay_sinh = s.get("ngay_sinh", "")
+                sdt = s.get("sdt_phu_huynh", "")
+                ten_ph = s.get("ten_phu_huynh", "")
+                await db.execute(
+                    """
+                    INSERT OR REPLACE INTO HocSinh 
+                    (ma_hs, ho_ten, lop, ngay_sinh, sdt_phu_huynh, ten_phu_huynh, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'APPROVED')
+                    """,
+                    (ma_hs, ho_ten, lop, ngay_sinh, sdt, ten_ph)
+                )
+                count += 1
+            await db.commit()
+        return {"status": "success", "imported_count": count}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── GET & POST /api/v1/classes ───────────────────────────────
+
+@app.get(
+    "/api/v1/classes",
+    tags    = ["Classes"],
+    summary = "Danh sách lớp học và sĩ số",
+)
+async def get_classes():
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            # Lấy danh sách lớp kèm đếm sĩ số
+            query = """
+            SELECT c.id, c.name, c.grade, c.teacher_name, c.invite_code, 
+                   COUNT(h.ma_hs) AS total_students
+            FROM classes c
+            LEFT JOIN HocSinh h ON c.name = h.lop AND h.status = 'APPROVED'
+            GROUP BY c.id, c.name
+            ORDER BY c.grade, c.name
+            """
+            rows = await (await db.execute(query)).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post(
+    "/api/v1/classes",
+    status_code = status.HTTP_201_CREATED,
+    tags        = ["Classes"],
+    summary     = "Tạo lớp học mới trên Web",
+)
+async def create_class(c: ClassCreate):
+    try:
+        inv_code = f"INV-{c.name.upper()}"
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                "INSERT INTO classes (name, grade, teacher_name, invite_code) VALUES (?, ?, ?, ?)",
+                (c.name.strip(), c.grade.strip(), c.teacher_name.strip(), inv_code)
+            )
+            await db.commit()
+        return {"status": "success", "message": f"Đã tạo lớp {c.name}", "invite_code": inv_code}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── GET /api/v1/students/search (Dành cho Phụ Huynh) ─────────
+
+@app.get(
+    "/api/v1/students/search",
+    tags    = ["Parent Portal"],
+    summary = "Tìm kiếm học sinh theo tên/lớp cho phụ huynh (Low-Tech)",
+)
+async def search_students_for_parents(
+    q:   Optional[str] = None,
+    lop: Optional[str] = None,
+    limit: int = 50,
+):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            conditions = ["status = 'APPROVED'"]
+            params: List[Any] = []
+
+            if lop and lop.strip():
+                conditions.append("lop = ?")
+                params.append(lop.strip())
+            if q and q.strip():
+                conditions.append("(ho_ten LIKE ? OR ma_hs LIKE ?)")
+                params.extend([f"%{q.strip()}%", f"%{q.strip()}%"])
+
+            where = "WHERE " + " AND ".join(conditions)
+            query = f"SELECT ma_hs, ho_ten, lop, ngay_sinh, photo_url FROM HocSinh {where} ORDER BY lop, ho_ten LIMIT ?"
+            params.append(limit)
+
+            rows = await (await db.execute(query, params)).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── POST /api/v1/parent/link ─────────────────────────────────
+
+@app.post(
+    "/api/v1/parent/link",
+    tags    = ["Parent Portal"],
+    summary = "Phụ huynh liên kết với học sinh bằng Tên + SĐT",
+)
+async def link_parent_to_student(req: ParentLinkRequest):
+    try:
+        today = datetime.now().strftime("%d/%m/%Y")
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+
+            # 1. Cập nhật thông tin phụ huynh vào học sinh
+            await db.execute(
+                "UPDATE HocSinh SET ten_phu_huynh = ?, sdt_phu_huynh = ? WHERE ma_hs = ?",
+                (req.parent_name.strip(), req.parent_phone.strip(), req.ma_hs.strip())
+            )
+            await db.commit()
+
+            # 2. Lấy thông tin học sinh
+            stu = await (await db.execute("SELECT * FROM HocSinh WHERE ma_hs = ?", (req.ma_hs.strip(),))).fetchone()
+            if not stu:
+                raise HTTPException(status_code=404, detail="Không tìm thấy học sinh")
+
+            # 3. Lấy trạng thái điểm danh hôm nay
+            logs = await (await db.execute(
+                "SELECT * FROM offline_log WHERE ma_hs = ? AND thoi_gian LIKE ? ORDER BY id DESC",
+                (req.ma_hs.strip(), f"{today}%")
+            )).fetchall()
+
+            # 4. Lấy vi phạm nếu có
+            vios = await (await db.execute(
+                "SELECT * FROM offline_violation WHERE ma_hs = ? AND thoi_gian LIKE ? ORDER BY id DESC",
+                (req.ma_hs.strip(), f"{today}%")
+            )).fetchall()
+
+        latest_log = dict(logs[0]) if logs else None
+        return {
+            "status": "success",
+            "student": dict(stu),
+            "today_attendance": {
+                "present": bool(logs and len(logs) % 2 == 1),
+                "latest_time": latest_log.get("thoi_gian") if latest_log else None,
+                "latest_status": latest_log.get("trang_thai") if latest_log else "Chưa điểm danh",
+                "violations_today": len(vios),
+            }
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── GET /api/v1/attendance/history/{ma_hs} ───────────────────
+
+@app.get(
+    "/api/v1/attendance/history/{ma_hs}",
+    tags    = ["Parent Portal"],
+    summary = "Xem lịch sử điểm danh & ảnh đối chứng của học sinh",
+)
+async def get_student_history(ma_hs: str, limit: int = 30):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+
+            logs = await (await db.execute(
+                "SELECT * FROM offline_log WHERE ma_hs = ? ORDER BY id DESC LIMIT ?",
+                (ma_hs, limit)
+            )).fetchall()
+
+            vios = await (await db.execute(
+                "SELECT * FROM offline_violation WHERE ma_hs = ? ORDER BY id DESC LIMIT ?",
+                (ma_hs, limit)
+            )).fetchall()
+
+            vios_list = []
+            for v in vios:
+                d = dict(v)
+                d["photo_url"] = f"/violations/{d['ten_file']}" if d.get("ten_file") else None
+                vios_list.append(d)
+
+            return {
+                "ma_hs": ma_hs,
+                "attendance_logs": [dict(l) for l in logs],
+                "violations": vios_list,
+            }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── DISPUTES & LEAVE REQUESTS API ────────────────────────────
+
+@app.post(
+    "/api/v1/disputes",
+    status_code = status.HTTP_201_CREATED,
+    tags        = ["Disputes"],
+    summary     = "Học sinh/Phụ huynh gửi khiếu nại nề nếp",
+)
+async def create_dispute(d: DisputeCreate):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                """
+                INSERT INTO disputes (attendance_log_id, ma_hs, ho_ten, lop, reason, proof_image_url, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'PENDING')
+                """,
+                (d.attendance_log_id, d.ma_hs, d.ho_ten, d.lop, d.reason, d.proof_image_url)
+            )
+            await db.commit()
+
+        await ws_manager.broadcast({
+            "event": "new_dispute",
+            "data": {"ma_hs": d.ma_hs, "ho_ten": d.ho_ten, "reason": d.reason}
+        })
+        return {"status": "success", "message": "Đã gửi khiếu nại thành công"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get(
+    "/api/v1/disputes",
+    tags    = ["Disputes"],
+    summary = "Danh sách khiếu nại chờ xử lý",
+)
+async def get_disputes(status_filter: Optional[str] = None):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            query = "SELECT * FROM disputes"
+            params = []
+            if status_filter:
+                query += " WHERE status = ?"
+                params.append(status_filter)
+            query += " ORDER BY id DESC"
+            rows = await (await db.execute(query, params)).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post(
+    "/api/v1/disputes/{dispute_id}/resolve",
+    tags    = ["Disputes"],
+    summary = "Duyệt hoặc từ chối khiếu nại",
+)
+async def resolve_dispute(dispute_id: int, action: str = Form(...), note: Optional[str] = Form("")):
+    try:
+        st = "APPROVED" if action.lower() == "approve" else "REJECTED"
+        now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                "UPDATE disputes SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?",
+                (st, note, now_str, dispute_id)
+            )
+            await db.commit()
+        return {"status": "success", "message": f"Khiếu nại đã được cập nhật thành {st}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post(
+    "/api/v1/leave-requests",
+    status_code = status.HTTP_201_CREATED,
+    tags        = ["Leave Requests"],
+    summary     = "Phụ huynh gửi đơn xin nghỉ phép cho con",
+)
+async def create_leave_request(req: LeaveRequestCreate):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                """
+                INSERT INTO leave_requests (ma_hs, ho_ten, lop, parent_name, parent_phone, start_date, end_date, reason, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                """,
+                (req.ma_hs, req.ho_ten, req.lop, req.parent_name, req.parent_phone, req.start_date, req.end_date, req.reason)
+            )
+            await db.commit()
+
+        await ws_manager.broadcast({
+            "event": "new_leave_request",
+            "data": {"ma_hs": req.ma_hs, "ho_ten": req.ho_ten, "parent_name": req.parent_name}
+        })
+        return {"status": "success", "message": "Đã gửi đơn xin nghỉ phép thành công"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get(
+    "/api/v1/leave-requests",
+    tags    = ["Leave Requests"],
+    summary = "Danh sách đơn xin nghỉ phép",
+)
+async def get_leave_requests(lop: Optional[str] = None):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            query = "SELECT * FROM leave_requests"
+            params = []
+            if lop:
+                query += " WHERE lop = ?"
+                params.append(lop)
+            query += " ORDER BY id DESC"
+            rows = await (await db.execute(query, params)).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post(
+    "/api/v1/leave-requests/{req_id}/approve",
+    tags    = ["Leave Requests"],
+    summary = "GVCN duyệt đơn xin nghỉ phép",
+)
+async def approve_leave_request(req_id: int, approved_by: Optional[str] = Form("GVCN")):
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                "UPDATE leave_requests SET status = 'APPROVED', approved_by = ? WHERE id = ?",
+                (approved_by, req_id)
+            )
+            await db.commit()
+        return {"status": "success", "message": "Đã duyệt đơn xin phép thành công"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── GET /api/v1/edge/sync-students ───────────────────────────
+
+@app.get(
+    "/api/v1/edge/sync-students",
+    tags    = ["Edge API"],
+    summary = "Đồng bộ danh sách học sinh hợp lệ cho Camera AI",
+)
+async def sync_students_for_edge():
+    """
+    Trả về toàn bộ danh sách học sinh đã duyệt kèm đường dẫn ảnh cục bộ
+    để Camera trạm AI tự động nạp nhận diện mà không cần khởi động lại.
+    """
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            rows = await (await db.execute(
+                "SELECT ma_hs, ho_ten, lop, photo_url FROM HocSinh WHERE status = 'APPROVED'"
+            )).fetchall()
+
+            students_data = []
+            for r in rows:
+                p_url = r["photo_url"]
+                local_path = None
+                if p_url and p_url.startswith("/stuface/"):
+                    local_path = str(STUFACE_DIR / p_url.replace("/stuface/", ""))
+                students_data.append({
+                    "ma_hs": r["ma_hs"],
+                    "ho_ten": r["ho_ten"],
+                    "lop": r["lop"],
+                    "photo_url": p_url,
+                    "local_path": local_path,
+                })
+            return {"count": len(students_data), "students": students_data}
+    except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 

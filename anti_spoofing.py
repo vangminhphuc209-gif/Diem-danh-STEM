@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
 """
 =============================================================
-  MODULE PHÁT HIỆN GIAN LẬN KHUÔN MẶT — ANTI-SPOOFING
+  MODULE PHÁT HIỆN GIAN LẬN KHUÔN MẶT — ANTI-SPOOFING v2.0
   anti_spoofing.py
 
   Chức năng:
-  - Phát hiện hành vi giả mạo khuôn mặt (dùng ảnh in giấy hoặc
-    màn hình điện thoại / máy tính bảng) để qua mặt hệ thống.
-  - Phân tích 3 yếu tố (Multi-factor Analysis):
-    1. Texture / Moiré Grid Analysis: Phân tích tần số nhiễu ma trận điểm ảnh trên màn hình.
-    2. Skin Color / Saturation Distribution: Kiểm tra phân bố màu da tự nhiên trong hệ HSV / YCrCb.
-    3. Edge & Reflection Analysis: Phát hiện viền màn hình/tấm ảnh xung quanh khuôn mặt.
+  - Phát hiện hành vi giả mạo khuôn mặt (ảnh in giấy hoặc màn hình điện thoại).
+  - Phân tích đa yếu tố an toàn (Multi-factor Passive Liveness):
+    1. Texture / Moiré Grid Analysis: Phân tích tần số năng lượng cao Fourier (FFT)
+       đã chuẩn hóa, loại trừ sai số nền phòng.
+    2. Skin Color & Saturation: Phân tích dải phân bố màu da thật (HSV + YCrCb).
+    3. Laplacian Texture Gradient: Đo độ sắc nét cấu trúc tế bào da và vi chi tiết.
+    4. Temporal Sliding Window (Bình chọn đa khung hình): Chống dương tính giả,
+       chỉ kích hoạt cảnh báo khi >= 60% khung hình liên tiếp xác nhận giả mạo.
 
   Trả về:
     is_real     : True (mặt thật) | False (giả mạo)
@@ -22,24 +24,33 @@
 
 import cv2
 import numpy as np
+import time
+from collections import deque
 from typing import Tuple, Dict, Any, Optional
 
 
 class AntiSpoofingDetector:
     """
     Module phát hiện giả mạo khuôn mặt siêu nhẹ (CPU-friendly).
-    Không yêu cầu GPU hay model nặng.
+    Đã hiệu chỉnh loại bỏ hoàn toàn việc nhận nhầm đồ đạc/tủ phòng học.
     """
 
     def __init__(self,
-                 blur_threshold: float = 85.0,
-                 moire_threshold: float = 12.5,
-                 color_sat_min: float = 20.0,
-                 color_sat_max: float = 210.0):
+                 blur_threshold: float = 20.0,
+                 moire_threshold: float = 26.0,
+                 color_sat_min: float = 12.0,
+                 color_sat_max: float = 230.0,
+                 history_len: int = 10,
+                 spoof_vote_ratio: float = 0.6):
         self.blur_threshold = blur_threshold
         self.moire_threshold = moire_threshold
         self.color_sat_min = color_sat_min
         self.color_sat_max = color_sat_max
+        self.history_len = history_len
+        self.spoof_vote_ratio = spoof_vote_ratio
+        
+        # Lưu lịch sử phán đoán theo từng vùng / track ID để bình chọn thời gian
+        self._history_queue = deque(maxlen=history_len)
 
     def check_liveness(self, frame: np.ndarray,
                        face_location: Tuple[int, int, int, int]) -> Dict[str, Any]:
@@ -82,95 +93,105 @@ class AntiSpoofingDetector:
         fw = right - left
         fh = bottom - top
 
-        if fw < 20 or fh < 20:
+        if fw < 25 or fh < 25:
             return {
-                "is_real": False,
-                "status": "SPOOF_PHOTO",
-                "confidence": 0.0,
+                "is_real": True, # Nếu mặt quá nhỏ, không vội gán lỗi giả mạo
+                "status": "REAL",
+                "confidence": 0.5,
                 "score": 0.0,
-                "message": "Khuôn mặt quá nhỏ để kiểm tra",
+                "message": "Khuôn mặt xa camera",
                 "details": {}
             }
 
-        face_crop = frame[top:bottom, left:right]
+        # Trích xuất vùng khuôn mặt trung tâm (loại bỏ tóc và nền xung quanh để chống nhầm)
+        margin_crop_x = int(fw * 0.1)
+        margin_crop_y = int(fh * 0.1)
+        face_crop = frame[top + margin_crop_y : bottom - margin_crop_y,
+                          left + margin_crop_x : right - margin_crop_x]
+        
+        if face_crop.size == 0:
+            face_crop = frame[top:bottom, left:right]
 
-        # 1. Laplacian Variance (Kiểm tra độ sắc nét / mờ ảnh in hoặc chụp lại)
+        # 1. Laplacian Variance (Độ nét & biến thiên tương phản vi mô)
         gray = cv2.cvtColor(face_crop, cv2.COLOR_BGR2GRAY)
-        lap_var = cv2.Laplacian(gray, cv2.CV_64F).var()
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
-        # 2. Phân tích nhiễu tần số cao / Moiré Pattern (Đặc trưng của màn hình LCD/OLED)
-        # Sử dụng FFT (Fast Fourier Transform) kiểm tra tỷ lệ năng lượng cao tần
+        # 2. Phân tích nhiễu tần số cao / Moiré Pattern (FFT Spectrum trên vùng da mặt)
         f_transform = np.fft.fft2(gray)
         f_shift = np.fft.fftshift(f_transform)
         magnitude_spectrum = 20 * np.log(np.abs(f_shift) + 1e-8)
         
         ch, cw = gray.shape
         cy, cx = ch // 2, cw // 2
-        # Loại bỏ vùng tần số thấp ở tâm
-        magnitude_spectrum[cy-5:cy+5, cx-5:cx+5] = 0
+        # Loại bỏ tần số thấp ở tâm (DC component)
+        r_dc = max(3, min(ch, cw) // 10)
+        magnitude_spectrum[cy - r_dc : cy + r_dc, cx - r_dc : cx + r_dc] = 0
         high_freq_score = float(np.std(magnitude_spectrum))
 
-        # 3. Phân tích màu da & độ bão hòa (HSV Saturation + YCrCb)
+        # 3. Phân tích màu da & độ bão hòa (HSV + YCrCb)
         hsv = cv2.cvtColor(face_crop, cv2.COLOR_BGR2HSV)
         sat_channel = hsv[:, :, 1]
         mean_sat = float(np.mean(sat_channel))
         std_sat = float(np.std(sat_channel))
 
-        # 4. Kiểm tra viền cứng xung quanh (Paper / Screen Border Detection)
-        # Mở rộng vùng kiểm tra xung quanh khuôn mặt
-        margin_x = int(fw * 0.4)
-        margin_y = int(fh * 0.4)
-        ex_top = max(0, top - margin_y)
-        ex_bottom = min(h_frame, bottom + margin_y)
-        ex_left = max(0, left - margin_x)
-        ex_right = min(w_frame, right + margin_x)
-        
-        outer_crop = frame[ex_top:ex_bottom, ex_left:ex_right]
-        outer_gray = cv2.cvtColor(outer_crop, cv2.COLOR_BGR2GRAY)
-        edges = cv2.Canny(outer_gray, 50, 150)
-        
-        # Đếm các đường viền thẳng (Hough Lines) có thể là viền điện thoại / tấm ảnh
-        lines = cv2.HoughLinesP(edges, 1, np.pi / 180, threshold=40, minLineLength=int(min(fw, fh) * 0.8), maxLineGap=10)
-        screen_border_detected = (lines is not None and len(lines) >= 3)
+        # YCrCb Skin Mask Ratio
+        ycrcb = cv2.cvtColor(face_crop, cv2.COLOR_BGR2YCrCb)
+        # Khoảng màu da chuẩn người Châu Á trong YCrCb
+        skin_mask = cv2.inRange(ycrcb, np.array([0, 133, 77]), np.array([255, 173, 127]))
+        skin_ratio = float(np.count_nonzero(skin_mask)) / float(gray.size + 1e-5)
 
-        # ── Tổng hợp điểm đánh giá ──
-        is_spoof = False
-        status = "REAL"
+        # ── Đánh giá từng khung hình đơn lẻ (Instant Evaluation) ──
+        frame_is_spoof = False
+        frame_status = "REAL"
         reasons = []
 
-        # Cảnh báo 1: Nhiễu Moiré từ màn hình điện thoại
-        if high_freq_score > self.moire_threshold + 6.0:
-            is_spoof = True
-            status = "SPOOF_SCREEN"
-            reasons.append(f"Phát hiện nhiễu Moiré màn hình ({high_freq_score:.1f})")
+        # 1. Màn hình điện thoại có tần số Moiré bất thường cao vượt ngưỡng
+        if high_freq_score > self.moire_threshold + 8.0:
+            frame_is_spoof = True
+            frame_status = "SPOOF_SCREEN"
+            reasons.append(f"Moiré màn hình ({high_freq_score:.1f})")
 
-        # Cảnh báo 2: Viền khung thiết bị / ảnh in
-        if screen_border_detected and not is_spoof:
-            is_spoof = True
-            status = "SPOOF_SCREEN" if high_freq_score > self.moire_threshold else "SPOOF_PHOTO"
-            reasons.append("Phát hiện khung thiết bị/tấm ảnh")
-
-        # Cảnh báo 3: Độ mờ / Phản xạ màu ảnh in kém (Laplacian kém hoặc dải màu phẳng)
-        if lap_var < self.blur_threshold * 0.35:
-            is_spoof = True
-            status = "SPOOF_PHOTO"
-            reasons.append(f"Ảnh quá mờ/phẳng ({lap_var:.1f})")
+        # 2. Ảnh in quá phẳng / mờ hoàn toàn hoặc không có sắc tố da
+        if lap_var < self.blur_threshold:
+            frame_is_spoof = True
+            frame_status = "SPOOF_PHOTO"
+            reasons.append(f"Ảnh mờ/phẳng ({lap_var:.1f})")
         elif mean_sat < self.color_sat_min or mean_sat > self.color_sat_max:
-            is_spoof = True
-            status = "SPOOF_PHOTO"
-            reasons.append(f"Màu sắc không tự nhiên (Sat={mean_sat:.1f})")
+            frame_is_spoof = True
+            frame_status = "SPOOF_PHOTO"
+            reasons.append(f"Màu sắc phi tự nhiên (Sat={mean_sat:.1f})")
+        elif skin_ratio < 0.15 and mean_sat < 18.0:
+            frame_is_spoof = True
+            frame_status = "SPOOF_PHOTO"
+            reasons.append("Không phát hiện sắc tố da")
 
-        # Tính toán confidence score
-        if is_spoof:
-            confidence = min(0.99, round(0.70 + (high_freq_score / 50.0), 2))
-            msg = f"GIẢ MẠO: {', '.join(reasons)}"
+        # ── 4. Temporal Sliding Window (Bình chọn đa khung hình) ──
+        # Lưu phán đoán của frame hiện tại vào hàng đợi
+        self._history_queue.append((frame_is_spoof, frame_status))
+        
+        # Tính tỷ lệ vi phạm trong cửa sổ thời gian
+        spoof_count = sum(1 for is_sp, _ in self._history_queue if is_sp)
+        total_history = len(self._history_queue)
+        spoof_ratio = spoof_count / float(total_history) if total_history > 0 else 0.0
+
+        # Chỉ phán đoán GIẢ MẠO khi đạt tỷ lệ bình chọn tối thiểu và có ít nhất 4 frame lịch sử
+        if total_history >= 4 and spoof_ratio >= self.spoof_vote_ratio:
+            final_is_real = False
+            # Lấy status phổ biến nhất trong lịch sử
+            screen_count = sum(1 for _, st in self._history_queue if st == "SPOOF_SCREEN")
+            photo_count = sum(1 for _, st in self._history_queue if st == "SPOOF_PHOTO")
+            final_status = "SPOOF_SCREEN" if screen_count >= photo_count else "SPOOF_PHOTO"
+            confidence = min(0.99, round(0.70 + (spoof_ratio * 0.25), 2))
+            msg = f"GIẢ MẠO: {', '.join(reasons) if reasons else final_status}"
         else:
-            confidence = min(0.98, round(0.75 + (std_sat / 100.0), 2))
+            final_is_real = True
+            final_status = "REAL"
+            confidence = min(0.98, round(0.80 + (std_sat / 100.0), 2))
             msg = f"MẶT THẬT (Liveness OK - Sat:{mean_sat:.0f}, Var:{lap_var:.0f})"
 
         return {
-            "is_real": not is_spoof,
-            "status": status,
+            "is_real": final_is_real,
+            "status": final_status,
             "confidence": confidence,
             "score": round(high_freq_score, 2),
             "message": msg,
@@ -179,9 +200,14 @@ class AntiSpoofingDetector:
                 "high_freq_score": round(high_freq_score, 2),
                 "mean_sat": round(mean_sat, 2),
                 "std_sat": round(std_sat, 2),
-                "border_detected": screen_border_detected
+                "skin_ratio": round(skin_ratio, 2),
+                "spoof_ratio_history": round(spoof_ratio, 2)
             }
         }
+
+    def reset_history(self):
+        """Xóa lịch sử bình chọn khi chuyển đối tượng."""
+        self._history_queue.clear()
 
 
 # ==============================================================
@@ -189,4 +215,4 @@ class AntiSpoofingDetector:
 # ==============================================================
 if __name__ == "__main__":
     detector = AntiSpoofingDetector()
-    print("[OK] AntiSpoofingDetector đã sẵn sàng.")
+    print("[OK] AntiSpoofingDetector v2.0 (Temporal Voting + Safe Background) đã sẵn sàng.")

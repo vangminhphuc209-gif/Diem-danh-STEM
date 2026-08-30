@@ -855,27 +855,10 @@ if __name__ == "__main__":
     t_start = time.time()
 
     while True:
-<<<<<<< HEAD
-        grabbed, frame = cap.read()
-        if not grabbed:
-            time.sleep(0.1)
-            # Tu dong ket noi lai camera neu mat tin hieu (Auto-reconnect)
-            try:
-                cap.release()
-                time.sleep(0.3)
-                cap = cv2.VideoCapture(0)
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            except Exception:
-                pass
-            continue
-=======
         ret, frame = cam.read()
         if not ret or frame is None:
             time.sleep(0.01)
             continue
-
->>>>>>> ac4abce16ed9522215379031f144774db664083f
         frame_count += 1
         worker.submit_frame(frame)
         fast_locs, recog_results, proc_ms = worker.get_results()
