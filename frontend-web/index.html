@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Điểm Danh STEM — Nền Tảng Điểm Danh Trường Học</title>
+<link rel="stylesheet" href="/assets/css/biometric-scanner.css">
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --card: #212435;
+    --blue: #4f8ef7; --green: #22c55e; --orange: #f59e0b; --red: #ef4444;
+    --purple: #a855f7; --cyan: #06b6d4;
+    --text: #e8eaf0; --muted: #6b7280; --border: rgba(255,255,255,0.08);
+    --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); min-height: 100vh; }
+
+  /* NAV */
+  nav { position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+        background: rgba(15,17,23,0.92); backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--border);
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 0 40px; height: 60px; }
+  .nav-brand { font-size: 1.2rem; font-weight: 700; color: var(--blue);
+               display: flex; align-items: center; gap: 8px; }
+  .nav-actions { display: flex; gap: 12px; }
+  .btn { padding: 8px 20px; border-radius: 8px; border: none; cursor: pointer;
+         font-size: 0.9rem; font-weight: 600; transition: 0.2s; }
+  .btn-outline { background: transparent; border: 1.5px solid var(--border); color: var(--text); }
+  .btn-outline:hover { border-color: var(--blue); color: var(--blue); }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-primary:hover { background: #3a7ce8; }
+  .btn-success { background: var(--green); color: #fff; }
+  .btn-success:hover { filter: brightness(1.1); }
+
+  /* HERO */
+  .hero { padding: 140px 40px 80px; text-align: center; max-width: 800px; margin: 0 auto; }
+  .hero-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px;
+                background: rgba(79,142,247,0.12); border: 1px solid rgba(79,142,247,0.3);
+                border-radius: 20px; font-size: 0.8rem; color: var(--blue); margin-bottom: 24px; }
+  .hero h1 { font-size: 3rem; font-weight: 800; line-height: 1.2; margin-bottom: 20px;
+             background: linear-gradient(135deg, #fff 0%, #4f8ef7 100%);
+             -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .hero p { font-size: 1.1rem; color: var(--muted); line-height: 1.7; margin-bottom: 36px; }
+  .hero-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+
+  /* STATS */
+  .stats-bar { display: flex; gap: 0; border: 1px solid var(--border);
+               border-radius: 12px; overflow: hidden; max-width: 700px; margin: 40px auto 0; }
+  .stat-item { flex: 1; padding: 20px; text-align: center; border-right: 1px solid var(--border); }
+  .stat-item:last-child { border-right: none; }
+  .stat-num { font-size: 1.8rem; font-weight: 800; color: var(--blue); }
+  .stat-label { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+
+  /* SCHOOL SEARCH */
+  .section { padding: 80px 40px; max-width: 1100px; margin: 0 auto; }
+  .section-title { font-size: 1.8rem; font-weight: 700; margin-bottom: 8px; }
+  .section-sub { color: var(--muted); margin-bottom: 32px; }
+  .search-bar { display: flex; gap: 12px; margin-bottom: 32px; flex-wrap: wrap; }
+  .search-input { flex: 1; min-width: 250px; padding: 12px 18px; background: var(--surface);
+                  border: 1.5px solid var(--border); border-radius: 10px; color: var(--text);
+                  font-size: 1rem; outline: none; transition: 0.2s; }
+  .search-input:focus { border-color: var(--blue); }
+  .school-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 20px; }
+  .school-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+                 padding: 24px; cursor: pointer; transition: 0.25s; position: relative; overflow: hidden; }
+  .school-card:hover { border-color: var(--blue); transform: translateY(-2px); box-shadow: 0 8px 32px rgba(79,142,247,0.15); }
+  .school-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+                          background: linear-gradient(90deg, var(--blue), var(--purple)); }
+  .school-name { font-size: 1.05rem; font-weight: 700; margin-bottom: 6px; }
+  .school-meta { font-size: 0.82rem; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .school-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px;
+                  border-radius: 20px; font-size: 0.72rem; font-weight: 600; margin-top: 12px; }
+  .badge-active { background: rgba(34,197,94,0.12); color: var(--green); border: 1px solid rgba(34,197,94,0.3); }
+  .school-actions { display: flex; gap: 8px; margin-top: 16px; }
+  .btn-sm { padding: 6px 14px; font-size: 0.82rem; border-radius: 7px; }
+
+  /* CREATE SCHOOL */
+  .create-card { background: linear-gradient(135deg, rgba(79,142,247,0.08), rgba(168,85,247,0.08));
+                 border: 1.5px dashed rgba(79,142,247,0.4); border-radius: 14px;
+                 padding: 32px; text-align: center; cursor: pointer; transition: 0.25s; }
+  .create-card:hover { border-color: var(--blue); background: rgba(79,142,247,0.12); }
+  .create-icon { font-size: 2.5rem; margin-bottom: 12px; }
+  .create-title { font-size: 1.1rem; font-weight: 700; margin-bottom: 6px; }
+  .create-desc { font-size: 0.85rem; color: var(--muted); }
+
+  /* FEATURES */
+  .features-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
+  .feature-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  .feature-icon { font-size: 1.8rem; margin-bottom: 12px; }
+  .feature-title { font-weight: 700; margin-bottom: 6px; }
+  .feature-desc { font-size: 0.85rem; color: var(--muted); line-height: 1.6; }
+
+  /* MODAL */
+  .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+                   z-index: 1000; align-items: center; justify-content: center; padding: 20px; }
+  .modal-overlay.active { display: flex; }
+  .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+           padding: 32px; width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto;
+           position: relative; }
+  .modal h2 { font-size: 1.3rem; font-weight: 700; margin-bottom: 6px; }
+  .modal-sub { font-size: 0.85rem; color: var(--muted); margin-bottom: 24px; }
+  .modal-close { position: absolute; top: 16px; right: 16px; background: none; border: none;
+                 color: var(--muted); font-size: 1.3rem; cursor: pointer; }
+  .modal-close:hover { color: var(--text); }
+  .form-group { margin-bottom: 16px; }
+  .form-group label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+  .form-group input, .form-group select, .form-group textarea {
+    width: 100%; padding: 10px 14px; background: var(--card); border: 1.5px solid var(--border);
+    border-radius: 8px; color: var(--text); font-size: 0.92rem; outline: none; transition: 0.2s; }
+  .form-group input:focus, .form-group select:focus { border-color: var(--blue); }
+  .form-group select option { background: var(--card); }
+  .required { color: var(--red); }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .modal-footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; padding-top: 16px;
+                  border-top: 1px solid var(--border); }
+  .dynamic-fields { background: rgba(79,142,247,0.06); border: 1px solid rgba(79,142,247,0.2);
+                    border-radius: 8px; padding: 14px; margin-top: 8px; }
+  .dynamic-fields p { font-size: 0.82rem; color: var(--blue); font-weight: 600; margin-bottom: 10px; }
+
+  /* TOAST */
+  #toastContainer { position: fixed; bottom: 24px; right: 24px; z-index: 9999;
+                    display: flex; flex-direction: column; gap: 8px; }
+  .toast { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+           padding: 14px 18px; max-width: 340px; font-size: 0.88rem; transition: 0.2s;
+           animation: slideIn 0.25s ease; }
+  .toast.success { border-color: var(--green); }
+  .toast.error   { border-color: var(--red); }
+  .toast.info    { border-color: var(--blue); }
+  .toast-title   { font-weight: 700; margin-bottom: 2px; }
+  .toast-msg     { color: var(--muted); font-size: 0.8rem; }
+  @keyframes slideIn { from { transform: translateX(20px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+  /* RESPONSIVE */
+  @media (max-width: 600px) {
+    .hero h1 { font-size: 2rem; }
+    nav { padding: 0 16px; }
+    .section { padding: 60px 16px; }
+    .stats-bar { flex-direction: column; }
+    .stat-item { border-right: none; border-bottom: 1px solid var(--border); }
+    .stat-item:last-child { border-bottom: none; }
+  /* BIOMETRIC CONSENT & 160° eKYC HUD SCANNER */
+  .consent-box {
+    background: rgba(168, 85, 247, 0.06);
+    border: 1px solid rgba(168, 85, 247, 0.25);
+    border-radius: 12px;
+    padding: 18px;
+    margin: 16px 0;
+    max-height: 230px;
+    overflow-y: auto;
+    font-size: 0.84rem;
+    line-height: 1.6;
+    color: #cbd5e1;
+  }
+  .consent-box h4 {
+    color: var(--purple);
+    margin-bottom: 8px;
+    font-size: 0.95rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .consent-box ul {
+    margin-left: 18px;
+    margin-bottom: 8px;
+  }
+  .consent-check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 14px 0;
+    cursor: pointer;
+  }
+  .consent-check-row input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+    accent-color: var(--purple);
+    cursor: pointer;
+    margin-top: 2px;
+  }
+  .consent-check-row label {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  /* 160° eKYC HUD SCANNER */
+  .hud-container {
+    position: relative;
+    width: 100%;
+    max-width: 440px;
+    aspect-ratio: 4/5;
+    margin: 0 auto;
+    border-radius: 20px;
+    overflow: hidden;
+    background: #0b0f19;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  #bioVideo { display: none; }
+  #bioCanvas {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transform: scaleX(-1);
+  }
+  .hud-ui-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px;
+  }
+  .hud-top-bar {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .hud-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 20px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    background: rgba(15, 23, 42, 0.85);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .hud-badge.good { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); }
+  .hud-badge.warn { color: #fbbf24; border-color: rgba(251, 191, 36, 0.4); }
+  .hud-badge.bad  { color: #f87171; border-color: rgba(248, 113, 113, 0.4); }
+  .hud-prompt-card {
+    background: rgba(15, 23, 42, 0.9);
+    backdrop-filter: blur(12px);
+    border: 1.5px solid rgba(168, 85, 247, 0.4);
+    border-radius: 14px;
+    padding: 12px 18px;
+    text-align: center;
+    margin-bottom: 4px;
+  }
+  .hud-prompt-text {
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: #f8fafc;
+    letter-spacing: 0.3px;
+    margin-bottom: 4px;
+  }
+  .hud-prompt-sub { font-size: 0.78rem; color: #94a3b8; }
+  .hud-progress-bar {
+    width: 100%;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  .hud-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #a855f7, #22c55e);
+    border-radius: 4px;
+    transition: width 0.25s ease-out;
+  }
+  .hud-angles-strip {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .angle-dot {
+    width: 26px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.15);
+    transition: 0.3s;
+  }
+  .angle-dot.done {
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+  }
+  .angle-dot.active {
+    background: #a855f7;
+    box-shadow: 0 0 8px rgba(168, 85, 247, 0.8);
+  }
+</style>
+<script src="/config.js"></script>
+</head>
+<body>
+
+<!-- NAV -->
+<nav>
+  <div class="nav-brand">🎓 Điểm Danh STEM</div>
+  <div class="nav-actions">
+    <button class="btn btn-outline btn-sm" onclick="openModal('modalLogin')">🔑 Đăng Nhập</button>
+    <button class="btn btn-primary btn-sm" onclick="openRegisterModal()">📝 Đăng Ký</button>
+  </div>
+</nav>
+
+<!-- HERO -->
+<div class="hero">
+  <div class="hero-badge">🚀 Nền Tảng SaaS Điểm Danh Trường Học</div>
+  <h1>Mỗi Trường Học<br>Một Server Riêng</h1>
+  <p>Hệ thống điểm danh thông minh AI Camera — Phân quyền 5 vai trò — Xác minh tài khoản Tích Xanh —<br>Thông báo phụ huynh tức thì. Sẵn sàng cho tên miền thật & VPS Cloud.</p>
+  <div class="hero-actions">
+    <button class="btn btn-primary" onclick="openRegisterModal()">📝 Đăng Ký Thành Viên</button>
+    <button class="btn btn-outline" onclick="document.getElementById('schoolSection').scrollIntoView({behavior:'smooth'})">🔍 Tìm Trường</button>
+    <a href="/docs" target="_blank" class="btn btn-outline" style="text-decoration:none;">📖 API Docs</a>
+  </div>
+  <div class="stats-bar">
+    <div class="stat-item"><div class="stat-num" id="statSchools">—</div><div class="stat-label">Trường Đang Hoạt Động</div></div>
+    <div class="stat-item"><div class="stat-num">5</div><div class="stat-label">Vai Trò Phân Quyền</div></div>
+    <div class="stat-item"><div class="stat-num">4</div><div class="stat-label">Phương Thức Xác Minh</div></div>
+    <div class="stat-item"><div class="stat-num">24/7</div><div class="stat-label">Điểm Danh AI Tự Động</div></div>
+  </div>
+</div>
+
+<!-- SCHOOL SEARCH -->
+<div class="section" id="schoolSection">
+  <div class="section-title">🏫 Chọn Trường Của Bạn</div>
+  <div class="section-sub">Tìm và tham gia Server Trường để bắt đầu sử dụng hệ thống điểm danh.</div>
+  <div class="search-bar">
+    <input class="search-input" id="searchInput" type="text" placeholder="🔍  Tìm theo tên trường, mã trường..." oninput="searchSchools()">
+    <select class="search-input" id="provinceFilter" onchange="searchSchools()" style="max-width:200px;">
+      <option value="">🗺️ Tất cả tỉnh/thành</option>
+      <option>TP. Hồ Chí Minh</option>
+      <option>Hà Nội</option>
+      <option>Đà Nẵng</option>
+      <option>Cần Thơ</option>
+    </select>
+  </div>
+  <div class="school-grid" id="schoolGrid">
+    <div style="color:var(--muted); grid-column:1/-1; text-align:center; padding:40px;">Đang tải danh sách trường...</div>
+  </div>
+</div>
+
+<!-- FEATURES -->
+<div class="section" style="background: var(--surface); max-width:100%; padding-left:calc(50% - 550px); padding-right:calc(50% - 550px);">
+  <div style="max-width:1100px; margin:0 auto;">
+    <div class="section-title">⚡ Tính Năng Chính</div>
+    <div class="section-sub">Thiết kế theo đúng quy trình nghiệp vụ trường học Việt Nam</div>
+    <div class="features-grid">
+      <div class="feature-card"><div class="feature-icon">🛡️</div><div class="feature-title">Verified Account 4 Phương Thức</div><div class="feature-desc">Khớp danh bộ tự động, OTP SMS/Zalo, Nộp CCCD chờ GVCN duyệt, Mã mời đặc quyền sư phạm.</div></div>
+      <div class="feature-card"><div class="feature-icon">📋</div><div class="feature-title">Form Đăng Ký Tùy Biến</div><div class="feature-desc">Hiệu Trưởng bật/tắt từng trường bắt buộc: Mã HS, SĐT phụ huynh, Ảnh khuôn mặt AI, Ngày sinh.</div></div>
+      <div class="feature-card"><div class="feature-icon">🎥</div><div class="feature-title">Camera AI Edge-to-Cloud</div><div class="feature-desc">Raspberry Pi tại cổng trường gửi log lên Cloud API. Anti-spoofing MiniFASNet. Offline queue.</div></div>
+      <div class="feature-card"><div class="feature-icon">⚖️</div><div class="feature-title">Khiếu Nại 2 Cấp</div><div class="feature-desc">Cấp 1: GVCN xử lý. Cấp 2: Giám Thị phán quyết. Đính kèm ảnh minh chứng đối chiếu camera.</div></div>
+      <div class="feature-card"><div class="feature-icon">📲</div><div class="feature-title">Thông Báo Phụ Huynh Tức Thì</div><div class="feature-desc">Push notification qua Zalo ZNS / FCM khi con vào cổng, vi phạm nề nếp hoặc đơn xin phép được duyệt.</div></div>
+      <div class="feature-card"><div class="feature-icon">📊</div><div class="feature-title">Báo Cáo Chuẩn Bộ GD&ĐT</div><div class="feature-desc">Xuất Excel/PDF bảng chuyên cần, thi đua tuần/tháng/năm. Ký duyệt điện tử 1-chạm.</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- FOOTER -->
+<footer style="text-align:center; padding:40px; color:var(--muted); font-size:0.82rem; border-top:1px solid var(--border);">
+  <p>🎓 <strong>Điểm Danh STEM</strong> — Nền tảng điểm danh trường học thế hệ mới</p>
+  <p style="margin-top:6px;">
+    <a href="/docs" target="_blank" style="color:var(--blue);text-decoration:none;">📖 API Docs</a> &nbsp;·&nbsp;
+    <a href="#" onclick="openModal('modalPlatformAdmin')" style="color:var(--muted);text-decoration:none;">⚙️ Quản Trị Nền Tảng (Admin)</a> &nbsp;·&nbsp;
+    Phiên bản 1.0.0
+  </p>
+</footer>
+
+<!-- TOAST CONTAINER -->
+<div id="toastContainer"></div>
+
+<!-- MODAL: LOGIN -->
+<div class="modal-overlay" id="modalLogin">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('modalLogin')">✕</button>
+    <h2>🔑 Đăng Nhập</h2>
+    <p class="modal-sub">Đăng nhập vào Server Trường của bạn</p>
+    <div class="form-group">
+      <label>Trường <span class="required">*</span></label>
+      <select id="loginSchoolId">
+        <option value="">Đang tải...</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Tên đăng nhập / SĐT / Email <span class="required">*</span></label>
+      <input id="loginUser" type="text" placeholder="username hoặc 0901xxxxxx">
+    </div>
+    <div class="form-group">
+      <label>Mật khẩu <span class="required">*</span></label>
+      <input id="loginPass" type="password" placeholder="••••••••">
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal('modalLogin')">Hủy</button>
+      <button class="btn btn-primary" onclick="doLogin()">Đăng Nhập →</button>
+    </div>
+    <p style="text-align:center; margin-top:16px; font-size:0.82rem; color:var(--muted);">
+      Chưa có tài khoản? <a href="#" onclick="switchToRegisterFromLogin()" style="color:var(--blue);font-weight:600;">Đăng ký ngay →</a>
+    </p>
+  </div>
+</div>
+
+<!-- MODAL: CREATE SCHOOL — KHỞI TẠO SERVER TRƯỜNG -->
+<div class="modal-overlay" id="modalCreateSchool">
+  <div class="modal" style="max-width:600px;">
+    <button class="modal-close" onclick="closeModal('modalCreateSchool')">✕</button>
+    <h2 style="color:var(--purple);">🏫 Khởi Tạo Server Trường Mới</h2>
+    <p class="modal-sub">Khởi tạo và làm chủ máy chủ trường học (Dành riêng cho Ban Giám Hiệu & Hiệu Trưởng).</p>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Tên Trường <span class="required">*</span></label>
+        <input id="csName" type="text" placeholder="THPT Nguyễn Huệ">
+      </div>
+      <div class="form-group">
+        <label>Mã Trường (slug) <span class="required">*</span></label>
+        <input id="csCode" type="text" placeholder="thpt-nguyen-hue">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Tỉnh / Thành Phố</label>
+        <input id="csProvince" type="text" placeholder="TP. Hồ Chí Minh">
+      </div>
+      <div class="form-group">
+        <label>Năm Học</label>
+        <select id="csYear">
+          <option>2025-2026</option>
+          <option>2026-2027</option>
+          <option>2024-2025</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Địa Chỉ Trường</label>
+      <input id="csAddress" type="text" placeholder="123 Đường Lê Lợi, Quận 1">
+    </div>
+    <hr style="border-color:var(--border); margin:20px 0;">
+    <p style="font-size:0.82rem; font-weight:700; color:var(--blue); margin-bottom:14px;">👤 Thông Tin Hiệu Trưởng Phụ Trách</p>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Họ Tên <span class="required">*</span></label>
+        <input id="csHmName" type="text" placeholder="Nguyễn Văn Hiệu">
+      </div>
+      <div class="form-group">
+        <label>SĐT</label>
+        <input id="csHmPhone" type="tel" placeholder="0901xxxxxx">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Tên Đăng Nhập <span class="required">*</span></label>
+        <input id="csHmUser" type="text" placeholder="hieutruong">
+      </div>
+      <div class="form-group">
+        <label>Mật Khẩu <span class="required">*</span></label>
+        <input id="csHmPass" type="password" placeholder="••••••••">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal('modalCreateSchool')">Hủy</button>
+      <button class="btn btn-primary" style="background:var(--purple);" onclick="doCreateSchool()">🚀 Khởi Tạo Server Trường</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: JOIN / REGISTER SCHOOL -->
+<div class="modal-overlay" id="modalJoin">
+  <div class="modal" style="max-width:560px;">
+    <button class="modal-close" onclick="closeModal('modalJoin')">✕</button>
+    <h2 id="joinSchoolTitle">📝 Đăng Ký Tài Khoản</h2>
+    <p class="modal-sub" id="joinSchoolSub">Điền thông tin để đăng ký tham gia Server Trường học</p>
+
+    <div class="form-group" id="joinSchoolSelectGroup">
+      <label>Trường Học <span class="required">*</span></label>
+      <select id="joinSchoolSelect" onchange="onJoinSchoolSelect(this.value)">
+        <option value="">Đang tải danh sách trường...</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label>Vai Trò <span class="required">*</span></label>
+      <select id="joinRole" onchange="renderDynamicFields()">
+        <option value="STUDENT">🎒 Học Sinh</option>
+        <option value="PARENT">👨‍👩‍👧 Phụ Huynh</option>
+        <option value="TEACHER">👩‍🏫 Giáo Viên (GVCN)</option>
+        <option value="INSPECTOR">👮 Giám Thị</option>
+        <option value="HEADMASTER">👑 Ban Giám Hiệu</option>
+      </select>
+    </div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label>Họ Tên <span class="required">*</span></label>
+        <input id="joinName" type="text" placeholder="Nguyễn Văn A">
+      </div>
+      <div class="form-group">
+        <label>Tên Đăng Nhập <span class="required">*</span></label>
+        <input id="joinUsername" type="text" placeholder="nguyenvana">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Mật Khẩu <span class="required">*</span></label>
+        <input id="joinPassword" type="password" placeholder="••••••••">
+      </div>
+      <div class="form-group" id="joinPhoneGroup">
+        <label>Số Điện Thoại <span class="required" id="joinPhoneReq">*</span></label>
+        <input id="joinPhone" type="tel" placeholder="0901xxxxxx">
+      </div>
+    </div>
+
+    <!-- Dynamic school-required fields -->
+    <div id="dynamicFields"></div>
+
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal('modalJoin')">Hủy</button>
+      <button class="btn btn-primary" onclick="doJoinSchool()">Đăng Ký Ngay →</button>
+    </div>
+    <p style="text-align:center; margin-top:14px; font-size:0.82rem; color:var(--muted);">
+      Đã có tài khoản? <a href="#" onclick="closeModal('modalJoin'); openModal('modalLogin')" style="color:var(--blue);font-weight:600;">Đăng nhập ngay →</a>
+    </p>
+  </div>
+</div>
+
+
+<!-- MODAL: PLATFORM SUPER ADMIN LOGIN -->
+<div class="modal-overlay" id="modalPlatformAdmin">
+  <div class="modal" style="max-width:440px;border-top:3px solid var(--purple);">
+    <button class="modal-close" onclick="closeModal('modalPlatformAdmin')">✕</button>
+    <h2>👑 Quản Trị Hệ Thống</h2>
+    <p class="modal-sub">Dành cho Platform Super Admin quản lý toàn bộ các trường</p>
+    <div class="form-group">
+      <label>Tên đăng nhập / Email Admin <span class="required">*</span></label>
+      <input id="adminUser" type="text" placeholder="admin hoặc admin@stemapp.vn" value="admin">
+    </div>
+    <div class="form-group">
+      <label>Mật khẩu Master <span class="required">*</span></label>
+      <input id="adminPass" type="password" placeholder="••••••••" value="123456">
+    </div>
+    <div style="background:rgba(168,85,247,0.1);border-radius:8px;padding:10px;font-size:0.78rem;color:var(--purple);margin-bottom:14px;">
+      💡 Tài khoản Admin mặc định: <b>admin</b> | Mật khẩu: <b>123456</b> (hoặc <b>StemAdmin@2026!</b>)
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal('modalPlatformAdmin')">Hủy</button>
+      <button class="btn btn-primary" style="background:var(--purple);" onclick="doPlatformLogin()">Đăng Nhập Admin →</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: PLATFORM SUPER ADMIN DASHBOARD -->
+<div class="modal-overlay" id="modalPlatformDashboard">
+  <div class="modal" style="max-width:920px;width:95%;">
+    <button class="modal-close" onclick="closeModal('modalPlatformDashboard')">✕</button>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;border-bottom:1px solid var(--border);padding-bottom:12px;">
+      <div>
+        <h2 style="color:var(--purple);">👑 Platform Super Admin Center</h2>
+        <p class="modal-sub" style="margin-bottom:0;">Quản lý tập trung toàn bộ Server Trường & Số liệu toàn nền tảng</p>
+      </div>
+      <button class="btn btn-outline btn-sm" onclick="logoutAdmin()">Đăng Xuất Admin</button>
+    </div>
+
+    <!-- Stats -->
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:24px;" id="adminStatsGrid">
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;">
+        <div style="font-size:1.6rem;font-weight:800;color:var(--blue);" id="admStatSchools">—</div>
+        <div style="font-size:0.72rem;color:var(--muted);">Tổng Số Trường</div>
+      </div>
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;">
+        <div style="font-size:1.6rem;font-weight:800;color:var(--green);" id="admStatStudents">—</div>
+        <div style="font-size:0.72rem;color:var(--muted);">Tổng Học Sinh</div>
+      </div>
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;">
+        <div style="font-size:1.6rem;font-weight:800;color:var(--orange);" id="admStatTeachers">—</div>
+        <div style="font-size:0.72rem;color:var(--muted);">Tổng Giáo Viên</div>
+      </div>
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;text-align:center;">
+        <div style="font-size:1.6rem;font-weight:800;color:var(--purple);" id="admStatAttendance">—</div>
+        <div style="font-size:0.72rem;color:var(--muted);">Điểm Danh Hôm Nay</div>
+      </div>
+    </div>
+
+    <!-- Schools Management Table -->
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <div style="font-weight:700;font-size:0.95rem;">🏫 Danh Sách Server Các Trường Học</div>
+      <button class="btn btn-primary btn-sm" style="background:var(--purple);color:#fff;" onclick="openModal('modalCreateSchool')">➕ Khởi Tạo Trường Mới</button>
+    </div>
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden;max-height:360px;overflow-y:auto;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead>
+          <tr style="background:var(--bg);text-align:left;font-size:0.75rem;color:var(--muted);text-transform:uppercase;">
+            <th style="padding:10px 12px;">ID</th>
+            <th style="padding:10px 12px;">Tên Trường</th>
+            <th style="padding:10px 12px;">Mã Slug</th>
+            <th style="padding:10px 12px;">Tỉnh/Thành</th>
+            <th style="padding:10px 12px;">Quy Mô</th>
+            <th style="padding:10px 12px;">Trạng Thái</th>
+            <th style="padding:10px 12px;">Thao Tác</th>
+          </tr>
+        </thead>
+        <tbody id="adminSchoolsBody">
+          <tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted);">Đang tải...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/biometric-scanner.js"></script>
+<script>
+// ── Security: HTML escape helper — ngăn DOM XSS ──────────────
+// Luôn dùng escHtml() khi chèn dữ liệu từ server vào innerHTML.
+function escHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+// ── State ─────────────────────────────────────
+let schools     = [];
+let currentJoinSchool = null;
+const AUTH_KEY  = "stem_auth_token";
+const ADMIN_TOKEN_KEY = "stem_admin_token";
+
+// ── Modal helpers ─────────────────────────────
+function openModal(id)  { document.getElementById(id).classList.add('active'); }
+function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+
+// ── Toast ─────────────────────────────────────
+function toast(title, msg, type = 'info') {
+  const c = document.getElementById('toastContainer');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<div class="toast-title">${escHtml(title)}</div>${msg ? `<div class="toast-msg">${escHtml(msg)}</div>` : ''}`;
+  c.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateX(20px)'; el.style.transition = '0.3s';
+    setTimeout(() => el.remove(), 300); }, 4000);
+}
+
+// ── Load schools ──────────────────────────────
+async function loadSchools(q = '', province = '') {
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  const url = `${apiBase}/api/v1/schools?q=${encodeURIComponent(q)}&province=${encodeURIComponent(province)}`;
+  try {
+    const res  = await fetch(url);
+    schools    = await res.json();
+    renderSchools(schools);
+    document.getElementById('statSchools').innerText = schools.length;
+    populateLoginSchools(schools);
+  } catch (e) {
+    document.getElementById('schoolGrid').innerHTML = '<div style="color:var(--red); grid-column:1/-1; text-align:center; padding:40px;">Lỗi tải danh sách trường. Vui lòng thử lại.</div>';
+  }
+}
+
+function renderSchools(list) {
+  const grid = document.getElementById('schoolGrid');
+  if (!list.length) {
+    grid.innerHTML = '<div style="color:var(--muted); grid-column:1/-1; text-align:center; padding:40px;">Không tìm thấy trường học phù hợp.</div>';
+    return;
+  }
+  grid.innerHTML = list.map(s => `
+    <div class="school-card" onclick="openJoinModal(${s.id})">
+      <div class="school-name">${escHtml(s.name)}</div>
+      <div class="school-meta">
+        <span>🏷️ Mã: <code style="color:var(--blue)">${escHtml(s.school_code)}</code></span>
+        ${s.address ? `<span>📍 ${escHtml(s.address)}</span>` : ''}
+        ${s.province_city ? `<span>🗺️ ${escHtml(s.province_city)}</span>` : ''}
+        <span>📅 Năm học ${escHtml(s.academic_year)}</span>
+      </div>
+      <div>
+        <span class="school-badge badge-active">✓ Đang Hoạt Động</span>
+      </div>
+      <div class="school-actions" onclick="event.stopPropagation()">
+        <button class="btn btn-primary btn-sm" onclick="openJoinModal(${s.id})">📝 Đăng Ký</button>
+        <button class="btn btn-outline btn-sm" onclick="goToDashboard(${s.id})">🚀 Vào Dashboard</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function populateLoginSchools(list) {
+  const loginSel = document.getElementById('loginSchoolId');
+  if (loginSel) {
+    loginSel.innerHTML = list.map(s => `<option value="${s.id}">${escHtml(s.name)}</option>`).join('');
+  }
+  const joinSel = document.getElementById('joinSchoolSelect');
+  if (joinSel) {
+    joinSel.innerHTML = list.map(s => `<option value="${s.id}">${escHtml(s.name)}</option>`).join('');
+  }
+}
+
+function searchSchools() {
+  const q = document.getElementById('searchInput').value;
+  const p = document.getElementById('provinceFilter').value;
+  loadSchools(q, p);
+}
+
+// ── Register / Join school flows ──────────────
+async function openRegisterModal() {
+  if (!schools || !schools.length) {
+    await loadSchools();
+  }
+  if (!schools || !schools.length) {
+    toast('Chưa Có Trường', 'Hệ thống chưa có trường nào đang hoạt động. Vui lòng liên hệ Quản Trị Viên.', 'info');
+    return;
+  }
+  const targetSchoolId = currentJoinSchool ? currentJoinSchool.id : schools[0].id;
+  await openJoinModal(targetSchoolId);
+}
+
+function switchToRegisterFromLogin() {
+  const loginSel = document.getElementById('loginSchoolId');
+  const schoolId = (loginSel && loginSel.value) ? parseInt(loginSel.value) : (schools[0]?.id || null);
+  closeModal('modalLogin');
+  if (schoolId) {
+    openJoinModal(schoolId);
+  } else {
+    openRegisterModal();
+  }
+}
+
+async function onJoinSchoolSelect(schoolId) {
+  if (!schoolId) return;
+  await openJoinModal(parseInt(schoolId), false);
+}
+
+async function openJoinModal(schoolId, shouldShowModal = true) {
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  if (!schoolId && schools.length > 0) {
+    schoolId = schools[0].id;
+  }
+  if (!schoolId) {
+    toast('Lỗi', 'Chưa có thông tin trường để đăng ký.', 'error');
+    return;
+  }
+  try {
+    const res    = await fetch(`${apiBase}/api/v1/schools/${schoolId}`);
+    if (!res.ok) throw new Error('Không thể tải thông tin trường');
+    currentJoinSchool = await res.json();
+
+    document.getElementById('joinSchoolTitle').innerText = `📝 Đăng Ký Tài Khoản`;
+    document.getElementById('joinSchoolSub').innerText   = `${currentJoinSchool.name} · Năm học ${currentJoinSchool.academic_year} · ${currentJoinSchool.province_city || ''}`;
+    
+    // Đồng bộ giá trị dropdown chọn trường
+    const joinSel = document.getElementById('joinSchoolSelect');
+    if (joinSel) {
+      if (schools && schools.length) {
+        joinSel.innerHTML = schools.map(s => `<option value="${s.id}" ${s.id == currentJoinSchool.id ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('');
+      }
+      joinSel.value = currentJoinSchool.id;
+    }
+
+    renderDynamicFields();
+    if (shouldShowModal) openModal('modalJoin');
+  } catch (e) {
+    toast('Lỗi', 'Không thể tải thông tin trường.', 'error');
+  }
+}
+
+function renderDynamicFields() {
+  if (!currentJoinSchool) return;
+  const role    = document.getElementById('joinRole').value;
+  const formCfg = currentJoinSchool.form_config || {};
+  const roleCfg = formCfg[role.toLowerCase()] || {};
+  let html = '';
+
+  if (role === 'STUDENT') {
+    html += `<div class="dynamic-fields" style="background:rgba(79,142,247,0.08);border:1px solid rgba(79,142,247,0.25);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span style="font-weight:700;color:var(--blue);font-size:0.88rem;">✨ Mã Học Sinh (Mã HS)</span>
+        <span class="chip chip-blue" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin:0;line-height:1.4;">
+        Bạn không cần tự tạo mã. Hệ thống sẽ tự cấp mã chuẩn riêng (ví dụ: <strong style="color:var(--text)">HS01-0001</strong>) và kích hoạt FaceID ngay sau khi đăng ký.
+      </p>
+      ${roleCfg.require_dob ? `<div class="form-group" style="margin-top:10px;"><label>Ngày Sinh <span class="required">*</span></label><input id="joinDob" type="date"></div>` : ''}
+    </div>`;
+  } else if (role === 'PARENT') {
+    html += `<div class="dynamic-fields" style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.25);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span style="font-weight:700;color:var(--green);font-size:0.88rem;">👨‍👩‍👧 Mã Phụ Huynh (Mã PH)</span>
+        <span class="chip chip-green" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;line-height:1.4;">
+        Tài khoản phụ huynh sẽ tự động nhận mã riêng (ví dụ: <strong style="color:var(--text)">PH01-0001</strong>).
+      </p>
+      <div class="form-group">
+        <label>Mã Học Sinh của con (Tùy chọn)</label>
+        <input id="joinStudentCode" type="text" placeholder="Ví dụ: HS01-0001">
+        <small style="color:var(--muted); font-size:0.78rem;">Nếu chưa biết mã của con, bạn có thể để trống và liên kết sau.</small>
+      </div>
+    </div>`;
+  } else if (role === 'TEACHER') {
+    html += `<div class="dynamic-fields" style="background:rgba(168,85,247,0.08);border:1px solid rgba(168,85,247,0.25);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span style="font-weight:700;color:var(--purple);font-size:0.88rem;">👩‍🏫 Mã Giáo Viên (Mã GV)</span>
+        <span class="chip chip-purple" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;line-height:1.4;">
+        Tài khoản GVCN sẽ được tự động cấp mã định danh giáo viên (ví dụ: <strong style="color:var(--text)">GV01-0001</strong>).
+      </p>
+      <div class="form-group">
+        <label>Mã Mời GVCN <span class="required">*</span></label>
+        <input id="joinInviteCode" type="text" placeholder="GV_TRUONG_XXXX">
+        <small style="color:var(--muted); font-size:0.78rem;">Nhận mã mời từ Ban Giám Hiệu nhà trường.</small>
+      </div>
+    </div>`;
+  } else if (role === 'INSPECTOR') {
+    html += `<div class="dynamic-fields" style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.25);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span style="font-weight:700;color:var(--amber);font-size:0.88rem;">👮 Mã Giám Thị (Mã GT)</span>
+        <span class="chip chip-amber" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;line-height:1.4;">
+        Tài khoản Giám thị sẽ được tự động cấp mã định danh (ví dụ: <strong style="color:var(--text)">GT01-0001</strong>).
+      </p>
+      <div class="form-group">
+        <label>Mã Mời Giám Thị <span class="required">*</span></label>
+        <input id="joinInviteCode" type="text" placeholder="GT_TRUONG_XXXX">
+      </div>
+    </div>`;
+  } else if (role === 'HEADMASTER') {
+    html += `<div class="dynamic-fields" style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+        <span style="font-weight:700;color:var(--red);font-size:0.88rem;">👑 Mã Ban Giám Hiệu (Mã HT)</span>
+        <span class="chip chip-red" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
+      </div>
+      <p style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;line-height:1.4;">
+        Tài khoản BGH sẽ được tự động cấp mã định danh lãnh đạo (ví dụ: <strong style="color:var(--text)">HT01-0001</strong>).
+      </p>
+      <div class="form-group">
+        <label>Mã Mời Ban Giám Hiệu <span class="required">*</span></label>
+        <input id="joinInviteCode" type="text" placeholder="BGH_TRUONG_XXXX">
+      </div>
+    </div>`;
+  }
+
+  document.getElementById('dynamicFields').innerHTML = html;
+}
+
+async function doJoinSchool() {
+  if (!currentJoinSchool) {
+    const sel = document.getElementById('joinSchoolSelect');
+    const sid = sel ? parseInt(sel.value) : null;
+    if (sid && schools && schools.length) {
+      currentJoinSchool = schools.find(s => s.id === sid) || null;
+    }
+  }
+  if (!currentJoinSchool) {
+    toast('Chưa Chọn Trường', 'Vui lòng chọn trường học bạn muốn đăng ký tham gia.', 'error');
+    return;
+  }
+  const school_id  = currentJoinSchool.id;
+  const role       = document.getElementById('joinRole').value;
+  const full_name  = document.getElementById('joinName').value.trim();
+  const username   = document.getElementById('joinUsername').value.trim();
+  const password   = document.getElementById('joinPassword').value.trim();
+  const phone      = document.getElementById('joinPhone').value.trim();
+  const student_code = document.getElementById('joinStudentCode')?.value.trim() || null;
+  const invite_code  = document.getElementById('joinInviteCode')?.value.trim() || null;
+  const dob          = document.getElementById('joinDob')?.value || null;
+
+  if (!full_name || !username || !password) {
+    toast('Thiếu Thông Tin', 'Vui lòng điền đầy đủ Họ tên, Tên đăng nhập và Mật khẩu.', 'error');
+    return;
+  }
+
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  try {
+    const res  = await fetch(`${apiBase}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ school_id, username, password, full_name, phone, role, student_code, invite_code, dob })
+    });
+    const data = await res.json();
+    if (res.ok && data.status === 'success') {
+      localStorage.setItem(AUTH_KEY, data.access_token);
+      localStorage.setItem('stem_school_id', school_id);
+      closeModal('modalJoin');
+
+      const assignedCode = data.user_code || data.student_code || (data.user && (data.user.user_code || data.user.student_code));
+
+      if (role === 'STUDENT') {
+        toast('📝 Đăng Ký Thành Công', `Mã HS của bạn: ${assignedCode}. Bắt đầu quét FaceID...`, 'info');
+        BiometricScanner.start({
+          schoolId: school_id,
+          studentId: data.user?.id,
+          studentCode: assignedCode,
+          studentName: data.user?.full_name || full_name,
+          onComplete: () => {
+            setTimeout(() => goToDashboard(school_id), 1000);
+          },
+          onSkip: () => {
+            goToDashboard(school_id);
+          }
+        });
+        return;
+      }
+
+      const isVerified = data.user?.verified_status === 'VERIFIED';
+      toast(
+        isVerified ? '✅ Đăng Ký & Xác Minh Thành Công' : '📝 Đăng Ký Thành Công',
+        `Mã định danh của bạn: ${assignedCode}. Đang chuyển vào Dashboard...`,
+        'success'
+      );
+      setTimeout(() => goToDashboard(school_id), 1500);
+    } else {
+      toast('Đăng Ký Thất Bại', data.detail || 'Vui lòng kiểm tra lại thông tin.', 'error');
+    }
+  } catch (e) {
+    toast('Lỗi Kết Nối', 'Không thể kết nối máy chủ.', 'error');
+  }
+}
+
+// ── Login ─────────────────────────────────────
+async function doLogin() {
+  const selVal = document.getElementById('loginSchoolId')?.value;
+  const school_id = (selVal && !isNaN(parseInt(selVal))) ? parseInt(selVal) : (schools[0]?.id || 1);
+  const username_or_phone = document.getElementById('loginUser').value.trim();
+  const password          = document.getElementById('loginPass').value.trim();
+
+  if (!username_or_phone || !password) {
+    toast('Thiếu Thông Tin', 'Vui lòng nhập Tên đăng nhập và Mật khẩu.', 'error');
+    return;
+  }
+
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  try {
+    const res  = await fetch(`${apiBase}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ school_id, username_or_phone, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.status === 'success') {
+      localStorage.setItem(AUTH_KEY, data.access_token);
+      if (data.user?.role === 'ADMIN' || data.user?.role === 'PLATFORM_ADMIN') {
+        localStorage.setItem(ADMIN_TOKEN_KEY, data.access_token);
+      }
+      if (data.refresh_token) {
+        localStorage.setItem('stem_refresh_token', data.refresh_token);
+      }
+      const finalSchoolId = data.user?.school_id || school_id || 1;
+      localStorage.setItem('stem_school_id', finalSchoolId);
+      closeModal('modalLogin');
+      toast('🔑 Đăng Nhập Thành Công', `Xin chào ${data.user.full_name}! Đang chuyển hướng...`, 'success');
+      checkAuth();
+      setTimeout(() => goToDashboard(finalSchoolId), 800);
+    } else {
+      toast('Đăng Nhập Thất Bại', data.detail || 'Sai thông tin đăng nhập.', 'error');
+    }
+  } catch (e) {
+    toast('Lỗi Kết Nối', '', 'error');
+  }
+}
+
+// ── Create School ─────────────────────────────
+async function doCreateSchool() {
+  const payload = {
+    school_code:         document.getElementById('csCode').value.trim(),
+    name:                document.getElementById('csName').value.trim(),
+    address:             document.getElementById('csAddress').value.trim(),
+    province_city:       document.getElementById('csProvince').value.trim(),
+    academic_year:       document.getElementById('csYear').value,
+    headmaster_username: document.getElementById('csHmUser').value.trim(),
+    headmaster_password: document.getElementById('csHmPass').value.trim(),
+    headmaster_name:     document.getElementById('csHmName').value.trim(),
+    headmaster_phone:    document.getElementById('csHmPhone').value.trim(),
+  };
+
+  if (!payload.school_code || !payload.name || !payload.headmaster_username || !payload.headmaster_password || !payload.headmaster_name) {
+    toast('Thiếu Thông Tin', 'Vui lòng điền đầy đủ tên trường, mã trường và thông tin Hiệu Trưởng.', 'error');
+    return;
+  }
+
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  try {
+    const res  = await fetch(`${apiBase}/api/v1/schools`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.status === 'success') {
+      closeModal('modalCreateSchool');
+      loadSchools();
+      if (localStorage.getItem(ADMIN_TOKEN_KEY)) {
+        loadAdminSchools();
+        loadAdminStats();
+        toast('🏫 Tạo Server Thành Công!', `Đã tạo server: ${payload.name} · Mã mời GV: ${data.invite_codes?.teacher || ''}`, 'success');
+      } else {
+        localStorage.setItem(AUTH_KEY, data.access_token);
+        localStorage.setItem('stem_school_id', data.school_id);
+        toast('🏫 Tạo Server Thành Công!',
+          `Mã mời GVCN: ${data.invite_codes?.teacher || ''} · Đang chuyển vào Dashboard...`, 'success');
+        setTimeout(() => goToDashboard(data.school_id), 2000);
+      }
+    } else {
+      toast('Tạo Thất Bại', data.detail || 'Lỗi tạo server trường.', 'error');
+    }
+  } catch (e) {
+    toast('Lỗi Kết Nối', '', 'error');
+  }
+}
+
+function goToDashboard(schoolId) {
+  let sid = parseInt(schoolId);
+  if (isNaN(sid) || sid <= 0) {
+    sid = (schools && schools.length > 0) ? schools[0].id : 1;
+  }
+  window.location.href = `/app/index.html?school_id=${sid}`;
+}
+
+// ── Platform Super Admin Logic ─────────────────
+async function doPlatformLogin() {
+  const username_or_email = document.getElementById('adminUser').value.trim();
+  const password          = document.getElementById('adminPass').value.trim();
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+
+  if (!username_or_email || !password) {
+    toast('Thiếu thông tin', 'Vui lòng nhập tài khoản và mật khẩu Admin.', 'error');
+    return;
+  }
+
+  try {
+    const res = await fetch(`${apiBase}/api/v1/platform/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username_or_email, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.status === 'success') {
+      localStorage.setItem(ADMIN_TOKEN_KEY, data.access_token);
+      localStorage.setItem(AUTH_KEY, data.access_token);
+      if (data.refresh_token) {
+        localStorage.setItem('stem_refresh_token', data.refresh_token);
+      }
+      const sid = (schools && schools.length > 0) ? schools[0].id : 1;
+      localStorage.setItem('stem_school_id', sid);
+      closeModal('modalPlatformAdmin');
+      toast('👑 Đăng Nhập Admin Thành Công', 'Đang mở Platform Control Center...', 'success');
+      checkAuth();
+      openAdminDashboard();
+    } else {
+      toast('Đăng Nhập Thất Bại', data.detail || 'Sai tài khoản hoặc mật khẩu Admin.', 'error');
+    }
+  } catch(e) {
+    toast('Lỗi Kết Nối', 'Không thể kết nối đến máy chủ.', 'error');
+  }
+}
+
+async function openAdminDashboard() {
+  openModal('modalPlatformDashboard');
+  loadAdminStats();
+  loadAdminSchools();
+}
+
+async function loadAdminStats() {
+  const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+  if (!token) return;
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  try {
+    const res = await fetch(`${apiBase}/api/v1/platform/stats`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (!res.ok) { logoutAdmin(); return; }
+    const s = await res.json();
+    document.getElementById('admStatSchools').innerText    = s.total_schools || 0;
+    document.getElementById('admStatStudents').innerText   = s.total_students || 0;
+    document.getElementById('admStatTeachers').innerText   = s.total_teachers || 0;
+    document.getElementById('admStatAttendance').innerText = s.today_attendance || 0;
+  } catch(e) {}
+}
+
+async function loadAdminSchools() {
+  const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+  if (!token) return;
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  const tbody = document.getElementById('adminSchoolsBody');
+  try {
+    const res = await fetch(`${apiBase}/api/v1/platform/schools`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    const list = await res.json();
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted);">Chưa có trường nào.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map(s => `
+      <tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:10px 12px;color:var(--muted);">${s.id}</td>
+        <td style="padding:10px 12px;"><b>${s.name}</b><br><small style="color:var(--muted);">${s.address||'—'}</small></td>
+        <td style="padding:10px 12px;"><code style="color:var(--blue);">${s.school_code}</code></td>
+        <td style="padding:10px 12px;">${s.province_city||'—'}</td>
+        <td style="padding:10px 12px;font-size:0.8rem;">
+          👥 ${s.student_count||0} HS · 👩‍🏫 ${s.teacher_count||0} GV · 🎥 ${s.camera_count||0} Cam
+        </td>
+        <td style="padding:10px 12px;">
+          <span class="chip ${s.status==='ACTIVE'?'chip-green':'chip-red'}">${s.status==='ACTIVE'?'Đang Chạy':'Tạm Ngưng'}</span>
+        </td>
+        <td style="padding:10px 12px;">
+          <button class="btn btn-sm ${s.status==='ACTIVE'?'btn-outline':'btn-primary'}" onclick="toggleSchoolStatus(${s.id}, '${s.status==='ACTIVE'?'SUSPENDED':'ACTIVE'}')">
+            ${s.status==='ACTIVE'?'Khóa':'Kích Hoạt'}
+          </button>
+          <button class="btn btn-sm btn-primary" onclick="goToDashboard(${s.id})">Vào Trường</button>
+        </td>
+      </tr>
+    `).join('');
+  } catch(e) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--red);">Lỗi tải danh sách trường.</td></tr>';
+  }
+}
+
+async function toggleSchoolStatus(schoolId, newStatus) {
+  const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
+  try {
+    const res = await fetch(`${apiBase}/api/v1/platform/schools/${schoolId}/status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({ status: newStatus })
+    });
+    const d = await res.json();
+    toast('✅ Cập nhật', d.message, 'success');
+    loadAdminSchools();
+    loadSchools();
+  } catch(e) {
+    toast('Lỗi', 'Không thể đổi trạng thái', 'error');
+  }
+}
+
+function logoutAdmin() {
+  logoutAll();
+}
+
+function logoutAll() {
+  localStorage.removeItem(AUTH_KEY);
+  localStorage.removeItem(ADMIN_TOKEN_KEY);
+  localStorage.removeItem('stem_refresh_token');
+  localStorage.removeItem('stem_school_id');
+  location.reload();
+}
+
+// ── Check if already logged in ────────────────
+function checkAuth() {
+  const adminToken = localStorage.getItem(ADMIN_TOKEN_KEY);
+  const token      = localStorage.getItem(AUTH_KEY);
+  const storedId   = localStorage.getItem('stem_school_id');
+  const schoolId   = (storedId && !isNaN(parseInt(storedId))) ? parseInt(storedId) : (schools[0]?.id || 1);
+  const navActions = document.querySelector('.nav-actions');
+  if (!navActions) return;
+
+  if (adminToken) {
+    navActions.innerHTML = `
+      <button class="btn btn-outline btn-sm" onclick="openAdminDashboard()" style="border-color:var(--purple);color:var(--purple);font-weight:700;">👑 Quản Trị Hệ Thống</button>
+      <button class="btn btn-outline btn-sm" onclick="logoutAll()">Đăng Xuất</button>
+      <button class="btn btn-primary btn-sm" onclick="goToDashboard(${schoolId})">🚀 Vào Dashboard</button>
+    `;
+  } else if (token) {
+    navActions.innerHTML = `
+      <button class="btn btn-outline btn-sm" onclick="logoutAll()">Đăng Xuất</button>
+      <button class="btn btn-primary btn-sm" onclick="goToDashboard(${schoolId})">🚀 Vào Dashboard</button>
+    `;
+  }
+}
+
+// ── Init ──────────────────────────────────────
+window.addEventListener('DOMContentLoaded', () => {
+  loadSchools();
+  checkAuth();
+  if (localStorage.getItem(ADMIN_TOKEN_KEY)) {
+    // Already logged in as super admin
+  }
+});
+</script>
+</body>
+</html>

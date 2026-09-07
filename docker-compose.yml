@@ -1,0 +1,45 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: stem_backend
+    restart: always
+    environment:
+      - DEBUG=${DEBUG:-false}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET environment variable is required}
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://stemapp.vn}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    volumes:
+      - ./backend/data:/app/data
+      - ./backend/uploads:/app/uploads
+    networks:
+      - stem_net
+
+  nginx:
+    image: nginx:alpine
+    container_name: stem_nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./frontend-web:/usr/share/nginx/html:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - stem_net
+
+networks:
+  stem_net:
+    driver: bridge

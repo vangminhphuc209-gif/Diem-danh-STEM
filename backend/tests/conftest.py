@@ -1,0 +1,62 @@
+"""
+tests/conftest.py — Shared pytest fixtures
+"""
+import pytest
+import sqlite3
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+# Use in-memory DB for tests
+import os
+os.environ["DATABASE_URL"] = ""
+os.environ["JWT_SECRET"] = "test_secret_key_for_pytest_only_must_be_32_bytes!"
+os.environ["DEBUG"] = "false"
+os.environ["OTP_DEV_MODE"] = "true"
+os.environ["DISABLE_RATE_LIMIT"] = "true"
+
+from app.main import app
+from app.database import init_db, get_db
+
+@pytest.fixture(scope="session", autouse=True)
+def setup_test_db():
+    """Initialize schema once for the test session and ensure test school #1 exists."""
+    init_db()
+    conn = get_db()
+    school = conn.execute("SELECT id FROM schools WHERE id=1").fetchone()
+    if not school:
+        conn.execute("""
+            INSERT OR REPLACE INTO schools (id, school_code, name, province_city, status)
+            VALUES (1, 'thpt-test-school', 'Trường THPT Thử Nghiệm Số 1', 'Hà Nội', 'ACTIVE')
+        """)
+        conn.commit()
+
+    # Seed test platform admin with valid PBKDF2 hash
+    from app.core.security import generate_salt, hash_password
+    salt = generate_salt()
+    pw   = hash_password("TestAdmin@2026!", salt)
+    conn.execute("DELETE FROM platform_admins WHERE email='admin@stemapp.vn'")
+    conn.execute(
+        "INSERT INTO platform_admins (email, full_name, password_hash, salt) VALUES (?,?,?,?)",
+        ("admin@stemapp.vn", "Platform Admin", pw, salt)
+    )
+    conn.commit()
+    conn.close()
+    yield
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+@pytest.fixture
+def admin_token(client):
+    res = client.post("/api/v1/auth/login", json={
+        "username_or_phone": "admin",
+        "password": "TestAdmin@2026!"
+    })
+    assert res.status_code == 200
+    return res.json()["access_token"]
+
+@pytest.fixture
+def auth_header(admin_token):
+    return {"Authorization": f"Bearer {admin_token}"}

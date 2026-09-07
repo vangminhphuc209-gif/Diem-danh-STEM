@@ -1,0 +1,426 @@
+"""
+app/routers/schools.py — School (Server) management
+GET  /api/v1/schools              — List / search all schools
+GET  /api/v1/schools/{id}         — Get school info + form_config (public)
+POST /api/v1/schools              — Create a new school server
+PUT  /api/v1/schools/{id}/config/rules   — Update school rules
+PUT  /api/v1/schools/{id}/config/form    — Update join form requirements
+PUT  /api/v1/schools/{id}/config/codes   — Rotate invite codes
+GET  /api/v1/schools/{id}/stats          — School-level stats dashboard
+"""
+import json, secrets, logging
+from fastapi import APIRouter, HTTPException, Depends, Query, UploadFile, File
+from pydantic import BaseModel
+from typing import Optional
+
+from app.database import get_db
+from app.core.deps import get_current_user, require_role
+from app.core.security import generate_salt, hash_password, create_access_token
+
+router = APIRouter(prefix="/api/v1/schools", tags=["Schools"])
+log    = logging.getLogger("stem.schools")
+
+
+# ─────────────────────────────────────────────────
+# PYDANTIC MODELS
+# ─────────────────────────────────────────────────
+class CreateSchool(BaseModel):
+    school_code:    str          # slug: thpt-nguyen-hue
+    name:           str
+    short_name:     Optional[str] = None
+    address:        Optional[str] = None
+    province_city:  Optional[str] = None
+    academic_year:  str = "2025-2026"
+    # Initial headmaster credentials
+    headmaster_username: str
+    headmaster_password: str
+    headmaster_name:     str
+    headmaster_phone:    Optional[str] = None
+    headmaster_email:    Optional[str] = None
+
+
+class UpdateRulesConfig(BaseModel):
+    checkin_from:             str = "06:00"
+    checkin_on_time_until:    str = "07:15"
+    checkin_late_until:       str = "07:30"
+    uniform_check:            bool = True
+    min_points_warning:       int  = 80
+    late_deduct_points:       int  = 2
+    absent_deduct_points:     int  = 5
+    violation_deduct_points:  int  = 3
+
+
+class UpdateFormConfig(BaseModel):
+    student_require_student_code: bool = True
+    student_require_phone:        bool = True
+    student_require_face_photo:   bool = True
+    student_require_dob:          bool = True
+    parent_require_phone:         bool = True
+    parent_require_student_link:  bool = True
+    teacher_require_invite_code:  bool = True
+
+
+# ─────────────────────────────────────────────────
+# LIST / SEARCH SCHOOLS  (public)
+# ─────────────────────────────────────────────────
+@router.get("")
+async def list_schools(q: Optional[str] = Query(None), province: Optional[str] = Query(None)):
+    conn = get_db()
+    try:
+        sql    = "SELECT id, school_code, name, short_name, logo_url, address, province_city, academic_year, status FROM schools WHERE status='ACTIVE'"
+        params = []
+        if q:
+            sql += " AND (name LIKE ? OR school_code LIKE ? OR short_name LIKE ?)"
+            like = f"%{q}%"
+            params += [like, like, like]
+        if province:
+            sql += " AND province_city LIKE ?"
+            params.append(f"%{province}%")
+        sql += " ORDER BY name"
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# GET SINGLE SCHOOL  (public — for join flow)
+# ─────────────────────────────────────────────────
+@router.get("/{school_id}")
+async def get_school(school_id: int):
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT id, school_code, name, short_name, logo_url, address, province_city, academic_year, status, rules_config, form_config FROM schools WHERE id=? AND status='ACTIVE'",
+            (school_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy trường học.")
+        d = dict(row)
+        d["rules_config"] = json.loads(d.get("rules_config") or "{}")
+        d["form_config"]  = json.loads(d.get("form_config") or "{}")
+        return d
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# CREATE SCHOOL — "NGÔI TRƯỜNG CỦA TÔI" (ADMIN / HEADMASTER ONLY)
+# ─────────────────────────────────────────────────
+@router.post("")
+async def create_school(req: CreateSchool, current: dict = Depends(require_role("ADMIN", "HEADMASTER"))):
+    """
+    Chỉ dành cho Admin Tối Cao hoặc Hiệu Trưởng được cấp quyền khởi tạo "Ngôi Trường Của Tôi".
+    """
+    conn = get_db()
+    try:
+        # Check duplicate school_code
+        dup = conn.execute("SELECT id FROM schools WHERE school_code=?", (req.school_code,)).fetchone()
+        if dup:
+            raise HTTPException(409, f"Mã trường '{req.school_code}' đã tồn tại. Vui lòng chọn mã khác.")
+
+        default_rules = json.dumps({
+            "checkin_from": "06:00",
+            "checkin_on_time_until": "07:15",
+            "checkin_late_until": "07:30",
+            "uniform_check": True,
+            "min_points_warning": 80,
+            "late_deduct_points": 2,
+            "absent_deduct_points": 5,
+            "violation_deduct_points": 3
+        })
+        default_form = json.dumps({
+            "student": {
+                "require_student_code": True,
+                "require_phone":        True,
+                "require_face_photo":   True,
+                "require_dob":          True
+            },
+            "parent": {
+                "require_phone":         True,
+                "require_student_link":  True
+            },
+            "teacher": {
+                "require_invite_code": True
+            }
+        })
+
+        # Generate invite codes
+        teacher_code   = f"GV_{req.school_code.upper().replace('-','_')}_{secrets.token_hex(4).upper()}"
+        inspector_code = f"GT_{req.school_code.upper().replace('-','_')}_{secrets.token_hex(4).upper()}"
+        bgh_code       = f"BGH_{req.school_code.upper().replace('-','_')}_{secrets.token_hex(4).upper()}"
+
+        conn.execute("""
+            INSERT INTO schools (
+                school_code, name, short_name, address, province_city,
+                academic_year, status, rules_config, form_config,
+                teacher_invite_code, inspector_invite_code, bgh_invite_code
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (
+            req.school_code, req.name, req.short_name, req.address, req.province_city,
+            req.academic_year, "ACTIVE", default_rules, default_form,
+            teacher_code, inspector_code, bgh_code
+        ))
+        school_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # Create headmaster user
+        salt = generate_salt()
+        pw   = hash_password(req.headmaster_password, salt)
+        conn.execute("""
+            INSERT INTO users (
+                school_id, username, email, phone, password_hash, salt,
+                full_name, role, status, verified_status, verification_method, verification_note
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (
+            school_id, req.headmaster_username, req.headmaster_email, req.headmaster_phone,
+            pw, salt, req.headmaster_name,
+            "HEADMASTER", "ACTIVE", "VERIFIED", "SCHOOL_FOUNDER",
+            "Tài khoản Hiệu Trưởng khởi tạo trường"
+        ))
+        headmaster_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # Link school owner
+        conn.execute("UPDATE schools SET owner_user_id=? WHERE id=?", (headmaster_id, school_id))
+        conn.commit()
+
+        headmaster_row = dict(conn.execute("SELECT * FROM users WHERE id=?", (headmaster_id,)).fetchone())
+        token = create_access_token({
+            "sub": str(headmaster_id), "user_id": headmaster_id,
+            "school_id": school_id, "username": req.headmaster_username,
+            "role": "HEADMASTER", "full_name": req.headmaster_name,
+            "verified_status": "VERIFIED"
+        })
+
+        return {
+            "status": "success",
+            "message": f"Đã tạo thành công 'Ngôi Trường Của Tôi': {req.name}!",
+            "school": {
+                "id": school_id,
+                "school_code": req.school_code,
+                "name": req.name,
+                "province_city": req.province_city
+            },
+            "school_id": school_id,
+            "school_code": req.school_code,
+            "invite_codes": {
+                "teacher":   teacher_code,
+                "inspector": inspector_code,
+                "bgh":       bgh_code
+            },
+            "access_token": token,
+            "headmaster": {"id": headmaster_id, "username": req.headmaster_username, "full_name": req.headmaster_name}
+        }
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# UPDATE RULES CONFIG  (HEADMASTER only)
+# ─────────────────────────────────────────────────
+@router.put("/{school_id}/config/rules")
+async def update_rules(school_id: int, cfg: UpdateRulesConfig, current: dict = Depends(require_role("HEADMASTER"))):
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE schools SET rules_config=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (json.dumps(cfg.dict()), school_id)
+        )
+        conn.commit()
+        return {"status": "success", "message": "Đã cập nhật quy định trường."}
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# UPDATE FORM CONFIG  (HEADMASTER only)
+# ─────────────────────────────────────────────────
+@router.put("/{school_id}/config/form")
+async def update_form_config(school_id: int, cfg: UpdateFormConfig, current: dict = Depends(require_role("HEADMASTER"))):
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    conn = get_db()
+    try:
+        form_dict = {
+            "student": {
+                "require_student_code": cfg.student_require_student_code,
+                "require_phone":        cfg.student_require_phone,
+                "require_face_photo":   cfg.student_require_face_photo,
+                "require_dob":          cfg.student_require_dob
+            },
+            "parent": {
+                "require_phone":        cfg.parent_require_phone,
+                "require_student_link": cfg.parent_require_student_link
+            },
+            "teacher": {
+                "require_invite_code":  cfg.teacher_require_invite_code
+            }
+        }
+        conn.execute(
+            "UPDATE schools SET form_config=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (json.dumps(form_dict), school_id)
+        )
+        conn.commit()
+        return {"status": "success", "message": "Đã cập nhật cấu hình form đăng ký.", "form_config": form_dict}
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# ROTATE INVITE CODES  (HEADMASTER only)
+# ─────────────────────────────────────────────────
+@router.put("/{school_id}/config/codes")
+async def rotate_invite_codes(school_id: int, current: dict = Depends(require_role("HEADMASTER"))):
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    conn = get_db()
+    try:
+        school = conn.execute("SELECT school_code FROM schools WHERE id=?", (school_id,)).fetchone()
+        code = school["school_code"].upper().replace("-", "_")
+        new_teacher   = f"GV_{code}_{secrets.token_hex(4).upper()}"
+        new_inspector = f"GT_{code}_{secrets.token_hex(4).upper()}"
+        new_bgh       = f"BGH_{code}_{secrets.token_hex(4).upper()}"
+        conn.execute("""
+            UPDATE schools SET
+                teacher_invite_code=?, inspector_invite_code=?, bgh_invite_code=?,
+                updated_at=datetime('now','localtime')
+            WHERE id=?
+        """, (new_teacher, new_inspector, new_bgh, school_id))
+        conn.commit()
+        return {
+            "status": "success",
+            "message": "Đã tạo mã mời mới. Thông báo ngay cho GVCN & Giám Thị.",
+            "invite_codes": {"teacher": new_teacher, "inspector": new_inspector, "bgh": new_bgh}
+        }
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# SCHOOL STATS  (HEADMASTER / INSPECTOR / TEACHER)
+# ─────────────────────────────────────────────────
+@router.get("/{school_id}/stats")
+async def school_stats(school_id: int, current: dict = Depends(require_role("HEADMASTER", "INSPECTOR", "TEACHER"))):
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    conn = get_db()
+    try:
+        total_students = conn.execute("SELECT COUNT(*) FROM students WHERE school_id=? AND is_active=1", (school_id,)).fetchone()[0]
+        total_teachers = conn.execute("SELECT COUNT(*) FROM users WHERE school_id=? AND role='TEACHER' AND status='ACTIVE'", (school_id,)).fetchone()[0]
+        total_classes  = conn.execute("SELECT COUNT(*) FROM classes WHERE school_id=? AND is_active=1", (school_id,)).fetchone()[0]
+        pending_verify = conn.execute("SELECT COUNT(*) FROM users WHERE school_id=? AND verified_status='PENDING_REVIEW'", (school_id,)).fetchone()[0]
+        pending_disputes = conn.execute("SELECT COUNT(*) FROM disputes WHERE school_id=? AND status='PENDING'", (school_id,)).fetchone()[0]
+        pending_leaves = conn.execute("SELECT COUNT(*) FROM leave_requests WHERE school_id=? AND status='PENDING'", (school_id,)).fetchone()[0]
+        today_attendance = conn.execute(
+            "SELECT COUNT(*) FROM attendance_logs WHERE school_id=? AND date_only=date('now','localtime')", (school_id,)
+        ).fetchone()[0]
+        return {
+            "total_students": total_students,
+            "total_teachers": total_teachers,
+            "total_classes":  total_classes,
+            "pending_verifications": pending_verify,
+            "pending_disputes":   pending_disputes,
+            "pending_leaves":     pending_leaves,
+            "today_attendance":   today_attendance,
+        }
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# AI RULE PARSER (GEMINI POWERED - TEXT & 50MB FILE)
+# ─────────────────────────────────────────────────
+class ParseRuleTextRequest(BaseModel):
+    raw_text: str
+
+@router.post("/{school_id}/ai-rules/parse")
+async def parse_school_rules_ai(school_id: int, req: ParseRuleTextRequest, current: dict = Depends(require_role("HEADMASTER"))):
+    """Use Gemini AI to parse natural language rules into structured violation rules."""
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    if not req.raw_text.strip():
+        raise HTTPException(422, "Văn bản nội quy không được để trống.")
+    
+    from app.services.rule_parser_service import parse_rules_with_gemini
+    parsed_rules = parse_rules_with_gemini(req.raw_text)
+    
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE schools SET rules_config=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (json.dumps(parsed_rules), school_id)
+        )
+        conn.commit()
+        return {
+            "status": "success",
+            "message": "AI Gemini đã phân tích và cập nhật thành công bộ lọc lỗi camera!",
+            "rules_profile": parsed_rules
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/{school_id}/ai-rules/upload-file")
+async def upload_school_rules_file(
+    school_id: int,
+    file: UploadFile = File(...),
+    current: dict = Depends(require_role("HEADMASTER"))
+):
+    """Upload PDF / DOCX / TXT school rule handbook (up to 50MB) -> Extract text -> Gemini AI parse -> Sync to Pi."""
+    if current["school_id"] != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    
+    # Read file content (up to 50MB)
+    content = await file.read()
+    if len(content) > 50 * 1024 * 1024:
+        raise HTTPException(413, "Dung lượng file vượt quá giới hạn 50MB.")
+    
+    from app.services.rule_parser_service import extract_text_from_file_bytes, parse_rules_with_gemini
+    try:
+        extracted_text = extract_text_from_file_bytes(content, file.filename or "rules.txt")
+    except ValueError as ve:
+        raise HTTPException(422, str(ve))
+    except Exception as e:
+        raise HTTPException(500, f"Lỗi đọc file: {e}")
+
+    parsed_rules = parse_rules_with_gemini(extracted_text)
+    
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE schools SET rules_config=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (json.dumps(parsed_rules), school_id)
+        )
+        conn.commit()
+        return {
+            "status": "success",
+            "message": f"AI đã đọc thành công file '{file.filename}' ({len(content)/(1024*1024):.2f}MB) và cập nhật bộ lọc lỗi camera!",
+            "file_name": file.filename,
+            "file_size_mb": round(len(content)/(1024*1024), 2),
+            "rules_profile": parsed_rules
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/{school_id}/ai-rules/profile")
+async def get_school_rules_profile(school_id: int):
+    """Public / Edge endpoint: Raspberry Pi downloads the active rule profile for this school."""
+    conn = get_db()
+    try:
+        school = conn.execute("SELECT id, name, school_code, rules_config, updated_at FROM schools WHERE id=?", (school_id,)).fetchone()
+        if not school:
+            raise HTTPException(404, "Không tìm thấy trường học.")
+        
+        rules = json.loads(school["rules_config"] or "{}")
+        return {
+            "school_id": school["id"],
+            "school_name": school["name"],
+            "school_code": school["school_code"],
+            "rules": rules,
+            "last_updated": school["updated_at"]
+        }
+    finally:
+        conn.close()
+

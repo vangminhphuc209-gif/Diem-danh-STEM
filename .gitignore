@@ -1,0 +1,48 @@
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+backend/venv/
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.cache/
+*.pyo
+
+# Testing & Coverage
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Environment variables & local secrets
+.env
+.env.*
+!.env.example
+
+# Temporary and log files
+*.log
+logs/
+tmp/
+*.tmp
+
+# Flutter / Dart build artifacts
+mobile/app/.dart_tool/
+mobile/app/build/
+smart_attendance/.dart_tool/
+smart_attendance/build/
+.dart_tool/
+build/
