@@ -80,8 +80,8 @@ def init_db():
 
     CREATE TABLE IF NOT EXISTS users (
         id              INTEGER PRIMARY KEY AUTOINCREMENT,
-        school_id       INTEGER NOT NULL REFERENCES schools(id),
-        username        TEXT NOT NULL,
+        school_id       INTEGER REFERENCES schools(id),
+        username        TEXT NOT NULL UNIQUE,
         email           TEXT,
         phone           TEXT,
         password_hash   TEXT NOT NULL,
@@ -107,7 +107,6 @@ def init_db():
         last_login_at   TEXT,
         created_at      TEXT DEFAULT (datetime('now','localtime')),
         updated_at      TEXT DEFAULT (datetime('now','localtime')),
-        UNIQUE(school_id, username),
         UNIQUE(school_id, phone)
     );
 

@@ -1,0 +1,97 @@
+import React, { useState, useEffect } from 'react';
+import { Check, X, UserCheck, ShieldAlert } from 'lucide-react';
+import { schoolService } from '../../services/schoolService';
+import { Button } from '../../components/common/Button';
+
+export function AdminPendingRequests({ schoolId }) {
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const fetchRequests = async () => {
+    if (!schoolId) return;
+    setLoading(true);
+    try {
+      const res = await schoolService.getPendingRequests(schoolId);
+      setRequests(res.data || []);
+    } catch {
+      setRequests([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchRequests();
+  }, [schoolId]);
+
+  const handleAction = async (requestId, action) => {
+    try {
+      await schoolService.handleRequestAction(requestId, action);
+      // Optimistic UI update
+      setRequests((prev) => prev.filter((r) => r.id !== requestId));
+    } catch (err) {
+      alert(err.message || 'Lỗi xử lý yêu cầu.');
+    }
+  };
+
+  return (
+    <div className="bg-[#1a1d27] border border-white/10 rounded-2xl p-6 shadow-xl space-y-4">
+      <div className="flex items-center justify-between border-b border-white/10 pb-4">
+        <div className="flex items-center gap-2">
+          <UserCheck className="w-5 h-5 text-purple-400" />
+          <h3 className="font-bold text-white text-base">Danh Sách Chờ Duyệt Thành Viên</h3>
+        </div>
+        <span className="text-xs bg-purple-500/20 text-purple-300 font-bold px-2.5 py-1 rounded-full border border-purple-500/30">
+          {requests.length} yêu cầu
+        </span>
+      </div>
+
+      <div className="space-y-3">
+        {loading ? (
+          <div className="py-8 text-center text-gray-400 text-sm">Đang tải danh sách...</div>
+        ) : requests.length === 0 ? (
+          <div className="py-8 text-center text-gray-500 text-sm">
+            Hiện không có đơn xin gia nhập nào đang chờ xét duyệt.
+          </div>
+        ) : (
+          requests.map((item) => (
+            <div
+              key={item.id}
+              className="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center justify-between gap-4 transition hover:bg-white/[0.07]"
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-semibold text-white text-sm">{item.user?.fullName}</h4>
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                    {item.user?.role}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-400 mt-1">
+                  Mã định danh tự động: <code className="text-blue-400 font-mono font-semibold">{item.user?.memberCode}</code>
+                </p>
+              </div>
+
+              {/* 1-Click Approve & 1-Click Reject */}
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => handleAction(item.id, 'reject')}
+                >
+                  <X className="w-3.5 h-3.5" /> Từ chối
+                </Button>
+                <Button
+                  variant="success"
+                  size="sm"
+                  onClick={() => handleAction(item.id, 'approve')}
+                >
+                  <Check className="w-3.5 h-3.5" /> Chấp thuận
+                </Button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

@@ -578,7 +578,7 @@
       const sid = this.activeEnrollment.schoolId || 1;
       const stid = this.activeEnrollment.studentId;
       const stcode = this.activeEnrollment.studentCode || `HS${sid}-${stid || Date.now()}`;
-      const token = localStorage.getItem('stem_token') || localStorage.getItem('token');
+      const token = localStorage.getItem('stem_auth_token') || localStorage.getItem('stem_token') || localStorage.getItem('token');
 
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;

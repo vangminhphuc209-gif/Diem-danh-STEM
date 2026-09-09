@@ -25,7 +25,9 @@ class CreateClass(BaseModel):
 
 
 def _check_scope(school_id: int, current: dict):
-    if current["school_id"] != school_id:
+    if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
+        return
+    if current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
 
 

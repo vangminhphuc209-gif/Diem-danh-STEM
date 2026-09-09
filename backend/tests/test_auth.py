@@ -45,14 +45,17 @@ def test_refresh_token_endpoint_exists(client, auth_header):
     assert res.status_code in (200, 401, 422)
 
 
+import uuid
+
 def test_register_student_auto_code(client):
     """Students should NOT need to manually invent a student code; system auto-assigns HS{school_id:02d}-xxxx."""
+    uid = uuid.uuid4().hex[:6]
     res = client.post("/api/v1/auth/register", json={
         "school_id": 1,
-        "username": "student_auto_01",
+        "username": f"stu_{uid}",
         "password": "Password123!",
-        "full_name": "Học Sinh Tự Động 1",
-        "phone": "0981111001",
+        "full_name": f"Học Sinh Tự Động {uid}",
+        "phone": f"098{int(uuid.uuid4().int % 10000000):07d}",
         "role": "STUDENT"
     })
     assert res.status_code == 200, res.text
@@ -66,12 +69,13 @@ def test_register_student_auto_code(client):
 
 def test_register_teacher_auto_code(client):
     """Teachers should automatically get GV{school_id:02d}-xxxx code."""
+    uid = uuid.uuid4().hex[:6]
     res = client.post("/api/v1/auth/register", json={
         "school_id": 1,
-        "username": "teacher_auto_01",
+        "username": f"tea_{uid}",
         "password": "Password123!",
-        "full_name": "Giáo Viên Tự Động 1",
-        "phone": "0981111002",
+        "full_name": f"Giáo Viên Tự Động {uid}",
+        "phone": f"097{int(uuid.uuid4().int % 10000000):07d}",
         "role": "TEACHER",
         "invite_code": "GV_NGUYEN_HUE_2026"
     })
@@ -83,16 +87,46 @@ def test_register_teacher_auto_code(client):
 
 def test_register_parent_auto_code(client):
     """Parents should automatically get PH{school_id:02d}-xxxx code."""
+    uid = uuid.uuid4().hex[:6]
     res = client.post("/api/v1/auth/register", json={
         "school_id": 1,
-        "username": "parent_auto_01",
+        "username": f"par_{uid}",
         "password": "Password123!",
-        "full_name": "Phụ Huynh Tự Động 1",
-        "phone": "0981111003",
+        "full_name": f"Phụ Huynh Tự Động {uid}",
+        "phone": f"096{int(uuid.uuid4().int % 10000000):07d}",
         "role": "PARENT"
     })
     assert res.status_code == 200, res.text
     data = res.json()
     assert data["status"] == "success"
     assert data["user_code"].startswith("PH01-")
+
+
+def test_login_auto_detect_school_id(client):
+    """A regular user can log in without passing school_id if they belong to a unique school."""
+    uid = uuid.uuid4().hex[:6]
+    phone = f"095{int(uuid.uuid4().int % 10000000):07d}"
+    username = f"stu_noschool_{uid}"
+    
+    # First register a user
+    client.post("/api/v1/auth/register", json={
+        "school_id": 1,
+        "username": username,
+        "password": "Password123!",
+        "full_name": "Học Sinh Không Cần Chọn Trường",
+        "phone": phone,
+        "role": "STUDENT"
+    })
+    # Login without school_id
+    res = client.post("/api/v1/auth/login", json={
+        "username_or_phone": username,
+        "password": "Password123!",
+        "school_id": None
+    })
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["user"]["school_id"] == 1
+
+
 

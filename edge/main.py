@@ -284,16 +284,10 @@ def connect_sheets():
         print(f"[OK] Da ket noi Google Sheets: '{ss.title}'")
         return sheet_log, sheet_stu, sheet_vio, sheet_sum
 
-    except gspread.WorksheetNotFound as e:
-        print(f"[!!] Khong tim thay sheet: {e}")
-        print("     Chay 'python setup_sheets.py' truoc.")
-        sys.exit(1)
-    except FileNotFoundError:
-        print(f"[!!] Khong tim thay file '{CREDENTIALS_FILE}'.")
-        sys.exit(1)
     except Exception as e:
-        print(f"[!!] Loi ket noi Sheets: {e}")
-        sys.exit(1)
+        print(f"[INFO] Google Sheets khong kha dung ({e}).")
+        print("       He thong chuyen sang van hanh qua Cloud Server API & Offline Buffer.")
+        return None, None, None, None
 
 
 # =============================================================================
@@ -376,6 +370,8 @@ def sync_offline_to_sheets(conn, sheet_log, sheet_vio):
 # Cache log hom nay
 # =============================================================================
 def load_today_log(sheet_log) -> dict:
+    if sheet_log is None:
+        return {}
     today = date.today().strftime("%d/%m/%Y")
     try:
         records = sheet_log.get_all_values()
@@ -415,6 +411,9 @@ def flush_qr_batch(sheet_log, conn, batch: list) -> bool:
     if bg_logger is not None:
         bg_logger.log_attendance_async(batch)
         return True
+    if sheet_log is None:
+        save_to_db(conn, batch, synced=0)
+        return True
     try:
         sheet_log.append_rows(batch, value_input_option="RAW")
         save_to_db(conn, batch, synced=1)
@@ -439,6 +438,9 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
     if bg_logger is not None:
         bg_logger.log_violation_async(student_id, student_name, photo_path, reason)
         return
+    if sheet_vio is None:
+        save_violation_to_db(conn, row, synced=0)
+        return
     try:
         sheet_vio.append_row(row, value_input_option="RAW")
         print(f"  [VI PHAM] {ts} | {student_id} | {student_name} | {reason}")
@@ -450,6 +452,8 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
 
 def write_daily_summary(sheet_sum, count_map, total_students,
                          violation_count, stranger_count, start_time):
+    if sheet_sum is None:
+        return
     present = sum(1 for c in count_map.values() if c % 2 == 1)
     if bg_logger is not None:
         bg_logger.write_summary_async(total_students, present, violation_count, stranger_count, start_time)
@@ -468,6 +472,38 @@ def write_daily_summary(sheet_sum, count_map, total_students,
         print(f"[!!] Khong ghi duoc tong ket: {e}")
 
 
+def fetch_students_from_server(api_url=None, school_id=None, camera_id=None, secret_key=None) -> dict:
+    """Tải danh sách học sinh trực tiếp từ Backend Server API bằng camera secret key."""
+    try:
+        from config import SERVER_API_URL, SCHOOL_ID, CAMERA_ID, CAMERA_SECRET
+    except ImportError:
+        SERVER_API_URL = "http://localhost:8000"
+        SCHOOL_ID = 1
+        CAMERA_ID = 1
+        CAMERA_SECRET = ""
+
+    server = (api_url or SERVER_API_URL).rstrip("/")
+    sch_id = school_id or SCHOOL_ID
+    cam_id = camera_id or CAMERA_ID
+    sec_key = secret_key or CAMERA_SECRET
+
+    if not server or not sch_id or not cam_id or not sec_key:
+        return {}
+
+    url = f"{server}/api/v1/s/{sch_id}/cameras/{cam_id}/students?secret_key={sec_key}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "StemEdge/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                students = {str(s["student_code"]).strip(): s.get("full_name", s["student_code"]) for s in data if "student_code" in s}
+                print(f"[OK] Da dong bo {len(students)} hoc sinh tu May Chu Cloud ({server}).")
+                return students
+    except Exception as e:
+        print(f"[WARN] Khong the tai danh sach hoc sinh tu Cloud Server: {e}")
+    return {}
+
+
 # =============================================================================
 # Vong lap chinh
 # =============================================================================
@@ -475,10 +511,10 @@ def run(args=None):
     if args is None:
         parser = argparse.ArgumentParser(description="STEM FaceID & Attendance Edge Engine")
         parser.add_argument("--camera", "-c", type=str, default=None, help="Camera index (0, 1) or RTSP stream URL (e.g. rtsp://user:pass@ip:554/live)")
-        parser.add_argument("--school", "-s", type=int, default=None, help="School ID")
-        parser.add_argument("--cam-id", type=int, default=None, help="Camera Station ID")
-        parser.add_argument("--secret", type=str, default=None, help="Camera Station Secret Key")
-        parser.add_argument("--server", type=str, default=None, help="Backend Server URL (e.g. http://localhost:8000)")
+        parser.add_argument("--school", "-s", "--school_id", "--school-id", dest="school", type=int, default=None, help="School ID")
+        parser.add_argument("--cam-id", "--camera_id", "--camera-id", dest="cam_id", type=int, default=None, help="Camera Station ID")
+        parser.add_argument("--secret", "--secret_key", "--secret-key", dest="secret", type=str, default=None, help="Camera Station Secret Key")
+        parser.add_argument("--server", "--api_url", "--api-url", dest="server", type=str, default=None, help="Backend Server URL (e.g. http://localhost:8000)")
         parser.add_argument("--headless", action="store_true", help="Run in headless mode without GUI window")
         args, _ = parser.parse_known_args()
 
@@ -505,8 +541,24 @@ def run(args=None):
     start_time = datetime.now()
 
     sheet_log, sheet_stu, sheet_vio, sheet_sum = connect_sheets()
-    students = load_students(sheet_stu)
-    print(f"[OK] Da tai {len(students)} hoc sinh.\n")
+    students = {}
+    if sheet_stu is not None:
+        students = load_students(sheet_stu)
+        print(f"[OK] Da tai {len(students)} hoc sinh tu Google Sheets.\n")
+    else:
+        students = fetch_students_from_server(
+            api_url=args.server,
+            school_id=args.school,
+            camera_id=args.cam_id,
+            secret_key=args.secret
+        )
+        if not students:
+            try:
+                from test_offline import load_students_local
+                students = load_students_local()
+                print(f"[OK] Da nap {len(students)} hoc sinh tu bo dem offline cuc bo.\n")
+            except Exception:
+                students = {}
 
     conn      = get_db()
     count_map = load_today_log(sheet_log)

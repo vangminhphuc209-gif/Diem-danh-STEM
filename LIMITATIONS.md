@@ -22,19 +22,19 @@
 
 ---
 
-## 1. TỔNG HỢP MỨC ĐỘ NGHIÊM TRỌNG (SEVERITY MATRIX)
+## 1. TỔNG HỢP MỨC ĐỘ NGHIÊM TRỌNG & TIẾN ĐỘ KHẮC PHỤC
 
-| Mã lỗi | Phân loại | Mức độ | Vị trí tập tin | Tác động |
-| :--- | :--- | :---: | :--- | :--- |
-| **SEC-01** | An ninh / Backdoor | 🔴 **CRITICAL** | `backend/app/routers/auth.py`<br>`backend/app/routers/platform.py` | Mật khẩu Admin tối cao bị hardcode thô, cho phép chiếm quyền quản trị toàn hệ thống. |
-| **SEC-02** | An ninh / Token | 🟠 **HIGH** | `backend/app/config.py` | Chuỗi khóa bí mật `JWT_SECRET` mặc định yếu, dễ bị giả mạo token nếu không set `.env`. |
-| **SEC-03** | Lỗ hổng XSS | 🟡 **MEDIUM** | `frontend-web/index.html`<br>`frontend-web/app/index.html` | Sử dụng `innerHTML` nối chuỗi trực tiếp dữ liệu người dùng, nguy cơ tấn công DOM-based XSS. |
-| **BUG-01** | Lỗi logic Login | 🟠 **HIGH** | `backend/app/routers/auth.py` | Người dùng không truyền `school_id` sẽ luôn bị lỗi đăng nhập do so sánh `school_id = NULL`. |
-| **BUG-02** | Lỗi luồng WebSocket | 🟠 **HIGH** | `backend/app/routers/attendance.py`<br>`backend/app/routers/websocket.py` | Không gọi hàm phát sóng `broadcast_to_school()`, khiến Dashboard không tự cập nhật khi camera quẹt mặt. |
-| **BUG-03** | Lặp thẻ Script | 🟢 **LOW** | `frontend-web/index.html` | Nhúng lặp thẻ `<script src="/config.js">` 2 lần ở `<head>` và cuối `<body>`. |
-| **ARCH-01** | Nợ kiến trúc Frontend | 🟡 **MEDIUM** | `frontend-web/app/index.html` | File đơn monolithic dài tới **2.442 dòng**, rất khó bảo trì và kiểm thử. |
-| **ARCH-02** | Nghẽn Concurrency DB | 🟠 **HIGH** | `backend/app/database.py` | SQLite chỉ hỗ trợ Single Writer, dễ bị lỗi `database is locked` khi nhiều cổng trường sync đồng thời. |
-| **ARCH-03** | Bất nhất Nguồn Dữ Liệu | 🟡 **MEDIUM** | `mobile/app/` vs `backend/` | Mobile App dùng cả Firebase Firestore song song với Backend FastAPI, thiếu Single Source of Truth. |
+| Mã lỗi | Phân loại | Mức độ | Trạng thái | Vị trí tập tin | Tác động / Kết quả xử lý |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **SEC-01** | An ninh / Backdoor | 🔴 **CRITICAL** | ✅ **ĐÃ KHẮC PHỤC** | `backend/app/routers/auth.py`<br>`backend/app/routers/platform.py` | Đã xóa toàn bộ mảng mật khẩu thô; xác thực PBKDF2 chuẩn với `platform_admins`. |
+| **SEC-02** | An ninh / Token | 🟠 **HIGH** | ✅ **ĐÃ KHẮC PHỤC** | `backend/app/config.py` | Đã có cơ chế chặn khởi động Production và cảnh báo Dev nếu `JWT_SECRET` chưa đổi. |
+| **SEC-03** | Lỗ hổng XSS | 🟡 **MEDIUM** | ✅ **ĐÃ KHẮC PHỤC** | `frontend-web/index.html`<br>`frontend-web/app/index.html` | Đã tích hợp hàm `escHtml()` và sanitize toàn bộ dữ liệu bảng trước khi render vào DOM. |
+| **BUG-01** | Lỗi logic Login | 🟠 **HIGH** | ✅ **ĐÃ KHẮC PHỤC** | `backend/app/routers/auth.py` | Tự động nhận diện `school_id` thông minh theo username/SĐT nếu client không truyền. |
+| **BUG-02** | Lỗi luồng WebSocket | 🟠 **HIGH** | ✅ **ĐÃ KHẮC PHỤC** | `backend/app/routers/attendance.py` | Đã tích hợp `broadcast_to_school()` vào `edge_sync`, Dashboard nhảy dữ liệu tức thì. |
+| **BUG-03** | Lặp thẻ Script | 🟢 **LOW** | ✅ **ĐÃ KHẮC PHỤC** | `frontend-web/index.html` | Đã xóa thẻ `<script src="/config.js">` trùng lặp. |
+| **ARCH-01** | Nợ kiến trúc Frontend | 🟡 **MEDIUM** | 🔄 **ĐANG TỐI ƯU** | `frontend-web/app/index.html` | Đã khóa Role Switcher trên tài khoản thường, phân quyền chặt chẽ; lộ trình tách module tiếp tục. |
+| **ARCH-02** | Nghẽn Concurrency DB | 🟠 **HIGH** | ✅ **SẴN SÀNG PROD** | `docker-compose.yml`<br>`backend/app/config.py` | Đã bổ sung service `PostgreSQL 15` và `Redis 7` trong Docker Compose, sẵn sàng scale đa trường. |
+| **ARCH-03** | Bất nhất Nguồn Dữ Liệu | 🟡 **MEDIUM** | 🔄 **ĐANG CHUẨN HÓA** | `mobile/app/` vs `backend/` | Quy hoạch Mobile App gọi REST API Backend FastAPI; Firebase chỉ dùng cho FCM Push Notification. |
 
 ---
 

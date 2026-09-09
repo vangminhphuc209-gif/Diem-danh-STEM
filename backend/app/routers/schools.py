@@ -16,6 +16,8 @@ from typing import Optional
 from app.database import get_db
 from app.core.deps import get_current_user, require_role
 from app.core.security import generate_salt, hash_password, create_access_token
+from app.core.code_generator import generate_role_code
+from app.routers.auth import _make_token, _user_to_profile
 
 router = APIRouter(prefix="/api/v1/schools", tags=["Schools"])
 log    = logging.getLogger("stem.schools")
@@ -219,7 +221,7 @@ async def create_school(req: CreateSchool, current: dict = Depends(require_role(
 # ─────────────────────────────────────────────────
 @router.put("/{school_id}/config/rules")
 async def update_rules(school_id: int, cfg: UpdateRulesConfig, current: dict = Depends(require_role("HEADMASTER"))):
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
     try:
@@ -238,7 +240,7 @@ async def update_rules(school_id: int, cfg: UpdateRulesConfig, current: dict = D
 # ─────────────────────────────────────────────────
 @router.put("/{school_id}/config/form")
 async def update_form_config(school_id: int, cfg: UpdateFormConfig, current: dict = Depends(require_role("HEADMASTER"))):
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
     try:
@@ -272,7 +274,7 @@ async def update_form_config(school_id: int, cfg: UpdateFormConfig, current: dic
 # ─────────────────────────────────────────────────
 @router.put("/{school_id}/config/codes")
 async def rotate_invite_codes(school_id: int, current: dict = Depends(require_role("HEADMASTER"))):
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
     try:
@@ -302,7 +304,7 @@ async def rotate_invite_codes(school_id: int, current: dict = Depends(require_ro
 # ─────────────────────────────────────────────────
 @router.get("/{school_id}/stats")
 async def school_stats(school_id: int, current: dict = Depends(require_role("HEADMASTER", "INSPECTOR", "TEACHER"))):
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
     try:
@@ -337,7 +339,7 @@ class ParseRuleTextRequest(BaseModel):
 @router.post("/{school_id}/ai-rules/parse")
 async def parse_school_rules_ai(school_id: int, req: ParseRuleTextRequest, current: dict = Depends(require_role("HEADMASTER"))):
     """Use Gemini AI to parse natural language rules into structured violation rules."""
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     if not req.raw_text.strip():
         raise HTTPException(422, "Văn bản nội quy không được để trống.")
@@ -368,7 +370,7 @@ async def upload_school_rules_file(
     current: dict = Depends(require_role("HEADMASTER"))
 ):
     """Upload PDF / DOCX / TXT school rule handbook (up to 50MB) -> Extract text -> Gemini AI parse -> Sync to Pi."""
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     
     # Read file content (up to 50MB)
@@ -423,4 +425,149 @@ async def get_school_rules_profile(school_id: int):
         }
     finally:
         conn.close()
+
+
+# ─────────────────────────────────────────────────
+# JOIN REQUESTS & 1-CLICK APPROVAL (SCHOOL ONBOARDING)
+# ─────────────────────────────────────────────────
+class JoinRequestAction(BaseModel):
+    action: str                        # 'approve' | 'reject'
+    rejectNote: Optional[str] = None
+
+
+@router.post("/{school_id}/join-request")
+async def send_join_request(school_id: int, current: dict = Depends(get_current_user)):
+    """Candidate submits a request to join a school."""
+    conn = get_db()
+    try:
+        school = conn.execute("SELECT id, name FROM schools WHERE id=? AND status='ACTIVE'", (school_id,)).fetchone()
+        if not school:
+            raise HTTPException(404, "Không tìm thấy trường học.")
+        
+        user_id = current["user_id"]
+        user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, "Không tìm thấy tài khoản người dùng.")
+        
+        user_role = user["role"] or "STUDENT"
+        school_user_code = generate_role_code(conn, school_id, user_role)
+
+        conn.execute("""
+            UPDATE users SET
+                school_id=?,
+                user_code=?,
+                student_code=CASE WHEN role='STUDENT' THEN ? ELSE student_code END,
+                verified_status='PENDING_REVIEW',
+                verification_method='JOIN_REQUEST',
+                verification_note='Yêu cầu gia nhập trường đang chờ BGH xét duyệt',
+                updated_at=datetime('now','localtime')
+            WHERE id=?
+        """, (school_id, school_user_code, school_user_code, user_id))
+
+        if user_role == "STUDENT":
+            existing_stu = conn.execute("SELECT id FROM students WHERE user_id=?", (user_id,)).fetchone()
+            if not existing_stu:
+                qr_token = f"QR-{school_user_code}-{secrets.token_hex(4).upper()}"
+                conn.execute("""
+                    INSERT INTO students (user_id, school_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 100, 1)
+                """, (user_id, school_id, school_user_code, user["full_name"], user["dob"], user["phone"], qr_token))
+            else:
+                conn.execute("UPDATE students SET school_id=?, student_code=? WHERE id=?", (school_id, school_user_code, existing_stu["id"]))
+
+        conn.commit()
+
+        updated_user = dict(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+        new_token = _make_token(updated_user)
+
+        return {
+            "status": "success",
+            "success": True,
+            "message": f"Đã gửi yêu cầu gia nhập {school['name']} thành công!",
+            "school_id": school_id,
+            "access_token": new_token,
+            "user": _user_to_profile(updated_user)
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/{school_id}/requests")
+async def get_school_join_requests(school_id: int, current: dict = Depends(require_role("HEADMASTER", "ADMIN", "INSPECTOR"))):
+    """List pending membership requests for school admin approval."""
+    if current.get("role") != "ADMIN" and current.get("school_id") != school_id:
+        raise HTTPException(403, "Không có quyền truy cập trường này.")
+    
+    conn = get_db()
+    try:
+        rows = conn.execute("""
+            SELECT id, full_name, username, phone, email, role, user_code, student_code,
+                   verified_status, verification_method, verification_note, created_at
+            FROM users
+            WHERE school_id=? AND verified_status='PENDING_REVIEW'
+            ORDER BY created_at DESC
+        """, (school_id,)).fetchall()
+
+        data = []
+        for r in rows:
+            d = dict(r)
+            data.append({
+                "id": d["id"],
+                "schoolId": school_id,
+                "status": "PENDING",
+                "createdAt": d["created_at"],
+                "user": {
+                    "id": d["id"],
+                    "fullName": d["full_name"],
+                    "memberCode": d.get("user_code") or d.get("student_code") or f"ID-{d['id']}",
+                    "role": d["role"],
+                    "phone": d["phone"],
+                    "email": d["email"],
+                }
+            })
+        return {"success": True, "status": "success", "data": data}
+    finally:
+        conn.close()
+
+
+@router.post("/requests/{user_id}/action")
+async def handle_join_request_action(
+    user_id: int,
+    req: JoinRequestAction,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", "INSPECTOR"))
+):
+    """1-Click Approve / Reject membership request without mandatory reason."""
+    if req.action not in ("approve", "reject"):
+        raise HTTPException(422, "Action phải là 'approve' hoặc 'reject'.")
+    
+    conn = get_db()
+    try:
+        target = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(404, "Không tìm thấy tài khoản cần duyệt.")
+        
+        if current.get("role") != "ADMIN" and target["school_id"] != current.get("school_id"):
+            raise HTTPException(403, "Tài khoản không thuộc thẩm quyền quản trị của trường này.")
+        
+        new_status = "VERIFIED" if req.action == "approve" else "REJECTED"
+        note = f"Chấp thuận bởi {current.get('full_name', 'Ban Giám Hiệu')}" if req.action == "approve" else (req.rejectNote or "Ban Giám Hiệu từ chối yêu cầu gia nhập")
+
+        conn.execute("""
+            UPDATE users SET
+                verified_status=?,
+                verification_note=?,
+                verified_at=datetime('now','localtime'),
+                updated_at=datetime('now','localtime')
+            WHERE id=?
+        """, (new_status, note, user_id))
+        conn.commit()
+
+        return {
+            "success": True,
+            "status": "success",
+            "message": "Đã chấp thuận yêu cầu gia nhập!" if req.action == "approve" else "Đã từ chối yêu cầu gia nhập."
+        }
+    finally:
+        conn.close()
+
 

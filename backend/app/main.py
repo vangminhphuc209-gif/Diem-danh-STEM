@@ -16,7 +16,7 @@ from app.config import (
     CORS_ORIGINS, UPLOAD_DIR
 )
 from app.database import init_db, cleanup_expired_tokens
-from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric
+from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications
 
 # ── Logging ──────────────────────────────────────
 logging.basicConfig(
@@ -53,12 +53,15 @@ app = FastAPI(
 )
 
 # ── CORS ──────────────────────────────────────────
+has_wildcard = "*" in CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=CORS_ORIGINS,
+    allow_origins=[o for o in CORS_ORIGINS if o != "*"] if has_wildcard else CORS_ORIGINS,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?$" if (has_wildcard or APP_DEBUG) else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Process-Time-ms"],
 )
 
 # ── Timing Middleware ─────────────────────────────
@@ -83,6 +86,7 @@ app.include_router(websocket.router)
 app.include_router(health.router)
 app.include_router(compliance.router)
 app.include_router(biometric.router)
+app.include_router(notifications.router)
 
 # ── Uploads (user-generated files only) ──────────
 if UPLOAD_DIR.exists():

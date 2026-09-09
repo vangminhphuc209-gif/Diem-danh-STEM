@@ -11,6 +11,22 @@ log = logging.getLogger("stem.config")
 # ── Root Paths ──────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# ── Load .env if present ─────────────────────────────────────────
+_env_file = BASE_DIR / ".env"
+if _env_file.exists():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(_env_file)
+    except ImportError:
+        with open(_env_file, "r", encoding="utf-8") as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line and not _line.startswith("#") and "=" in _line:
+                    _k, _v = _line.split("=", 1)
+                    _k, _v = _k.strip(), _v.strip()
+                    if _k not in os.environ:
+                        os.environ[_k] = _v
+
 # ── Application ─────────────────────────────────────────────────
 APP_TITLE        = "Điểm Danh STEM — Nền Tảng Điểm Danh Trường Học"
 APP_VERSION      = "1.0.0"
@@ -47,7 +63,10 @@ PBKDF2_ITERATIONS = 100_000
 PBKDF2_HASH       = "sha256"
 
 # ── CORS ────────────────────────────────────────────────────────
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*").split(",")
+_default_cors = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000"
+_cors_env = os.getenv("CORS_ORIGINS", _default_cors)
+CORS_ORIGINS = [orig.strip() for orig in _cors_env.split(",") if orig.strip()]
+
 
 # ── Uploads ─────────────────────────────────────────────────────
 UPLOAD_DIR    = BASE_DIR / "uploads"

@@ -67,10 +67,11 @@ class EdgeRuleEvaluator:
         violations = []
         deduct_points = 0
         
-        # 1. Time Check
-        time_rules = self.rules.get("time_rules", {})
-        on_time_str = time_rules.get("on_time_deadline", "07:15")
-        late_cut_str = time_rules.get("late_cutoff", "07:30")
+        # 1. Time Check — Hỗ trợ cả cấu trúc phẳng và cấu trúc lồng time_rules
+        time_rules = self.rules.get("time_rules", {}) if isinstance(self.rules.get("time_rules"), dict) else {}
+        on_time_str = self.rules.get("checkin_on_time_until") or time_rules.get("on_time_deadline", "07:15")
+        late_cut_str = self.rules.get("checkin_late_until") or time_rules.get("late_cutoff", "07:30")
+        late_pts = self.rules.get("late_deduct_points") or time_rules.get("late_deduct_points", 2)
         
         cur_time_str = timestamp.strftime("%H:%M")
         status = "ON_TIME"
@@ -78,12 +79,12 @@ class EdgeRuleEvaluator:
         if cur_time_str > on_time_str:
             if cur_time_str <= late_cut_str:
                 status = "LATE"
-                pts = time_rules.get("late_deduct_points", 2)
+                pts = late_pts
                 deduct_points += pts
                 violations.append(f"Đi trễ ({cur_time_str} > {on_time_str}) -{pts}đ")
             else:
                 status = "LATE"
-                pts = time_rules.get("late_deduct_points", 2) + 1
+                pts = late_pts + 1
                 deduct_points += pts
                 violations.append(f"Đi trễ quá giờ ({cur_time_str} > {late_cut_str}) -{pts}đ")
 

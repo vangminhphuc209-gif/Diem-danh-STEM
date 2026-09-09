@@ -34,7 +34,7 @@ log    = logging.getLogger("stem.auth")
 # PYDANTIC MODELS
 # ─────────────────────────────────────────────────
 class RegisterRequest(BaseModel):
-    school_id:    int
+    school_id:    Optional[int] = None
     username:     str
     password:     str
     full_name:    str
@@ -110,91 +110,92 @@ def _make_token(user_row: dict) -> str:
 async def register(req: RegisterRequest):
     conn = get_db()
     try:
-        # 1. Validate school exists
-        school = conn.execute("SELECT * FROM schools WHERE id=? AND status='ACTIVE'", (req.school_id,)).fetchone()
-        if not school:
-            raise HTTPException(404, "Không tìm thấy trường học hoặc trường đang tạm ngưng.")
+        req_role = (req.role or "STUDENT").strip().upper()
 
-        # 2. Parse school form_config and validate required fields
-        form_cfg = json.loads(school["form_config"] or "{}")
-        role_cfg = form_cfg.get(req.role.lower(), {})
+        # 1. Validate school if provided
+        school = None
+        if req.school_id:
+            school = conn.execute("SELECT * FROM schools WHERE id=? AND status='ACTIVE'", (req.school_id,)).fetchone()
+            if not school:
+                raise HTTPException(404, "Không tìm thấy trường học hoặc trường đang tạm ngưng.")
 
-        if role_cfg.get("require_phone") and not req.phone:
-            raise HTTPException(422, f"Trường {school['name']} yêu cầu bắt buộc nhập Số Điện Thoại cho vai trò {req.role}.")
-        # NOTE: Do NOT require user/student to manually invent a code; system automatically generates unique role-based code.
-        if role_cfg.get("require_invite_code") and req.role in ("TEACHER", "INSPECTOR"):
-            valid_code = school["teacher_invite_code"] if req.role == "TEACHER" else school["inspector_invite_code"]
-            if req.invite_code != valid_code:
-                raise HTTPException(422, "Mã mời không đúng hoặc đã hết hạn. Liên hệ Ban Giám Hiệu.")
-        if req.role == "HEADMASTER" and req.invite_code != school["bgh_invite_code"]:
-            raise HTTPException(422, "Mã mời Ban Giám Hiệu không đúng.")
+            # Parse school form_config and validate required fields
+            form_cfg = json.loads(school["form_config"] or "{}")
+            role_cfg = form_cfg.get(req_role.lower(), {})
 
-        # 3. Check duplicate username & phone
-        dup = conn.execute(
-            "SELECT id FROM users WHERE school_id=? AND (username=? OR (phone=? AND phone IS NOT NULL))",
-            (req.school_id, req.username, req.phone)
-        ).fetchone()
+            if role_cfg.get("require_phone") and not req.phone:
+                raise HTTPException(422, f"Trường {school['name']} yêu cầu bắt buộc nhập Số Điện Thoại cho vai trò {req_role}.")
+            if role_cfg.get("require_invite_code") and req_role in ("TEACHER", "INSPECTOR"):
+                valid_code = school["teacher_invite_code"] if req_role == "TEACHER" else school["inspector_invite_code"]
+                if req.invite_code != valid_code:
+                    raise HTTPException(422, "Mã mời không đúng hoặc đã hết hạn. Liên hệ Ban Giám Hiệu.")
+            if req_role == "HEADMASTER" and req.invite_code != school["bgh_invite_code"]:
+                raise HTTPException(422, "Mã mời Ban Giám Hiệu không đúng.")
+
+        # 2. Check duplicate username & phone
+        if req.school_id:
+            dup = conn.execute(
+                "SELECT id FROM users WHERE (school_id=? OR school_id IS NULL) AND (username=? OR (phone=? AND phone IS NOT NULL))",
+                (req.school_id, req.username, req.phone)
+            ).fetchone()
+        else:
+            dup = conn.execute(
+                "SELECT id FROM users WHERE username=? OR (phone=? AND phone IS NOT NULL)",
+                (req.username, req.phone)
+            ).fetchone()
         if dup:
-            raise HTTPException(409, "Tên đăng nhập hoặc Số điện thoại đã được đăng ký trong trường này.")
+            raise HTTPException(409, "Tên đăng nhập hoặc Số điện thoại đã được đăng ký.")
 
-        # 4. Determine verified_status via auto-match
+        # 3. Determine verified_status
         verified_status     = "UNVERIFIED"
-        verification_method = None
-        verification_note   = None
+        verification_method = "SELF_REGISTER" if not school else None
+        verification_note   = "Tài khoản người dùng mới (chưa tham gia trường)" if not school else None
 
-        if req.role == "STUDENT" and req.student_code:
-            hs = conn.execute(
-                "SELECT id FROM students WHERE school_id=? AND student_code=? AND (parent_phone=? OR parent_phone IS NULL)",
-                (req.school_id, req.student_code, req.phone)
-            ).fetchone()
-            if hs:
+        if school:
+            if req_role == "STUDENT" and req.student_code:
+                hs = conn.execute(
+                    "SELECT id FROM students WHERE school_id=? AND student_code=? AND (parent_phone=? OR parent_phone IS NULL)",
+                    (req.school_id, req.student_code, req.phone)
+                ).fetchone()
+                if hs:
+                    verified_status     = "VERIFIED"
+                    verification_method = "AUTO_MATCH"
+                    verification_note   = f"Khớp danh bộ: Mã HS {req.student_code}"
+
+            if req_role == "PARENT" and req.phone:
+                hs_linked = conn.execute(
+                    "SELECT id FROM students WHERE school_id=? AND parent_phone=?",
+                    (req.school_id, req.phone)
+                ).fetchone()
+                if hs_linked:
+                    verified_status     = "VERIFIED"
+                    verification_method = "AUTO_MATCH"
+                    verification_note   = "SĐT khớp với danh bộ phụ huynh"
+
+            if req_role == "TEACHER" and req.invite_code == school["teacher_invite_code"]:
                 verified_status     = "VERIFIED"
-                verification_method = "AUTO_MATCH"
-                verification_note   = f"Khớp danh bộ: Mã HS {req.student_code}"
+                verification_method = "INVITE_CODE"
+                verification_note   = "Mã mời GVCN hợp lệ"
 
-        if req.role == "PARENT" and req.phone:
-            hs_linked = conn.execute(
-                "SELECT id FROM students WHERE school_id=? AND parent_phone=?",
-                (req.school_id, req.phone)
-            ).fetchone()
-            if hs_linked:
+            if req_role == "INSPECTOR" and req.invite_code == school["inspector_invite_code"]:
                 verified_status     = "VERIFIED"
-                verification_method = "AUTO_MATCH"
-                verification_note   = "SĐT khớp với danh bộ phụ huynh"
+                verification_method = "INVITE_CODE"
+                verification_note   = "Mã mời Giám Thị hợp lệ"
 
-        if req.role == "TEACHER" and req.invite_code == school["teacher_invite_code"]:
-            verified_status     = "VERIFIED"
-            verification_method = "INVITE_CODE"
-            verification_note   = "Mã mời GVCN hợp lệ"
+            if req_role == "HEADMASTER" and req.invite_code == school["bgh_invite_code"]:
+                verified_status     = "VERIFIED"
+                verification_method = "INVITE_CODE"
+                verification_note   = "Mã mời Ban Giám Hiệu hợp lệ"
 
-        if req.role == "INSPECTOR" and req.invite_code == school["inspector_invite_code"]:
-            verified_status     = "VERIFIED"
-            verification_method = "INVITE_CODE"
-            verification_note   = "Mã mời Giám Thị hợp lệ"
-
-        if req.role == "HEADMASTER" and req.invite_code == school["bgh_invite_code"]:
-            verified_status     = "VERIFIED"
-            verification_method = "INVITE_CODE"
-            verification_note   = "Mã mời Ban Giám Hiệu hợp lệ"
-
-        # 5. Automatically generate unique code for the user based on role:
-        # STUDENT -> HS{school_id:02d}-{seq:04d}
-        # TEACHER -> GV{school_id:02d}-{seq:04d}
-        # PARENT  -> PH{school_id:02d}-{seq:04d}
-        # INSPECTOR -> GT{school_id:02d}-{seq:04d}
-        # HEADMASTER -> HT{school_id:02d}-{seq:04d}
-        # ADMIN -> QT{school_id:02d}-{seq:04d}
-        if req.role == "STUDENT":
-            if req.student_code and req.student_code.strip():
-                user_code = req.student_code.strip().upper()
-            else:
-                user_code = generate_role_code(conn, req.school_id, "STUDENT")
+        # 4. Automatically generate unique code for the user based on role
+        if req_role == "STUDENT" and req.student_code and req.student_code.strip():
+            user_code = req.student_code.strip().upper()
             student_code = user_code
         else:
-            user_code = generate_role_code(conn, req.school_id, req.role)
-            student_code = None
+            user_code = generate_role_code(conn, req.school_id, req_role)
+            student_code = user_code if req_role == "STUDENT" else None
 
-        # 6. Create user
+        # 5. Create user
         salt = generate_salt()
         pw   = hash_password(req.password, salt)
 
@@ -207,23 +208,52 @@ async def register(req: RegisterRequest):
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
             req.school_id, req.username, req.email, req.phone, pw, salt,
-            req.full_name, req.dob, req.role, "ACTIVE",
+            req.full_name, req.dob, req_role, "ACTIVE",
             verified_status, verification_method, verification_note,
             user_code, student_code, req.class_name
         ))
         user_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
-        # If student, link or create record in students table
-        if req.role == "STUDENT":
+        # Phân giải class_id từ class_name nếu có
+        class_id = None
+        if req.school_id and req.class_name and req.class_name.strip():
+            c_row = conn.execute(
+                "SELECT id FROM classes WHERE school_id=? AND name=? AND is_active=1",
+                (req.school_id, req.class_name.strip())
+            ).fetchone()
+            if c_row:
+                class_id = c_row["id"]
+
+        # If student and school provided, link or create record in students table
+        if req.school_id and req_role == "STUDENT":
             existing_stu = conn.execute("SELECT id FROM students WHERE school_id=? AND student_code=?", (req.school_id, student_code)).fetchone()
             if not existing_stu:
                 qr_token = f"QR-{student_code}-{secrets.token_hex(4).upper()}"
                 conn.execute("""
-                    INSERT INTO students (user_id, school_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
-                    VALUES (?,?,?,?,?,?,?,100,1)
-                """, (user_id, req.school_id, student_code, req.full_name, req.dob, req.phone, qr_token))
+                    INSERT INTO students (user_id, school_id, class_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
+                    VALUES (?,?,?,?,?,?,?,?,100,1)
+                """, (user_id, req.school_id, class_id, student_code, req.full_name, req.dob, req.phone, qr_token))
             else:
-                conn.execute("UPDATE students SET user_id=? WHERE id=?", (user_id, existing_stu["id"]))
+                conn.execute("UPDATE students SET user_id=?, class_id=COALESCE(class_id, ?) WHERE id=?", (user_id, class_id, existing_stu["id"]))
+
+        # If parent and school provided, link to matching students in parent_student_links
+        elif req.school_id and req_role == "PARENT":
+            matched_students = []
+            if req.student_code and req.student_code.strip():
+                s_by_code = conn.execute("SELECT id FROM students WHERE school_id=? AND student_code=?", (req.school_id, req.student_code.strip())).fetchone()
+                if s_by_code:
+                    matched_students.append(s_by_code["id"])
+            if req.phone:
+                s_by_phone = conn.execute("SELECT id FROM students WHERE school_id=? AND parent_phone=?", (req.school_id, req.phone)).fetchall()
+                for s in s_by_phone:
+                    if s["id"] not in matched_students:
+                        matched_students.append(s["id"])
+
+            for sid in matched_students:
+                conn.execute("""
+                    INSERT OR IGNORE INTO parent_student_links (parent_user_id, student_id, school_id, relation_name, verified_status, verified_at)
+                    VALUES (?, ?, ?, 'Phụ huynh', 'VERIFIED', datetime('now','localtime'))
+                """, (user_id, sid, req.school_id))
 
         conn.commit()
 
@@ -233,17 +263,23 @@ async def register(req: RegisterRequest):
 
         token = _make_token(user_row)
         role_label = {
-            "STUDENT": "Mã Học Sinh (Mã HS)",
-            "TEACHER": "Mã Giáo Viên (Mã GV)",
-            "PARENT": "Mã Phụ Huynh (Mã PH)",
-            "INSPECTOR": "Mã Giám Thị (Mã GT)",
-            "HEADMASTER": "Mã Ban Giám Hiệu (Mã HT)",
-            "ADMIN": "Mã Quản Trị Viên (Mã QT)"
-        }.get(req.role, f"Mã Định Danh ({get_role_prefix(req.role)})")
+            "STUDENT": "Học Sinh",
+            "TEACHER": "Giáo Viên",
+            "PARENT": "Phụ Huynh",
+            "INSPECTOR": "Giám Thị",
+            "HEADMASTER": "Ban Giám Hiệu",
+            "ADMIN": "Quản Trị Viên"
+        }.get(req_role, req_role)
+
+        msg = f"Đăng ký tài khoản {role_label} thành công!"
+        if req.school_id:
+            msg += f" Mã định danh: {user_code}"
+        else:
+            msg += " Vui lòng chọn ngôi trường của bạn để bắt đầu tham gia."
 
         return {
             "status": "success",
-            "message": f"Đăng ký thành công! {role_label} của bạn: {user_code}",
+            "message": msg,
             "user_code": user_code,
             "student_code": student_code or user_code,
             "access_token": token,
@@ -300,20 +336,31 @@ async def login(req: LoginRequest, request: Request):
                 "user":          admin_user
             }
 
-        # ── school_id bắt buộc cho user thường ──
-        if req.school_id is None:
-            raise HTTPException(422, "Vui lòng chọn trường học trước khi đăng nhập.")
-
-        row = conn.execute("""
+        # ── Tìm tài khoản người dùng theo username / phone / email ──
+        candidates = conn.execute("""
             SELECT * FROM users
-            WHERE school_id=? AND status='ACTIVE'
-              AND (username=? OR phone=? OR email=?)
-        """, (req.school_id, req.username_or_phone, req.username_or_phone, req.username_or_phone)).fetchone()
+            WHERE status='ACTIVE' AND (username=? OR phone=? OR email=?)
+        """, (req.username_or_phone, req.username_or_phone, req.username_or_phone)).fetchall()
 
-        if not row or not verify_password(req.password, row["salt"], row["password_hash"]):
+        if not candidates:
             raise HTTPException(401, "Tên đăng nhập hoặc Mật khẩu không đúng.")
 
-        user_row = dict(row)
+        # Đối chiếu mật khẩu
+        matching = [c for c in candidates if verify_password(req.password, c["salt"], c["password_hash"])]
+        if not matching:
+            raise HTTPException(401, "Tên đăng nhập hoặc Mật khẩu không đúng.")
+
+        # Xác định user chính xác (nếu chỉ định trường thì lấy theo trường, ngược lại tự động lấy user)
+        if req.school_id is not None:
+            user_match = next((c for c in matching if c["school_id"] == req.school_id), None)
+            if not user_match:
+                raise HTTPException(401, "Tài khoản không thuộc trường học đã chọn.")
+        elif len(matching) == 1:
+            user_match = matching[0]
+        else:
+            raise HTTPException(422, "Tài khoản của bạn tồn tại ở nhiều trường. Vui lòng chọn trường học cụ thể.")
+
+        user_row = dict(user_match)
         conn.execute("UPDATE users SET last_login_at=datetime('now','localtime') WHERE id=?", (user_row["id"],))
         rt, rt_jti = create_refresh_token(user_row["id"])
         conn.execute("""
@@ -364,7 +411,28 @@ async def me(current: dict = Depends(get_current_user)):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy tài khoản.")
-        return {"status": "success", "user": _user_to_profile(dict(row))}
+        user_dict = _user_to_profile(dict(row))
+
+        if user_dict.get("role") == "PARENT":
+            children_rows = conn.execute("""
+                SELECT s.id, s.student_code, s.full_name, s.current_points, s.qr_token, c.name as class_name
+                FROM students s
+                LEFT JOIN classes c ON s.class_id = c.id
+                WHERE s.id IN (SELECT student_id FROM parent_student_links WHERE parent_user_id=?)
+                   OR (s.parent_phone IS NOT NULL AND s.parent_phone=? AND s.school_id=?)
+            """, (current["user_id"], user_dict.get("phone"), current["school_id"])).fetchall()
+            user_dict["children"] = [dict(ch) for ch in children_rows]
+        elif user_dict.get("role") == "STUDENT":
+            stu_row = conn.execute("""
+                SELECT s.id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, c.name as class_name
+                FROM students s
+                LEFT JOIN classes c ON s.class_id = c.id
+                WHERE s.user_id=? AND s.school_id=?
+            """, (current["user_id"], current["school_id"])).fetchone()
+            if stu_row:
+                user_dict["student_profile"] = dict(stu_row)
+
+        return {"status": "success", "user": user_dict}
     finally:
         conn.close()
 
@@ -493,7 +561,7 @@ async def submit_id_card(req: IDCardSubmit, current: dict = Depends(get_current_
 # ─────────────────────────────────────────────────
 @router.get("/verify/pending-list")
 async def pending_list(school_id: int, current: dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))):
-    if current["school_id"] != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
     try:
@@ -518,7 +586,10 @@ async def approve_verification(req: ApproveVerification, current: dict = Depends
         raise HTTPException(422, "status phải là VERIFIED hoặc REJECTED.")
     conn = get_db()
     try:
-        target = conn.execute("SELECT * FROM users WHERE id=? AND school_id=?", (req.user_id, current["school_id"])).fetchone()
+        if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
+            target = conn.execute("SELECT * FROM users WHERE id=?", (req.user_id,)).fetchone()
+        else:
+            target = conn.execute("SELECT * FROM users WHERE id=? AND school_id=?", (req.user_id, current["school_id"])).fetchone()
         if not target:
             raise HTTPException(404, "Không tìm thấy tài khoản.")
         conn.execute("""

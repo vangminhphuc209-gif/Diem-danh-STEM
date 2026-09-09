@@ -7,7 +7,7 @@ GET    /api/v1/s/{school_id}/cameras/{id}/edge-config
 POST   /api/v1/s/{school_id}/cameras/{id}/ping  — Edge heartbeat
 """
 import secrets, logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 from typing import Optional
 
@@ -203,5 +203,40 @@ async def camera_ping(
         )
         conn.commit()
         return {"status": "ok", "message": "Ping received."}
+    finally:
+        conn.close()
+
+
+@router.get("/{camera_id}/students")
+async def camera_get_students(
+    school_id: int,
+    camera_id: int,
+    secret_key: Optional[str] = Query(None)
+):
+    """
+    Edge Camera Station Roster Sync:
+    Cho phép trạm camera (Raspberry Pi/Laptop) đồng bộ danh sách học sinh từ Cloud Server
+    bằng secret_key mà không cần thông qua Google Sheets.
+    """
+    if not secret_key:
+        raise HTTPException(400, "Thiếu secret_key của trạm camera.")
+
+    conn = get_db()
+    try:
+        station = conn.execute(
+            "SELECT id FROM camera_stations WHERE id=? AND school_id=? AND secret_key=?",
+            (camera_id, school_id, secret_key)
+        ).fetchone()
+        if not station:
+            raise HTTPException(403, "Secret key không hợp lệ.")
+
+        rows = conn.execute("""
+            SELECT s.id, s.student_code, s.full_name, s.qr_token, s.face_photo_url, c.name as class_name
+            FROM students s
+            LEFT JOIN classes c ON s.class_id = c.id
+            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+            ORDER BY s.student_code ASC
+        """, (school_id,)).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()

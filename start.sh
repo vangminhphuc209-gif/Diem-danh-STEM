@@ -18,38 +18,75 @@ if [ ! -d "backend/venv" ]; then
     backend/venv/bin/pip install -r backend/requirements.txt
 fi
 
-# 2. Kiểm tra nếu cổng 8000 đang bận thì tắt tiến trình cũ
-OLD_PID=$(lsof -ti:8000 2>/dev/null || true)
-if [ -n "$OLD_PID" ]; then
-    echo "🔄 Đang khởi động lại tiến trình cũ trên cổng 8000 (PID: $OLD_PID)..."
-    kill -9 $OLD_PID 2>/dev/null || true
-    sleep 1
-fi
+# 2. Kiểm tra và giải phóng cổng nếu đang bận
+kill_port() {
+    local port=$1
+    local pid=$(lsof -ti:$port 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+        echo "🔄 Đang giải phóng cổng $port (PID: $pid)..."
+        kill -9 $pid 2>/dev/null || true
+        sleep 1
+    fi
+}
+kill_port 8000
+kill_port 5173
 
-# 3. Khởi động Backend (Bao gồm luôn cả Frontend Web + WebSocket + API)
-echo "⚡ Đang khởi động Máy chủ Điểm Danh STEM (All-in-One)..."
+# 3. Khởi động Backend API Server (Port 8000)
+echo "⚡ [1/2] Đang khởi động Backend FastAPI (Port 8000)..."
 cd backend
 venv/bin/python run.py &
 BACKEND_PID=$!
 cd ..
 
+# 4. Khởi động Frontend Web Server (Port 5173)
+FRONTEND_PID=""
+if command -v npm &> /dev/null && [ -d "frontend-web" ]; then
+    echo "⚡ [2/2] Đang khởi động Frontend Web Vite (Port 5173)..."
+    cd frontend-web
+    if [ ! -d "node_modules" ]; then
+        echo "📦 Đang cài đặt thư viện frontend..."
+        npm install
+    fi
+    npm run dev -- --host 0.0.0.0 &
+    FRONTEND_PID=$!
+    cd ..
+fi
+
+# Dọn dẹp tiến trình khi bấm Ctrl+C
+cleanup() {
+    echo ""
+    echo "🛑 Đang tắt toàn bộ dịch vụ Điểm Danh STEM..."
+    [ -n "$BACKEND_PID" ] && kill $BACKEND_PID 2>/dev/null || true
+    [ -n "$FRONTEND_PID" ] && kill $FRONTEND_PID 2>/dev/null || true
+    exit 0
+}
+trap cleanup SIGINT SIGTERM EXIT
+
 sleep 2
 
 echo ""
 echo "============================================================"
-echo "🎉 HỆ THỐNG ĐÃ SẴN SÀNG HOẠT ĐỘNG!"
+echo "🎉 TOÀN BỘ HỆ THỐNG ĐÃ SẴN SÀNG HOẠT ĐỘNG!"
 echo "============================================================"
-echo "🏠 Trang Chủ:        http://localhost:8000"
-echo "🚀 Dashboard:        http://localhost:8000/app/index.html"
-echo "📚 API Docs:         http://localhost:8000/docs"
-echo "👑 Master Admin:     admin / 123456"
+echo "🌐 Trang Chủ & Cổng Trường:   http://localhost:5173"
+echo "🚀 Dashboard 5 Vai Trò:       http://localhost:5173/app/index.html"
+echo "⚡ Backend REST API Server:   http://localhost:8000"
+echo "📚 Swagger API Docs:          http://localhost:8000/docs"
+echo "👑 Tài khoản Master Admin:    admin / 123456"
 echo "============================================================"
-echo ""
-echo "💡 GỢI Ý MỞ RA INTERNET (PUBLIC LINK):"
-echo "   Mở một cửa sổ Terminal mới và chạy:"
-echo "   cloudflared tunnel --url http://localhost:8000"
+echo "📷 ĐỂ CHẠY TRẠM CAMERA AI (Cổng trường / Webcam):"
+echo "   Mở một Terminal mới và gõ:"
+echo "   cd edge && python3 main.py"
 echo "============================================================"
+echo "💡 ĐỂ MỞ LINK TRUY CẬP TỪ XA (INTERNET):"
+echo "   cloudflared tunnel --url http://localhost:5173"
+echo "============================================================"
+echo "Ấn Ctrl + C để dừng toàn bộ hệ thống."
 echo ""
 
 # Chờ tiến trình
-wait $BACKEND_PID
+if [ -n "$FRONTEND_PID" ]; then
+    wait $BACKEND_PID $FRONTEND_PID
+else
+    wait $BACKEND_PID
+fi
