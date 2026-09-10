@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && cp -r dist/assets/* assets/ && cp -r app dist/app && cp -r assets/css assets/js assets/models dist/assets/",
     "preview": "vite preview"
   },
   "dependencies": {
     "lucide-react": "^0.378.0",
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.1"

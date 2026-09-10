@@ -37,17 +37,19 @@ try:
     from config import (
         YUNET_MODEL, SFACE_MODEL, FACE_CACHE_PATH,
         YUNET_SCORE_THRESHOLD, YUNET_NMS_THRESHOLD, SFACE_COSINE_THRESHOLD,
-        FACE_TOLERANCE
+        FACE_TOP2_MARGIN, FACE_TOLERANCE, MIN_FACE_SIZE
     )
 except ImportError:
     MODELS_DIR = os.path.join(BASE_DIR, "assets", "models")
     YUNET_MODEL = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
     SFACE_MODEL = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
     FACE_CACHE_PATH = os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
-    YUNET_SCORE_THRESHOLD = 0.6
+    YUNET_SCORE_THRESHOLD = 0.65
     YUNET_NMS_THRESHOLD = 0.3
-    SFACE_COSINE_THRESHOLD = 0.363
-    FACE_TOLERANCE = 0.5
+    SFACE_COSINE_THRESHOLD = 0.50
+    FACE_TOP2_MARGIN = 0.05
+    FACE_TOLERANCE = 0.45
+    MIN_FACE_SIZE = 50
 
 # Model download URLs (OpenCV Zoo Official CDN & Mirrors)
 YUNET_URLS = [
@@ -212,6 +214,8 @@ class FaceEngine:
             # Multi-Template Matching: Gom cac anh goc phu (_left, _right, _tilt, _1...) ve ma hoc sinh goc
             ma_hs = re.sub(r"_(left|right|tilt|center|\d+)$", "", stem, flags=re.IGNORECASE).strip().upper()
             path = os.path.join(FACE_DB_PATH, fname)
+            if os.path.getsize(path) < 1000:
+                continue
             img = cv2.imread(path)
             if img is None:
                 failed.append(fname)
@@ -238,30 +242,62 @@ class FaceEngine:
             print(f"[FACE] Khong trich xuat duoc mat trong: {', '.join(failed)}")
 
         # Luu Cache cho cac lan khoi dong sau
-        self._save_cache(new_ids, new_encs)
+        self._last_sig = self._compute_files_signature(files)
+        self._save_cache(new_ids, new_encs, sig=self._last_sig)
 
-    def _save_cache(self, ids: List[str], encs: List[np.ndarray]):
+    @staticmethod
+    def _compute_files_signature(files: List[str]) -> str:
+        import hashlib
+        sig_data = []
+        for f in sorted(files):
+            p = os.path.join(FACE_DB_PATH, f)
+            try:
+                st = os.stat(p)
+                if st.st_size >= 1000:
+                    sig_data.append(f"{f}:{st.st_size}:{st.st_mtime_ns}")
+            except OSError:
+                pass
+        return hashlib.sha256(";".join(sig_data).encode("utf-8")).hexdigest()
+
+    def check_for_updates(self) -> bool:
+        """Kiem tra xem thu muc stuface/ co anh hoc sinh moi hoac thay doi khong, tu dong reload."""
+        if not os.path.isdir(FACE_DB_PATH):
+            return False
+        files = [
+            f for f in sorted(os.listdir(FACE_DB_PATH))
+            if os.path.splitext(f)[1].lower() in self.SUPPORTED_EXT
+        ]
+        curr_sig = self._compute_files_signature(files)
+        if hasattr(self, "_last_sig") and self._last_sig == curr_sig:
+            return False
+        print("[FACE] 🔄 Phát hiện thay đổi ảnh sinh trắc học trên đĩa -> Tự động nạp lại Model...")
+        self.reload()
+        return True
+
+    def _save_cache(self, ids: List[str], encs: List[np.ndarray], sig: str = ""):
         """Luu vector dac trung vao file .npz de tang toc khoi dong."""
         if not ids or not encs:
             return
         try:
             os.makedirs(os.path.dirname(FACE_CACHE_PATH), exist_ok=True)
-            np.savez_compressed(FACE_CACHE_PATH, ids=np.array(ids), encodings=np.array(encs))
+            np.savez_compressed(FACE_CACHE_PATH, ids=np.array(ids), encodings=np.array(encs), sig=np.array([sig]))
         except Exception as e:
             print(f"[FACE] Khong the luu cache: {e}")
 
     def _load_cache(self, current_files: List[str]) -> Tuple[Optional[List[str]], Optional[List[np.ndarray]]]:
-        """Doc cache neu danh sach file khop voi cache."""
+        """Doc cache neu danh sach file khop voi cache signature."""
         if not os.path.isfile(FACE_CACHE_PATH):
             return None, None
         try:
+            current_sig = self._compute_files_signature(current_files)
             data = np.load(FACE_CACHE_PATH, allow_pickle=True)
-            cached_ids = list(data["ids"])
-            cached_encs = [vec for vec in data["encodings"]]
-            # Kiem tra xem so luong co khop khong
-            file_ids = [os.path.splitext(f)[0].strip().upper() for f in current_files]
-            if sorted(cached_ids) == sorted(file_ids):
-                return cached_ids, cached_encs
+            if "sig" in data:
+                saved_sig = str(data["sig"][0])
+                if saved_sig and saved_sig == current_sig:
+                    cached_ids = list(data["ids"])
+                    cached_encs = [vec for vec in data["encodings"]]
+                    self._last_sig = current_sig
+                    return cached_ids, cached_encs
         except Exception:
             pass
         return None, None
@@ -390,7 +426,10 @@ class FaceEngine:
                 bottom = min(h, y + bh)
                 right = min(w, x + bw)
 
-                if (bottom - top) < 20 or (right - left) < 20:
+                # Bo qua phat hien kem hoac mat qua nho (chong nhan nham vat the nen)
+                if score < float(YUNET_SCORE_THRESHOLD):
+                    continue
+                if (bottom - top) < int(MIN_FACE_SIZE) or (right - left) < int(MIN_FACE_SIZE):
                     continue
 
                 aligned = self.recognizer.alignCrop(frame_bgr, face)
@@ -407,20 +446,38 @@ class FaceEngine:
                 }
 
                 if matrix_snap is not None and len(ids_snap) > 0:
-                    # Tinh Cosine Similarity toan bo database bang ma tran dot-product (< 0.1ms)
+                    # Tính Cosine Similarity toàn bộ database bằng ma trận dot-product (< 0.1ms)
                     sims = np.dot(matrix_snap, norm_feat)
-                    best_idx = int(np.argmax(sims))
-                    best_sim = float(sims[best_idx])
 
-                    if best_sim >= SFACE_COSINE_THRESHOLD:
-                        sid = ids_snap[best_idx]
-                        name = self.students.get(sid, sid)
-                        result.update({
-                            "student_id": sid,
-                            "name": name,
-                            "confidence": round(best_sim, 2),
-                            "status": "warn"  # mac dinh la warn, main.py se doi thanh ok neu da quet QR
-                        })
+                    # Gom điểm tương đồng cao nhất cho từng học sinh (Multi-Angle Grouping)
+                    student_best_sims = {}
+                    for idx, sid in enumerate(ids_snap):
+                        s_val = float(sims[idx])
+                        if sid not in student_best_sims or s_val > student_best_sims[sid]:
+                            student_best_sims[sid] = s_val
+
+                    # Sắp xếp các ứng viên theo độ tương đồng giảm dần
+                    sorted_matches = sorted(student_best_sims.items(), key=lambda x: x[1], reverse=True)
+                    if sorted_matches:
+                        top_sid, top_sim = sorted_matches[0]
+                        runner_up_sim = sorted_matches[1][1] if len(sorted_matches) > 1 else -1.0
+                        margin = top_sim - runner_up_sim if runner_up_sim > -1.0 else 1.0
+
+                        # Tiêu chuẩn nhận diện chính xác chống người lạ:
+                        # 1. Điểm cosine top 1 phải đạt ngưỡng an toàn (>= SFACE_COSINE_THRESHOLD: 0.50)
+                        # 2. Nếu có học sinh thứ 2 cũng đạt điểm tương đối cao (>= 0.45), độ chênh lệch margin phải >= FACE_TOP2_MARGIN
+                        is_confident = (top_sim >= SFACE_COSINE_THRESHOLD)
+                        if is_confident and runner_up_sim >= 0.45 and margin < FACE_TOP2_MARGIN:
+                            is_confident = False  # Mơ hồ giữa 2 người -> Từ chối để bảo mật
+
+                        if is_confident:
+                            name = self.students.get(top_sid, top_sid)
+                            result.update({
+                                "student_id": top_sid,
+                                "name": name,
+                                "confidence": round(top_sim, 2),
+                                "status": "ok"  # Đã xác nhận danh tính học sinh chính xác
+                            })
 
                 results.append(result)
             return results
@@ -462,7 +519,7 @@ class FaceEngine:
                             "student_id": sid,
                             "name": self.students.get(sid, sid),
                             "confidence": round(conf, 2),
-                            "status": "warn"
+                            "status": "ok"
                         })
                 results.append(result)
             return results
@@ -513,7 +570,7 @@ class FaceEngine:
 
             if status == "ok":
                 color = COLOR_FACE_OK
-                vio_tag = "CO THE (OK)"
+                vio_tag = "CO THE (OK)" if (sid and sid in scanned_ids) else "DA NHAN DIEN (OK)"
             elif status == "warn":
                 color = COLOR_FACE_WARN
                 vio_tag = "CHUA QUET THE!"

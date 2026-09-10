@@ -58,8 +58,12 @@ import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 from datetime import datetime, date
 import time
+import base64
 import sys
 import os
+import csv
+import json
+import urllib.request
 import sqlite3
 import threading
 import socket
@@ -79,6 +83,8 @@ from config import (
     MOT_ENABLE, MOT_DETECT_INTERVAL, MOT_MAX_TRACKS, MOT_MAX_DISAPPEARED,
     MOT_IOU_THRESHOLD, MOT_MAX_CENTROID_DIST, MOT_DRAW_TRACKS,
     MOT_ATTENDANCE_COOLDOWN,
+    ATTENDANCE_MODE, ANTI_SPOOF_ENABLE, STRANGER_ALERT_ENABLE,
+    FACE_CONFIRM_FRAMES,
 )
 from utils import (
     load_students, find_student,
@@ -168,9 +174,10 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        clean_path = self.path.split("?")[0]
+        if clean_path in ("/", "/index.html"):
             self._serve_html()
-        elif self.path == "/stream":
+        elif clean_path == "/stream":
             self._serve_mjpeg()
         else:
             self.send_response(404)
@@ -198,6 +205,7 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -207,7 +215,10 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type",
                          "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         last_push = 0.0
         try:
@@ -391,6 +402,8 @@ def get_status_cache(count_map: dict, student_id: str) -> str:
         return "Vao"
     return "Ra" if count_map.get(str(student_id).strip(), 0) % 2 == 1 else "Vao"
 
+get_status = get_status_cache
+
 
 # =============================================================================
 # Ghi Sheets (fallback SQLite & Background Queue)
@@ -432,7 +445,20 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
         try:
             bridge = get_server_bridge()
             v_stat = "VIOLATION" if ("phuc" in reason.lower() or "ao" in reason.lower() or "quan" in reason.lower()) else "UNKNOWN"
-            bridge.sync_attendance(student_code=str(student_id).strip(), status="ON_TIME", uniform_status=v_stat)
+            b64_img = None
+            if photo_path and os.path.exists(photo_path):
+                try:
+                    with open(photo_path, "rb") as f:
+                        b64_img = base64.b64encode(f.read()).decode('utf-8')
+                except Exception:
+                    pass
+            bridge.sync_attendance(
+                student_code=str(student_id).strip(),
+                status="LATE",
+                uniform_status=v_stat,
+                proof_image_base64=b64_img,
+                violation_reason=reason
+            )
         except Exception:
             pass
     if bg_logger is not None:
@@ -487,21 +513,50 @@ def fetch_students_from_server(api_url=None, school_id=None, camera_id=None, sec
     cam_id = camera_id or CAMERA_ID
     sec_key = secret_key or CAMERA_SECRET
 
-    if not server or not sch_id or not cam_id or not sec_key:
-        return {}
+    students = {}
+    if server and sch_id and cam_id and sec_key:
+        url = f"{server}/api/v1/s/{sch_id}/cameras/{cam_id}/students?secret_key={sec_key}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "StemEdge/1.0"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    students = {str(s["student_code"]).strip(): s.get("full_name", s["student_code"]) for s in data if "student_code" in s}
+                    print(f"[OK] Da dong bo {len(students)} hoc sinh tu May Chu Cloud ({server}).")
+        except Exception as e:
+            print(f"[WARN] Khong the tai danh sach hoc sinh tu Cloud Server: {e}")
 
-    url = f"{server}/api/v1/s/{sch_id}/cameras/{cam_id}/students?secret_key={sec_key}"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "StemEdge/1.0"})
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                students = {str(s["student_code"]).strip(): s.get("full_name", s["student_code"]) for s in data if "student_code" in s}
-                print(f"[OK] Da dong bo {len(students)} hoc sinh tu May Chu Cloud ({server}).")
-                return students
-    except Exception as e:
-        print(f"[WARN] Khong the tai danh sach hoc sinh tu Cloud Server: {e}")
-    return {}
+    # Fallback 1: Đọc trực tiếp từ cơ sở dữ liệu SQLite cục bộ nếu server chưa bật hoặc offline
+    if not students:
+        local_db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "data", "stem_platform.db")
+        if os.path.isfile(local_db):
+            try:
+                conn_loc = sqlite3.connect(local_db)
+                rows = conn_loc.execute(
+                    "SELECT student_code, full_name FROM students WHERE school_id=? AND is_active=1 AND is_deleted=0",
+                    (sch_id,)
+                ).fetchall()
+                conn_loc.close()
+                if rows:
+                    students = {str(r[0]).strip(): r[1] for r in rows if r[0]}
+                    print(f"[OK] Da dong bo {len(students)} hoc sinh truc tiep tu SQLite cuc bo ({local_db}).")
+            except Exception as _e_loc:
+                print(f"[WARN] Khong the doc tu DB cuc bo: {_e_loc}")
+
+    # Lưu bộ đệm offline vào data/students.csv để lần sau offline vẫn chính xác
+    if students:
+        try:
+            csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "students.csv")
+            os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+            with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["MaHS", "HoTen", "Lop"])
+                for code, name in students.items():
+                    writer.writerow([code, name, ""])
+        except Exception:
+            pass
+
+    return students
 
 
 # =============================================================================
@@ -523,13 +578,26 @@ def run(args=None):
         cam_source = int(cam_source)
 
     if SERVER_BRIDGE_OK:
-        get_server_bridge(
+        bridge = get_server_bridge(
             api_url=args.server,
             school_id=args.school,
             camera_id=args.cam_id,
             secret_key=args.secret,
             force_reload=(args.secret is not None or args.school is not None or args.cam_id is not None)
         )
+        # Tự động đồng bộ luồng RTSP / Webcam mới nhất từ Web Server (Zero-Touch Provisioning)
+        if args.camera is None:
+            try:
+                runtime_cfg = bridge.fetch_runtime_config()
+                if runtime_cfg and runtime_cfg.get("stream_url"):
+                    server_url = str(runtime_cfg.get("stream_url")).strip()
+                    cam_source = int(server_url) if server_url.isdigit() else server_url
+                    print(f"[CLOUD SYNC] 🌐 Tự động nạp cấu hình luồng từ Web Dashboard:")
+                    print(f"             Trạm: #{runtime_cfg.get('camera_id')} - {runtime_cfg.get('name')}")
+                    print(f"             Loại: {runtime_cfg.get('stream_type')} | Luồng: {server_url}")
+            except Exception as _sync_err:
+                print(f"[CLOUD SYNC] ⚠️ Không thể đồng bộ từ Server ({_sync_err}), fallback cấu hình cục bộ.")
+
 
     print("=" * 60)
     print("  HE THONG DIEM DANH STEM v5.0 Pro")
@@ -616,7 +684,7 @@ def run(args=None):
         print()
 
     anti_spoof_detector = None
-    if SPOOF_LIB_OK:
+    if SPOOF_LIB_OK and ANTI_SPOOF_ENABLE:
         try:
             anti_spoof_detector = AntiSpoofingDetector()
             print("[ANTI-SPOOF] AntiSpoofingDetector (Multi-factor Liveness Check) da san sang.")
@@ -703,6 +771,9 @@ def run(args=None):
     vio_cooldown    = {}
     recently_scan   = {}
     last_results    = {}
+    last_face_attendance = {}
+    face_consec_counts   = {}
+    stranger_persist_frames = 0
     fast_locations  = []
     face_results    = []
 
@@ -717,6 +788,7 @@ def run(args=None):
     violation_count = 0
     stranger_count  = 0
     last_sync_time  = time.time()
+    last_roster_sync = time.time()
 
     uniform_paused       = False
     uniform_cooldown     = {}
@@ -774,6 +846,23 @@ def run(args=None):
             last_sync_time = now
             if bg_logger is not None:
                 bg_logger.trigger_sync_async()
+
+        # Tự động đồng bộ lại danh sách học sinh từ Server mỗi 30s (để cập nhật khi Admin thêm/sửa HS trên Web)
+        if (now - last_roster_sync) > 30:
+            last_roster_sync = now
+            try:
+                new_stus = fetch_students_from_server(args.server, args.school, args.cam_id, args.secret)
+                if new_stus and (set(new_stus.keys()) != set(students.keys())):
+                    print(f"\n[ROSTER AUTO-SYNC] 🔄 Đồng bộ danh sách học sinh từ Web:")
+                    print(f"                   Trước: {len(students)} HS -> Hiện tại: {len(new_stus)} HS.")
+                    students = new_stus
+                    face_eng.students = students
+            except Exception:
+                pass
+            try:
+                face_eng.check_for_updates()
+            except Exception:
+                pass
 
         # =====================================================================
         # BUOC 0: MOT — CAP NHAT MULTI-OBJECT TRACKER (v6)
@@ -896,13 +985,23 @@ def run(args=None):
                 if (now - v["scan_time"]) < VERIFY_WINDOW
             }
 
+            # Reset/decay stranger counter if no stranger detected in this frame
+            has_stranger_face = any(f.get("status") == "stranger" and f.get("student_id") is None for f in face_results)
+            has_recognized_student = any(f.get("student_id") is not None for f in face_results)
+            if not has_stranger_face or has_recognized_student:
+                stranger_persist_frames = 0
+
             for fr in face_results:
                 sid    = fr["student_id"]
                 name   = fr["name"]
                 status = fr["status"]
                 loc    = fr["location"]
+                conf   = fr.get("confidence", 0.0)
 
-                if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None:
+                # -------------------------------------------------------------
+                # 0. KIỂM TRA LIVENESS (ANTI-SPOOFING)
+                # -------------------------------------------------------------
+                if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None and ANTI_SPOOF_ENABLE:
                     liveness = anti_spoof_detector.check_liveness(frame, loc)
                     if not liveness["is_real"]:
                         trk_spoof = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
@@ -947,96 +1046,142 @@ def run(args=None):
                         if trk_ok and trk_ok.is_spoof:
                             mot_tracker.link_spoof(trk_ok, False, None)
 
-                if sid and pending_verify:
-                    matched_card = None
-                    for card_id, entry in list(pending_verify.items()):
-                        if card_id.strip().upper() == sid.strip().upper():
-                            matched_card = card_id
-                            break
-
-                    if matched_card:
-                        entry = pending_verify.pop(matched_card)
-                        count_map[matched_card] = count_map.get(matched_card, 0) + 1
-                        flush_qr_batch(sheet_log, conn, [entry["batch_row"]])
-                        recently_scan[matched_card] = now
-                        print_log(entry["ts"], matched_card, entry["name"], entry["status"])
-                        print(f"  [KHOP] The '{matched_card}' - Mat '{sid}' ({name}) -> XAC NHAN DIEM DANH")
-                        banner_msg   = f"[OK] KHOP: {name} ({matched_card})"
-                        banner_color = (0, 220, 80)
-                        banner_end   = now + BANNER_DURATION * 1.5
-
-                        # [v6 Spatial Fusion] Danh dau DOC LAP cho dung track_id
-                        # (than nguoi) vua duoc xac nhan diem danh — cho phep
-                        # nhieu hoc sinh (3-8 nguoi) diem danh dong thoi ma
-                        # khong anh huong lan nhau, vi moi track giu trang
-                        # thai rieng. Cooldown MOT_ATTENDANCE_COOLDOWN tranh
-                        # gan lai attendance_done lien tuc cho cung 1 track.
-                        if mot_enabled and mot_tracker is not None:
-                            commit_track = mot_tracker.find_track_for_face(fr["location"])
-                            if commit_track is not None:
-                                last_commit = mot_attendance_cool.get(commit_track.id, 0)
-                                if now - last_commit >= MOT_ATTENDANCE_COOLDOWN:
-                                    mot_attendance_cool[commit_track.id] = now
-                                    commit_track.attendance_done = True
-                                    commit_track.status_time = now
-
-                    else:
+                # -------------------------------------------------------------
+                # 1. HỌC SINH ĐƯỢC NHẬN DIỆN KHUÔN MẶT HỢP LỆ (sid hợp lệ)
+                # -------------------------------------------------------------
+                if sid:
+                    # A. Khớp thẻ QR trong hàng đợi (2-Factor QR + Face)
+                    if pending_verify:
+                        matched_card = None
                         for card_id, entry in list(pending_verify.items()):
-                            card_name = entry["name"]
-                            key_mismatch = f"MISMATCH_{card_id}"
-                            if now - vio_cooldown.get(key_mismatch, 0) < VIOLATION_COOLDOWN:
-                                continue
-                            vio_cooldown[key_mismatch] = now
-                            violation_count += 1
-                            pending_verify.pop(card_id, None)
-                            print(f"  [GIAN LAN] The '{card_id}' ({card_name}) - Mat '{sid}' ({name}) -> KHONG KHOP! HUY GHI NHAN CA 2")
+                            if card_id.strip().upper() == sid.strip().upper():
+                                matched_card = card_id
+                                break
+
+                        if matched_card:
+                            entry = pending_verify.pop(matched_card)
+                            count_map[matched_card] = count_map.get(matched_card, 0) + 1
+                            flush_qr_batch(sheet_log, conn, [entry["batch_row"]])
+                            recently_scan[matched_card] = now
+                            print_log(entry["ts"], matched_card, entry["name"], entry["status"])
+                            print(f"  [KHOP 2-FACTOR] The '{matched_card}' - Mat '{sid}' ({name}) -> XAC NHAN DIEM DANH")
+                            banner_msg   = f"[OK] KHOP: {name} ({matched_card})"
+                            banner_color = (0, 220, 80)
+                            banner_end   = now + BANNER_DURATION * 1.5
+
+                            if mot_enabled and mot_tracker is not None:
+                                commit_track = mot_tracker.find_track_for_face(fr["location"])
+                                if commit_track is not None:
+                                    last_commit = mot_attendance_cool.get(commit_track.id, 0)
+                                    if now - last_commit >= MOT_ATTENDANCE_COOLDOWN:
+                                        mot_attendance_cool[commit_track.id] = now
+                                        commit_track.attendance_done = True
+                                        commit_track.status_time = now
+
+                        else:
+                            for card_id, entry in list(pending_verify.items()):
+                                card_name = entry["name"]
+                                key_mismatch = f"MISMATCH_{card_id}"
+                                if now - vio_cooldown.get(key_mismatch, 0) < VIOLATION_COOLDOWN:
+                                    continue
+                                vio_cooldown[key_mismatch] = now
+                                violation_count += 1
+                                pending_verify.pop(card_id, None)
+                                print(f"  [GIAN LAN] The '{card_id}' ({card_name}) - Mat '{sid}' ({name}) -> KHONG KHOP! HUY GHI NHAN CA 2")
+                                path = face_eng.capture_violation(
+                                    frame.copy(), card_id, card_name,
+                                    reason=f"GIAN LAN: The={card_id} Mat={sid}"
+                                )
+                                if path:
+                                    log_violation(
+                                        sheet_vio, conn, card_id, card_name, path,
+                                        reason=f"Gian lan: the {card_id} nhung mat {sid} ({name})"
+                                    )
+                                beep_error()
+                                banner_msg   = f"[!!] KHONG KHOP: The={card_id} / Mat={sid} -> HUY"
+                                banner_color = (0, 0, 220)
+                                banner_end   = now + BANNER_DURATION * 2
+                                break
+
+                    # B. Điểm danh sinh trắc học trực tiếp (FaceID Auto Mode)
+                    elif ATTENDANCE_MODE in ("AUTO", "FACE_ONLY"):
+                        face_consec_counts[sid] = face_consec_counts.get(sid, 0) + 1
+                        if face_consec_counts[sid] >= FACE_CONFIRM_FRAMES:
+                            if (now - last_face_attendance.get(sid, 0)) >= COOLDOWN_SECONDS:
+                                last_face_attendance[sid] = now
+                                recently_scan[sid] = now
+
+                                status_att = get_status_cache(count_map, sid)
+                                status_vn  = "VAO" if status_att == "Vao" else "RA"
+                                count_map[sid] = count_map.get(sid, 0) + 1
+
+                                ts = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                                batch_row = [ts, sid, name, status_att, f"FACE_AI ({int(conf * 100)}%)"]
+                                flush_qr_batch(sheet_log, conn, [batch_row])
+                                print_log(ts, sid, name, status_att)
+                                print(f"  [FACE_ID] {status_vn}: '{sid}' ({name}) - Conf: {conf:.2f} -> DIEM DANH KHUON MAT THANH CONG")
+
+                                beep_success()
+                                banner_msg   = f"[OK] {status_vn}: {name} ({sid}) | DIEM DANH THANH CONG"
+                                banner_color = (0, 220, 80) if status_att == "Vao" else (0, 160, 255)
+                                banner_end   = now + BANNER_DURATION * 1.5
+
+                                if mot_enabled and mot_tracker is not None:
+                                    commit_track = mot_tracker.find_track_for_face(fr["location"])
+                                    if commit_track is not None:
+                                        commit_track.attendance_done = True
+                                        commit_track.status_time = now
+                            else:
+                                # Duy tri hien thi mau xanh da diem danh gan day
+                                recently_scan[sid] = now
+
+                    # C. Chế độ bắt buộc quét thẻ trước (2FACTOR_QR_FACE)
+                    elif ATTENDANCE_MODE == "2FACTOR_QR_FACE" and status == "warn" and sid not in grace_ids:
+                        if now - vio_cooldown.get(sid, 0) >= VIOLATION_COOLDOWN:
+                            vio_cooldown[sid] = now
+                            violation_count  += 1
                             path = face_eng.capture_violation(
-                                frame.copy(), card_id, card_name,
-                                reason=f"GIAN LAN: The={card_id} Mat={sid}"
+                                frame.copy(), sid, name, reason="CHUA QUET THE"
                             )
                             if path:
-                                log_violation(
-                                    sheet_vio, conn, card_id, card_name, path,
-                                    reason=f"Gian lan: the {card_id} nhung mat {sid} ({name})"
-                                )
+                                log_violation(sheet_vio, conn, sid, name, path,
+                                              reason="Chua quet the")
                             beep_error()
-                            banner_msg   = f"[!!] KHONG KHOP: The={card_id} / Mat={sid} -> HUY"
-                            banner_color = (0, 0, 220)
-                            banner_end   = now + BANNER_DURATION * 2
-                            break
+                            banner_msg   = f"CANH BAO: {name} chua quet the!"
+                            banner_color = (0, 60, 230)
+                            banner_end   = now + BANNER_DURATION * 1.5
 
-                if status == "warn" and sid not in grace_ids:
-                    if now - vio_cooldown.get(sid, 0) < VIOLATION_COOLDOWN:
+                # -------------------------------------------------------------
+                # 2. KHUÔN MẶT KHÔNG XÁC ĐỊNH (NGƯỜI LẠ)
+                # -------------------------------------------------------------
+                elif status == "stranger" and STRANGER_ALERT_ENABLE:
+                    # Bỏ qua nếu khung hình đã có học sinh hợp lệ (chống cảnh báo giả do background noise)
+                    if has_recognized_student:
                         continue
-                    vio_cooldown[sid] = now
-                    violation_count  += 1
-                    path = face_eng.capture_violation(
-                        frame.copy(), sid, name, reason="CHUA QUET THE"
-                    )
-                    if path:
-                        log_violation(sheet_vio, conn, sid, name, path,
-                                      reason="Chua quet the")
-                        beep_error()
-                        banner_msg   = f"CANH BAO: {name} chua quet the!"
-                        banner_color = (0, 60, 230)
-                        banner_end   = now + BANNER_DURATION * 1.5
 
-                elif status == "stranger":
-                    key_stranger = f"STRANGER_{int(now/VIOLATION_COOLDOWN)}"
-                    if now - vio_cooldown.get(key_stranger, 0) < VIOLATION_COOLDOWN:
+                    # Kích thước mặt lạ phải đủ lớn (loại trừ noise nền)
+                    fw = loc[1] - loc[3] if loc else 0
+                    fh = loc[2] - loc[0] if loc else 0
+                    if fw < 55 or fh < 55:
                         continue
-                    vio_cooldown[key_stranger] = now
-                    stranger_count += 1
-                    path = face_eng.capture_violation(
-                        frame.copy(), "STRANGER", "Nguoi la", reason="NGUOI LA"
-                    )
-                    if path:
-                        log_violation(sheet_vio, conn, "STRANGER", "Nguoi la", path,
-                                      reason="Nguoi la - khong trong danh sach")
-                        beep_error()
-                        banner_msg   = "CANH BAO: Phat hien nguoi la!"
-                        banner_color = (0, 0, 200)
-                        banner_end   = now + BANNER_DURATION * 1.5
+
+                    stranger_persist_frames += 1
+                    # Cần xác nhận liên tục >= 8 frame (~0.5s - 1s) để không báo động nhầm
+                    if stranger_persist_frames >= 8:
+                        key_stranger = f"STRANGER_{int(now/VIOLATION_COOLDOWN)}"
+                        if now - vio_cooldown.get(key_stranger, 0) >= VIOLATION_COOLDOWN:
+                            vio_cooldown[key_stranger] = now
+                            stranger_count += 1
+                            path = face_eng.capture_violation(
+                                frame.copy(), "STRANGER", "Nguoi la", reason="NGUOI LA"
+                            )
+                            if path:
+                                log_violation(sheet_vio, conn, "STRANGER", "Nguoi la", path,
+                                              reason="Nguoi la - khong trong danh sach")
+                            beep_error()
+                            banner_msg   = "CANH BAO: Phat hien nguoi la!"
+                            banner_color = (0, 0, 200)
+                            banner_end   = now + BANNER_DURATION * 1.5
 
         # =====================================================================
         # BUOC 2C: KIEM TRA TRANG PHUC [v4] — HOG + AI TFLite / HSV Color
@@ -1262,14 +1407,17 @@ def run(args=None):
                 print(f"[MOT] {'BAT' if mot_draw_debug else 'TAT'} hien thi khung debug track_id.")
 
         elif key in (ord("r"), ord("R")):
-            print("\n[RELOAD] Dang tai lai...")
+            print("\n[RELOAD] Dang tai lai danh sach hoc sinh...")
             try:
-                students  = load_students(sheet_stu)
+                if sheet_stu is not None:
+                    students  = load_students(sheet_stu)
+                else:
+                    students  = fetch_students_from_server(args.server, args.school, args.cam_id, args.secret)
                 count_map = load_today_log(sheet_log)
                 face_eng.students = students
                 face_eng.reload()
                 print(f"[RELOAD] Da tai {len(students)} hoc sinh.\n")
-                banner_msg   = "Da tai lai danh sach!"
+                banner_msg   = f"Da tai {len(students)} hoc sinh!"
                 banner_color = (0, 200, 80)
                 banner_end   = now + BANNER_DURATION
             except Exception as e:

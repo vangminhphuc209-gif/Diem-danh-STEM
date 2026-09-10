@@ -155,17 +155,23 @@ async def platform_delete_school(school_id: int, current: dict = Depends(require
         
         school_name = school["name"]
         
-        # Cascade delete all child records
-        conn.execute("DELETE FROM attendance_logs WHERE school_id=?", (school_id,))
+        # Disable FK momentarily and delete in proper dependency order
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("DELETE FROM student_face_samples WHERE school_id=?", (school_id,))
+        conn.execute("DELETE FROM biometric_consent_records WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM disputes WHERE school_id=?", (school_id,))
+        conn.execute("DELETE FROM attendance_logs WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM leave_requests WHERE school_id=?", (school_id,))
+        conn.execute("DELETE FROM discipline_scores WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM camera_stations WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM parent_student_links WHERE school_id=?", (school_id,))
+        conn.execute("DELETE FROM verification_otps WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM students WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM classes WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM users WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM schools WHERE id=?", (school_id,))
         conn.commit()
+        conn.execute("PRAGMA foreign_keys=ON")
         
         return {
             "status": "success",
@@ -180,19 +186,50 @@ async def platform_reset_demo_data(current: dict = Depends(require_platform_admi
     """Clear all demo schools & sample data for a 100% fresh clean system."""
     conn = get_db()
     try:
-        conn.execute("DELETE FROM attendance_logs")
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("DELETE FROM student_face_samples")
+        conn.execute("DELETE FROM biometric_consent_records")
         conn.execute("DELETE FROM disputes")
+        conn.execute("DELETE FROM attendance_logs")
         conn.execute("DELETE FROM leave_requests")
+        conn.execute("DELETE FROM discipline_scores")
         conn.execute("DELETE FROM camera_stations")
         conn.execute("DELETE FROM parent_student_links")
+        conn.execute("DELETE FROM verification_otps")
         conn.execute("DELETE FROM students")
         conn.execute("DELETE FROM classes")
-        conn.execute("DELETE FROM users")
+        conn.execute("DELETE FROM users WHERE role != 'PLATFORM_ADMIN'")
         conn.execute("DELETE FROM schools")
         conn.commit()
+        conn.execute("PRAGMA foreign_keys=ON")
         return {
             "status": "success",
             "message": "Đã dọn sạch toàn bộ trường demo! Hệ thống hiện đã sẵn sàng 100% để bạn tạo trường thực tế."
         }
     finally:
         conn.close()
+
+
+@router.get("/maintenance/storage-stats")
+async def platform_storage_stats(current: dict = Depends(require_platform_admin)):
+    """Thống kê dung lượng thư mục uploads và tình trạng dữ liệu ảnh điểm danh."""
+    from app.services.cleanup_service import get_storage_stats
+    return get_storage_stats()
+
+
+class ManualCleanupRequest(BaseModel):
+    retention_days: Optional[int] = None
+    delete_records: Optional[bool] = None
+
+
+@router.post("/maintenance/cleanup")
+async def platform_manual_cleanup(
+    req: Optional[ManualCleanupRequest] = None,
+    current: dict = Depends(require_platform_admin)
+):
+    """Kích hoạt dọn dẹp thủ công dữ liệu điểm danh và ảnh camera cũ hơn N ngày (mặc định 8 ngày)."""
+    from app.services.cleanup_service import cleanup_old_attendance_data
+    days = req.retention_days if req else None
+    del_records = req.delete_records if req else None
+    result = cleanup_old_attendance_data(retention_days=days, delete_records=del_records)
+    return result

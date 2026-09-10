@@ -30,17 +30,21 @@ import os
 import argparse
 
 BASE_DIR  = os.path.dirname(os.path.abspath(__file__))
-CSV_PATH  = os.path.join(BASE_DIR, "students.csv")
+CSV_PATHS = [
+    os.path.join(BASE_DIR, "data", "students.csv"),
+    os.path.join(BASE_DIR, "students.csv")
+]
 COOLDOWN  = 3   # giay
 
 
 def load_students_local():
     """Doc students.csv neu co, tra ve dict {MaHS: HoTen}."""
     students = {}
-    if not os.path.exists(CSV_PATH):
+    csv_file = next((p for p in CSV_PATHS if os.path.isfile(p)), None)
+    if not csv_file:
         return students
     try:
-        with open(CSV_PATH, encoding="utf-8-sig", newline="") as f:
+        with open(csv_file, encoding="utf-8-sig", newline="") as f:
             for row in csv.DictReader(f):
                 ma  = row.get("MaHS", "").strip()
                 ten = row.get("HoTen", "").strip()

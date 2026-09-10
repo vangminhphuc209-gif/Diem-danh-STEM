@@ -64,7 +64,7 @@ echo   🚀 Dashboard 5 Vai Tro:      http://localhost:5173/app/index.html
 echo   ⚡ Backend REST API:        http://localhost:8000
 echo   📚 Tai Lieu Swagger Docs:   http://localhost:8000/docs
 echo.
-echo   👑 Tai Khoan Master Admin:   admin / 123456
+echo   👑 Tai Khoan Master Admin:   admin / Admin@2026
 echo ============================================================
 echo   📷 DE CHAY TRAM CAMERA AI DIEM DANH (WEBCAM/RTSP):
 echo      Chay file: run_camera.bat

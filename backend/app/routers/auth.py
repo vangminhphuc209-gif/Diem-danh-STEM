@@ -294,7 +294,7 @@ async def register(req: RegisterRequest):
 # ─────────────────────────────────────────────────
 @router.post("/login")
 async def login(req: LoginRequest, request: Request):
-    check_rate_limit(f"login:{get_client_ip(request)}", max_calls=30, window_seconds=60)
+    check_rate_limit(f"login:{get_client_ip(request)}", max_calls=5, window_seconds=60)
     conn = get_db()
     try:
         username_lower = req.username_or_phone.strip().lower()
@@ -309,8 +309,20 @@ async def login(req: LoginRequest, request: Request):
             if not admin or not verify_password(req.password, admin["salt"], admin["password_hash"]):
                 raise HTTPException(401, "Tài khoản hoặc mật khẩu Quản Trị Viên không đúng.")
 
+            # Look up corresponding admin user in users table (or create if missing)
+            user_row = conn.execute("SELECT * FROM users WHERE username='admin' AND (school_id=? OR school_id=1)", (req.school_id or 1,)).fetchone()
+            if not user_row:
+                cur_u = conn.execute("""
+                    INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status)
+                    VALUES (?, 'admin', ?, ?, 'Admin User', 'ADMIN', 'ACTIVE')
+                """, (req.school_id or 1, admin["password_hash"], admin["salt"]))
+                conn.commit()
+                admin_user_id = cur_u.lastrowid
+            else:
+                admin_user_id = user_row["id"]
+
             admin_user = {
-                "id":                  admin["id"],
+                "id":                  admin_user_id,
                 "school_id":           req.school_id or 1,
                 "username":            "admin",
                 "email":               admin["email"],
@@ -321,11 +333,11 @@ async def login(req: LoginRequest, request: Request):
                 "verification_method": "MASTER_KEY",
                 "verification_note":   "Tài khoản Quản Trị Tối Cao — Toàn Quyền Hệ Thống"
             }
-            rt, rt_jti = create_refresh_token(admin["id"])
+            rt, rt_jti = create_refresh_token(admin_user_id)
             conn.execute("""
                 INSERT INTO user_refresh_tokens (user_id, jti, expires_at)
                 VALUES (?, ?, datetime('now', '+14 days'))
-            """, (admin["id"], rt_jti))
+            """, (admin_user_id, rt_jti))
             conn.commit()
             return {
                 "status":        "success",
@@ -441,7 +453,8 @@ async def me(current: dict = Depends(get_current_user)):
 # OTP — Request
 # ─────────────────────────────────────────────────
 @router.post("/verify/request-otp")
-async def request_otp(req: OtpRequest, current: dict | None = Depends(get_current_user_optional)):
+async def request_otp(req: OtpRequest, request: Request, current: dict | None = Depends(get_current_user_optional)):
+    check_rate_limit(f"otp_req:{get_client_ip(request)}:{req.target}", max_calls=3, window_seconds=300)
     otp_code  = "".join([str(secrets.randbelow(10)) for _ in range(OTP_LENGTH)])
     expires   = (datetime.now() + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
     user_id   = current["user_id"] if current else None
@@ -469,7 +482,8 @@ async def request_otp(req: OtpRequest, current: dict | None = Depends(get_curren
 # OTP — Submit & Verify
 # ─────────────────────────────────────────────────
 @router.post("/verify/submit-otp")
-async def submit_otp(req: OtpSubmit, current: dict | None = Depends(get_current_user_optional)):
+async def submit_otp(req: OtpSubmit, request: Request, current: dict | None = Depends(get_current_user_optional)):
+    check_rate_limit(f"otp_sub:{get_client_ip(request)}:{req.target}", max_calls=5, window_seconds=300)
     conn = get_db()
     try:
         now = datetime.now().isoformat()
@@ -698,4 +712,96 @@ async def logout(authorization: str = Header(default="")):
         conn.close()
 
     return {"status": "ok", "message": "Đã đăng xuất thành công."}
+
+
+# ─────────────────────────────────────────────────
+# CHANGE PASSWORD (FOR ALL USERS & ADMIN)
+# ─────────────────────────────────────────────────
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class AdminResetPasswordRequest(BaseModel):
+    user_id: int
+    new_password: str = "123456"
+
+
+@router.post("/change-password")
+async def change_password(req: ChangePasswordRequest, current: dict = Depends(get_current_user)):
+    """Đổi mật khẩu cho người dùng đang đăng nhập (áp dụng cho mọi vai trò, bao gồm ADMIN)."""
+    if len(req.new_password) < 6:
+        raise HTTPException(400, "Mật khẩu mới phải có ít nhất 6 ký tự.")
+
+    conn = get_db()
+    try:
+        user_id = current.get("user_id") or current.get("sub")
+        role = current.get("role")
+
+        if role in ("ADMIN", "PLATFORM_ADMIN"):
+            admin = conn.execute(
+                "SELECT * FROM platform_admins WHERE id=? OR email=?",
+                (user_id, current.get("email", "admin@stemapp.vn"))
+            ).fetchone()
+            if not admin:
+                raise HTTPException(404, "Không tìm thấy tài khoản quản trị viên.")
+            if not verify_password(req.old_password, admin["salt"], admin["password_hash"]):
+                raise HTTPException(400, "Mật khẩu cũ không chính xác.")
+
+            new_salt = generate_salt()
+            new_hash = hash_password(req.new_password, new_salt)
+            conn.execute(
+                "UPDATE platform_admins SET password_hash=?, salt=? WHERE id=?",
+                (new_hash, new_salt, admin["id"])
+            )
+            conn.commit()
+            log.info(f"[AUTH] Platform Admin {admin['email']} đổi mật khẩu thành công.")
+            return {"status": "success", "message": "Đổi mật khẩu thành công."}
+
+        user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, "Không tìm thấy người dùng.")
+        if not verify_password(req.old_password, user["salt"], user["password_hash"]):
+            raise HTTPException(400, "Mật khẩu cũ không chính xác.")
+
+        new_salt = generate_salt()
+        new_hash = hash_password(req.new_password, new_salt)
+        conn.execute(
+            "UPDATE users SET password_hash=?, salt=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (new_hash, new_salt, user_id)
+        )
+        conn.commit()
+        log.info(f"[AUTH] User {user['username']} (ID: {user_id}) đổi mật khẩu thành công.")
+        return {"status": "success", "message": "Đổi mật khẩu thành công."}
+    finally:
+        conn.close()
+
+
+@router.post("/admin-reset-password")
+async def admin_reset_password(
+    req: AdminResetPasswordRequest,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Admin hoặc Hiệu trưởng đặt lại mật khẩu cho thành viên."""
+    if len(req.new_password) < 6:
+        raise HTTPException(400, "Mật khẩu mới phải có ít nhất 6 ký tự.")
+    conn = get_db()
+    try:
+        user = conn.execute("SELECT * FROM users WHERE id=?", (req.user_id,)).fetchone()
+        if not user:
+            raise HTTPException(404, "Không tìm thấy người dùng.")
+        if current.get("role") != "ADMIN" and user["school_id"] != current.get("school_id"):
+            raise HTTPException(403, "Không có quyền đổi mật khẩu cho người dùng trường khác.")
+
+        new_salt = generate_salt()
+        new_hash = hash_password(req.new_password, new_salt)
+        conn.execute(
+            "UPDATE users SET password_hash=?, salt=?, updated_at=datetime('now','localtime') WHERE id=?",
+            (new_hash, new_salt, req.user_id)
+        )
+        conn.commit()
+        return {"status": "success", "message": f"Đã đặt lại mật khẩu cho {user['full_name']} thành công."}
+    finally:
+        conn.close()
+
 

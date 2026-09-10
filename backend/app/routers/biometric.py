@@ -3,7 +3,7 @@ app/routers/biometric.py — Multi-Angle Biometric Auto-Capture & Consent Onboar
 Tuân thủ Nghị định 13/2023/NĐ-CP về Bảo Vệ Dữ Liệu Sinh Trắc Học.
 
 POST /api/v1/auth/biometric/session-init    — Khởi tạo phiên quét sinh trắc học
-POST /api/v1/auth/biometric/upload-samples — Tiếp nhận gói ảnh đa góc 160° eKYC
+POST /api/v1/auth/biometric/upload-samples — Tiếp nhận gói ảnh sinh trắc học eKYC
 GET  /api/v1/s/{school_id}/students/{student_id}/samples — Lấy danh sách mẫu góc mặt
 """
 import os
@@ -94,7 +94,7 @@ async def init_biometric_session(req: BiometricSessionInit):
             "session_token": session_id,
             "school_id": req.school_id,
             "student_code": st_code,
-            "required_sweep_angle": "160_DEGREES",
+            "required_sweep_angle": "BIOMETRIC_SWEEP",
             "angle_targets": [
                 {"type": "FAR_LEFT",  "yaw_range": [-75, -45], "required_shots": 2},
                 {"type": "MID_LEFT",  "yaw_range": [-45, -20], "required_shots": 1},
@@ -115,7 +115,7 @@ async def upload_biometric_samples(
     current_user: dict = Depends(get_current_user)
 ):
     """
-    Tiếp nhận và lưu trữ bộ ảnh sinh trắc học đa góc quét 160° (eKYC).
+    Tiếp nhận và lưu trữ bộ ảnh sinh trắc học (eKYC).
     Yêu cầu xác thực tài khoản và kiểm tra quyền tương ứng (C-5).
     Kiểm tra kích thước file và định dạng ảnh (H-6).
     Khử độc mã học sinh chống Path Traversal (H-7).
@@ -193,6 +193,14 @@ async def upload_biometric_samples(
             raise HTTPException(400, "Đường dẫn lưu trữ không an toàn.")
         student_dir.mkdir(parents=True, exist_ok=True)
 
+        # Tự động dọn dẹp các mẫu ảnh cũ và bản ghi cũ trước khi lưu bộ ảnh mới
+        for old_sample_file in student_dir.glob("sample_*.jpg"):
+            try:
+                old_sample_file.unlink()
+            except Exception:
+                pass
+        conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=?", (student_id, req.school_id))
+
         # 3. Kiểm tra dung lượng và định dạng ảnh (H-6)
         total_upload_bytes = 0
         MAX_TOTAL_BYTES = MAX_UPLOAD_MB * 1024 * 1024
@@ -253,18 +261,23 @@ async def upload_biometric_samples(
                 "url": img_rel_url
             })
 
-            if abs(s.yaw_angle) < min_yaw_diff:
+            if "LEFT" in s.angle_type.upper():
+                best_left_path = file_path
+            elif "RIGHT" in s.angle_type.upper():
+                best_right_path = file_path
+            elif "TILT" in s.angle_type.upper():
+                best_tilt_path = file_path
+            elif "CENTER" in s.angle_type.upper() or abs(s.yaw_angle) < min_yaw_diff:
                 min_yaw_diff = abs(s.yaw_angle)
                 best_center_path = file_path
                 best_center_url = img_rel_url
 
-            if s.yaw_angle <= -15 and ("LEFT" in s.angle_type.upper()):
-                best_left_path = file_path
-            elif s.yaw_angle >= 15 and ("RIGHT" in s.angle_type.upper()):
-                best_right_path = file_path
-
         if not saved_samples:
             raise HTTPException(400, "Không có mẫu ảnh hợp lệ nào được lưu.")
+
+        if not best_center_path and saved_samples:
+            best_center_path = student_dir / f"sample_{saved_samples[0]['sample_index']}_{saved_samples[0]['angle_type'].lower()}.jpg"
+            best_center_url = saved_samples[0]['url']
 
         # 4. Đồng bộ ảnh avatar chính diện và góc nghiêng vào uploads/faces và edge/data/faces
         if best_center_path and best_center_path.exists():
@@ -278,8 +291,22 @@ async def upload_biometric_samples(
                     shutil.copyfile(str(best_center_path), str(edge_faces_dir / f"{student_code}.jpg"))
                     if best_left_path and best_left_path.exists():
                         shutil.copyfile(str(best_left_path), str(edge_faces_dir / f"{student_code}_left.jpg"))
+                        shutil.copyfile(str(best_left_path), str(UPLOAD_DIR / "faces" / f"{student_code}_left.jpg"))
                     if best_right_path and best_right_path.exists():
                         shutil.copyfile(str(best_right_path), str(edge_faces_dir / f"{student_code}_right.jpg"))
+                        shutil.copyfile(str(best_right_path), str(UPLOAD_DIR / "faces" / f"{student_code}_right.jpg"))
+                    if best_tilt_path and best_tilt_path.exists():
+                        shutil.copyfile(str(best_tilt_path), str(edge_faces_dir / f"{student_code}_tilt.jpg"))
+                        shutil.copyfile(str(best_tilt_path), str(UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg"))
+                    
+                    # Xóa cache vector cũ để Edge Station tự động nạp lại embeddings mới
+                    cache_npz = edge_faces_dir.parent / "faces_embeddings.npz"
+                    if cache_npz.exists():
+                        try:
+                            cache_npz.unlink()
+                        except Exception:
+                            pass
+                    edge_faces_dir.touch(exist_ok=True)
                 except Exception as ex:
                     log.warning(f"Không thể copy ảnh đa góc sang edge: {ex}")
 
@@ -316,7 +343,7 @@ async def upload_biometric_samples(
         conn.execute("""
             INSERT INTO biometric_consent_records
                 (student_id, school_id, consent_status, consent_version, purpose, ip_address, user_agent, device_info)
-            VALUES (?, ?, 'CONSENTED', ?, ?, ?, ?, 'EKYC_160_SWEEP')
+            VALUES (?, ?, 'CONSENTED', ?, ?, ?, ?, 'EKYC_FACEID_SWEEP')
         """, (student_id, req.school_id, consent.consent_version, consent.purpose, client_ip, user_agent))
 
         conn.commit()
@@ -325,7 +352,7 @@ async def upload_biometric_samples(
 
         return {
             "status": "success",
-            "message": "Đã lưu bộ ảnh sinh trắc học 160° và cấp Tích Xanh xác minh thành công.",
+            "message": "Đã lưu bộ ảnh sinh trắc học và cấp Tích Xanh xác minh thành công.",
             "student_id": student_id,
             "student_code": student_code,
             "samples_count": len(saved_samples),

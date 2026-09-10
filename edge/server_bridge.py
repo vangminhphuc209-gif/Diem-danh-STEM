@@ -35,10 +35,30 @@ class ServerBridge:
         self.secret_key = secret_key or CAMERA_SECRET
         self.is_running = True
         self.is_online  = False
+        self.current_stream_url = None
+        self.current_stream_type = None
+        self.on_config_change = None
 
         # Start heartbeat thread
         self.heartbeat_thread = threading.Thread(target=self._heartbeat_loop, daemon=True, name="EdgeServerHeartbeat")
         self.heartbeat_thread.start()
+
+    def fetch_runtime_config(self):
+        """Zero-Touch Provisioning: Tự động lấy cấu hình camera (RTSP URL / Webcam) mới nhất từ Server."""
+        if not self.secret_key or not self.school_id or not self.camera_id:
+            return None
+        url = f"{self.api_url}/api/v1/s/{self.school_id}/cameras/{self.camera_id}/runtime-config?secret_key={self.secret_key}"
+        try:
+            req = urllib.request.Request(url)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode('utf-8'))
+                    self.current_stream_url = data.get("stream_url")
+                    self.current_stream_type = data.get("stream_type")
+                    return data
+        except Exception as e:
+            print(f"[SERVER BRIDGE] ⚠️ Không thể lấy runtime config từ Server: {e}")
+        return None
 
     def _heartbeat_loop(self):
         """Send heartbeat to keep camera ONLINE on dashboard, with exponential backoff on network drop."""
@@ -59,9 +79,28 @@ class ServerBridge:
                 req.add_header("Content-Type", "application/json")
                 with urllib.request.urlopen(req, timeout=4) as resp:
                     if resp.status == 200:
+                        raw = resp.read().decode("utf-8")
+                        data = json.loads(raw) if raw else {}
+                        server_stream_url = data.get("stream_url")
+                        server_stream_type = data.get("stream_type")
+
                         if not self.is_online:
                             self.is_online = True
                             print(f"[SERVER BRIDGE] 🟢 Đã kết nối Máy Chủ Trường #{self.school_id} (Camera #{self.camera_id}) -> ONLINE")
+
+                        # Tự động phát hiện khi Admin đổi RTSP Link trên Web Dashboard
+                        if server_stream_url and self.current_stream_url and server_stream_url != self.current_stream_url:
+                            print(f"\n[SERVER BRIDGE] 🔄 PHÁT HIỆN ADMIN VỪA ĐỔI CẤU HÌNH CAMERA TRÊN WEB!")
+                            print(f"               Link cũ: {self.current_stream_url}")
+                            print(f"               Link mới: {server_stream_url} ({server_stream_type})")
+                            self.current_stream_url = server_stream_url
+                            self.current_stream_type = server_stream_type
+                            if self.on_config_change:
+                                try:
+                                    self.on_config_change(server_stream_url, server_stream_type)
+                                except Exception as _e:
+                                    print(f"[SERVER BRIDGE] Lỗi gọi hook đổi cấu hình: {_e}")
+
                         current_delay = 8.0 # Reset backoff
             except Exception as e:
                 if self.is_online:
@@ -72,8 +111,9 @@ class ServerBridge:
 
             time.sleep(current_delay)
 
-    def sync_attendance(self, student_code: str, status="ON_TIME", uniform_status="OK", spoof_status="REAL", check_type="FACE_AI", confidence_score: float = 0.95):
-        """Push real-time attendance log to school server with real confidence score (M-6)."""
+
+    def sync_attendance(self, student_code: str, status="ON_TIME", uniform_status="OK", spoof_status="REAL", check_type="FACE_AI", confidence_score: float = 0.95, proof_image_url=None, proof_image_base64=None, violation_reason=None):
+        """Push real-time attendance log to school server with real confidence score and violation snapshots."""
         if not self.secret_key or not self.school_id:
             return
 
@@ -87,7 +127,10 @@ class ServerBridge:
                 "status":             status,
                 "uniform_status":     uniform_status,
                 "spoof_status":       spoof_status,
-                "confidence_score":   round(float(confidence_score), 4)
+                "confidence_score":   round(float(confidence_score), 4),
+                "proof_image_url":    proof_image_url,
+                "proof_image_base64": proof_image_base64,
+                "violation_reason":   violation_reason
             }
             try:
                 data = json.dumps(payload).encode('utf-8')

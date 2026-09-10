@@ -28,7 +28,7 @@ if _env_file.exists():
                         os.environ[_k] = _v
 
 # ── Application ─────────────────────────────────────────────────
-APP_TITLE        = "Điểm Danh STEM — Nền Tảng Điểm Danh Trường Học"
+APP_TITLE        = "EduSAMS — Nền Tảng Điểm Danh Trường Học"
 APP_VERSION      = "1.0.0"
 APP_DESCRIPTION  = "Multi-tenant school attendance platform with AI camera integration"
 APP_DEBUG        = os.getenv("DEBUG", "true").lower() == "true"
@@ -68,9 +68,11 @@ _cors_env = os.getenv("CORS_ORIGINS", _default_cors)
 CORS_ORIGINS = [orig.strip() for orig in _cors_env.split(",") if orig.strip()]
 
 
-# ── Uploads ─────────────────────────────────────────────────────
-UPLOAD_DIR    = BASE_DIR / "uploads"
-MAX_UPLOAD_MB = 10
+# ── Uploads & Retention ──────────────────────────────────────────
+UPLOAD_DIR             = BASE_DIR / "uploads"
+MAX_UPLOAD_MB          = 10
+RETENTION_DAYS         = int(os.getenv("RETENTION_DAYS", "8"))
+CLEANUP_DELETE_RECORDS = os.getenv("CLEANUP_DELETE_RECORDS", "false").lower() == "true"
 
 # ── OTP ─────────────────────────────────────────────────────────
 OTP_EXPIRE_MINUTES = 5
@@ -83,7 +85,7 @@ FCM_SERVER_KEY = os.getenv("FCM_SERVER_KEY", "")
 
 # ── AI & Gemini ──────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL   = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+GEMINI_MODEL   = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
 # ── Platform Admin ───────────────────────────────────────────────
 # SECURITY: PLATFORM_ADMIN_PASSWORD chỉ dùng để seed lần đầu, KHÔNG dùng cho bypass login.

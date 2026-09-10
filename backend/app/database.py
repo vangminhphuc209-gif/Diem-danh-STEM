@@ -307,6 +307,27 @@ def init_db():
         quality_score REAL DEFAULT 1.0,
         created_at    TEXT DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- ─── POSTS & FEED (BẢNG TIN TRƯỜNG HỌC) ──────────────────────────────────
+    CREATE TABLE IF NOT EXISTS posts (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id       INTEGER,
+        author_id       INTEGER,
+        author_name     TEXT NOT NULL,
+        author_role     TEXT NOT NULL,
+        content         TEXT NOT NULL,
+        likes_count     INTEGER DEFAULT 0,
+        comments_count  INTEGER DEFAULT 0,
+        created_at      TEXT DEFAULT (datetime('now','localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS post_likes (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id     INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL,
+        created_at  TEXT DEFAULT (datetime('now','localtime')),
+        UNIQUE(post_id, user_id)
+    );
     """)
 
     # ── Performance Indexes (safe to run multiple times) ─────────────────────
@@ -322,6 +343,8 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_leave_school    ON leave_requests (school_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_dispute_school  ON disputes (school_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_samples_student ON student_face_samples (student_id, school_id)",
+        "CREATE INDEX IF NOT EXISTS idx_posts_school    ON posts (school_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_post_likes      ON post_likes (post_id, user_id)",
     ]
     for stmt in index_statements:
         try:
@@ -337,6 +360,7 @@ def init_db():
         "ALTER TABLE students ADD COLUMN deleted_at TEXT",
         "ALTER TABLE biometric_consent_records ADD COLUMN consent_version TEXT DEFAULT '1.0'",
         "ALTER TABLE biometric_consent_records ADD COLUMN user_agent TEXT",
+        "ALTER TABLE attendance_logs ADD COLUMN violation_details TEXT",
     ]:
         try:
             conn.execute(col_sql)

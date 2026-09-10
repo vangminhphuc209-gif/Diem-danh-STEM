@@ -48,9 +48,9 @@ export function AdminPendingRequests({ schoolId }) {
 
       <div className="space-y-3">
         {loading ? (
-          <div className="py-8 text-center text-gray-400 text-sm">Đang tải danh sách...</div>
+          <div className="py-8 text-center text-gray-300 text-sm">Đang tải danh sách...</div>
         ) : requests.length === 0 ? (
-          <div className="py-8 text-center text-gray-500 text-sm">
+          <div className="py-8 text-center text-gray-300 text-sm">
             Hiện không có đơn xin gia nhập nào đang chờ xét duyệt.
           </div>
         ) : (
@@ -66,7 +66,7 @@ export function AdminPendingRequests({ schoolId }) {
                     {item.user?.role}
                   </span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
+                <p className="text-xs text-gray-300 mt-1">
                   Mã định danh tự động: <code className="text-blue-400 font-mono font-semibold">{item.user?.memberCode}</code>
                 </p>
               </div>
@@ -77,6 +77,7 @@ export function AdminPendingRequests({ schoolId }) {
                   variant="danger"
                   size="sm"
                   onClick={() => handleAction(item.id, 'reject')}
+                  className="cursor-pointer transition"
                 >
                   <X className="w-3.5 h-3.5" /> Từ chối
                 </Button>
@@ -84,6 +85,7 @@ export function AdminPendingRequests({ schoolId }) {
                   variant="success"
                   size="sm"
                   onClick={() => handleAction(item.id, 'approve')}
+                  className="cursor-pointer transition"
                 >
                   <Check className="w-3.5 h-3.5" /> Chấp thuận
                 </Button>

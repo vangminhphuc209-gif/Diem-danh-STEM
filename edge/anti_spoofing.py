@@ -44,12 +44,12 @@ class AntiSpoofingDetector:
     """
 
     def __init__(self,
-                 blur_threshold: float = 20.0,
-                 moire_threshold: float = 26.0,
-                 color_sat_min: float = 12.0,
-                 color_sat_max: float = 230.0,
-                 history_len: int = 20,
-                 spoof_vote_ratio: float = 0.45):
+                 blur_threshold: float = 2.5,
+                 moire_threshold: float = 34.0,
+                 color_sat_min: float = 8.0,
+                 color_sat_max: float = 235.0,
+                 history_len: int = 15,
+                 spoof_vote_ratio: float = 0.70):
         self.blur_threshold = blur_threshold
         self.moire_threshold = moire_threshold
         self.color_sat_min = color_sat_min
@@ -159,16 +159,16 @@ class AntiSpoofingDetector:
             frame_status = "SPOOF_SCREEN"
             reasons.append(f"Moiré màn hình ({high_freq_score:.1f})")
 
-        # 2. Ảnh in quá phẳng / mờ hoàn toàn hoặc không có sắc tố da
-        if lap_var < self.blur_threshold:
+        # 2. Ảnh in quá phẳng / mờ hoàn toàn kết hợp mất sắc tố da (Photocopy / Fake)
+        if lap_var < self.blur_threshold and (mean_sat < self.color_sat_min or skin_ratio < 0.15):
             frame_is_spoof = True
             frame_status = "SPOOF_PHOTO"
-            reasons.append(f"Ảnh mờ/phẳng ({lap_var:.1f})")
+            reasons.append(f"Ảnh in đen trắng/phẳng (Var={lap_var:.1f})")
         elif mean_sat < self.color_sat_min or mean_sat > self.color_sat_max:
             frame_is_spoof = True
             frame_status = "SPOOF_PHOTO"
             reasons.append(f"Màu sắc phi tự nhiên (Sat={mean_sat:.1f})")
-        elif skin_ratio < 0.15 and mean_sat < 18.0:
+        elif skin_ratio < 0.12 and mean_sat < 15.0:
             frame_is_spoof = True
             frame_status = "SPOOF_PHOTO"
             reasons.append("Không phát hiện sắc tố da")
@@ -182,8 +182,8 @@ class AntiSpoofingDetector:
         total_history = len(self._history_queue)
         spoof_ratio = spoof_count / float(total_history) if total_history > 0 else 0.0
 
-        # Chỉ phán đoán GIẢ MẠO khi đạt tỷ lệ bình chọn tối thiểu và có ít nhất 4 frame lịch sử
-        if total_history >= 4 and spoof_ratio >= self.spoof_vote_ratio:
+        # Chỉ phán đoán GIẢ MẠO khi đạt tỷ lệ bình chọn tối thiểu và có ít nhất 6 frame lịch sử
+        if total_history >= 6 and spoof_ratio >= self.spoof_vote_ratio:
             final_is_real = False
             # Lấy status phổ biến nhất trong lịch sử
             screen_count = sum(1 for _, st in self._history_queue if st == "SPOOF_SCREEN")

@@ -320,3 +320,129 @@ def test_export_attendance_csv(client, auth_header):
     assert "attachment;" in res.headers.get("content-disposition", "")
     content = res.content.decode("utf-8-sig")
     assert "Ngay,Thoi Gian,Ma HS,Ho Ten,Lop,Trang Thai" in content
+
+
+def test_violation_with_db_student_counts_as_present_and_saves_photo(client):
+    """
+    Khi học sinh dính lỗi (trễ ngoài giờ, sai trang phục, gửi status ABSENT/WARN),
+    nếu học sinh có trong DB thì hệ thống VẪN TÍNH ĐÃ ĐIỂM DANH (CÓ MẶT/TRỄ),
+    chụp lại ảnh lỗi và lưu lý do vi phạm, KHÔNG CÒN BỊ TÍNH VẮNG NỮA.
+    """
+    import base64
+    ts = int(time.time() * 1000)
+    secret = f"cam_vio_pres_{ts}"
+    student_code = f"STU-VIO-{ts}"
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    # 1 pixel transparent PNG in base64
+    tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    conn = get_db()
+    try:
+        conn.execute("""
+            INSERT INTO camera_stations (school_id, name, secret_key, stream_type, status)
+            VALUES (1, 'Trạm Test Lỗi Vẫn Có Mặt', ?, 'WEBCAM', 'ONLINE')
+        """, (secret,))
+
+        conn.execute("""
+            INSERT INTO students (school_id, student_code, full_name, current_points, is_active)
+            VALUES (1, ?, 'Học Sinh Dính Lỗi Vẫn Có Mặt', 100, 1)
+        """, (student_code,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Gửi điểm danh: đến muộn ngoài giờ lúc 20:30 (ngoài khung giờ 19:00), status gửi là WARN/ABSENT, có ảnh lỗi base64
+    res = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": student_code,
+        "timestamp": f"{today_str}T20:30:00",
+        "check_type": "FACE_AI",
+        "status": "WARN",
+        "uniform_status": "VIOLATION",
+        "violation_reason": "Chưa quét thẻ & Sai trang phục",
+        "proof_image_base64": tiny_png_b64
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    # Học sinh phải được ghi nhận là ĐÃ ĐIỂM DANH, CÓ MẶT (status là LATE, không phải ABSENT)
+    assert data["check_status"] == "LATE"
+    assert data["is_present"] is True
+    assert "proof_image_url" in data and data["proof_image_url"].startswith("/uploads/proofs/")
+
+    # Kiểm tra trong database
+    conn = get_db()
+    try:
+        log = conn.execute("""
+            SELECT a.status, a.uniform_status, a.proof_image_url, a.violation_details
+            FROM attendance_logs a
+            JOIN students s ON a.student_id = s.id
+            WHERE s.student_code=? AND a.date_only=?
+        """, (student_code, today_str)).fetchone()
+
+        assert log is not None
+        assert log["status"] == "LATE"   # Có mặt (không phải ABSENT)
+        assert log["uniform_status"] == "VIOLATION"
+        assert log["proof_image_url"] is not None
+        assert "Chưa quét thẻ" in log["violation_details"]
+    finally:
+        conn.close()
+
+
+def test_student_previously_absent_updated_to_present_when_scanned_with_error(client, auth_header):
+    """
+    Nếu học sinh trước đó đã bị chốt ABSENT (vắng), khi học sinh xuất hiện trước camera
+    (kể cả dính lỗi vi phạm), hệ thống cập nhật xóa vắng -> tính có mặt, hoàn điểm phạt vắng.
+    """
+    ts = int(time.time() * 1000)
+    secret = f"cam_revert_{ts}"
+    student_code = f"STU-REV-{ts}"
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    conn = get_db()
+    try:
+        conn.execute("""
+            INSERT INTO camera_stations (school_id, name, secret_key, stream_type, status)
+            VALUES (1, 'Trạm Revert Vắng', ?, 'WEBCAM', 'ONLINE')
+        """, (secret,))
+
+        cur = conn.execute("""
+            INSERT INTO students (school_id, student_code, full_name, current_points, is_active)
+            VALUES (1, ?, 'Học Sinh Đổi Từ Vắng Sang Có Mặt', 95, 1)
+        """, (student_code,))
+        stu_id = cur.lastrowid
+
+        # Giả lập học sinh đã bị chốt vắng trước đó
+        conn.execute("""
+            INSERT INTO attendance_logs (
+                student_id, school_id, timestamp, date_only, check_type, status
+            ) VALUES (?, 1, ?, ?, 'MANUAL', 'ABSENT')
+        """, (stu_id, f"{today_str}T07:30:00", today_str))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Học sinh đến muộn và bị bắt lỗi
+    res = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": student_code,
+        "timestamp": f"{today_str}T08:15:00",
+        "check_type": "FACE_AI",
+        "status": "LATE",
+        "violation_reason": "Đi trễ có lỗi nhận diện"
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["check_status"] == "LATE"
+
+    # Kiểm tra database: Bản ghi đã chuyển từ ABSENT sang LATE
+    conn = get_db()
+    try:
+        log = conn.execute("SELECT status, violation_details FROM attendance_logs WHERE student_id=? AND date_only=?", (stu_id, today_str)).fetchone()
+        assert log["status"] == "LATE"
+        assert "Đi trễ" in log["violation_details"]
+    finally:
+        conn.close()
+

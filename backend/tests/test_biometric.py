@@ -16,7 +16,7 @@ def test_biometric_session_init(client):
     data = res.json()
     assert data["status"] == "success"
     assert "session_id" in data
-    assert data["required_sweep_angle"] == "160_DEGREES"
+    assert data["required_sweep_angle"] in ("BIOMETRIC_SWEEP", "160_DEGREES")
     assert len(data["angle_targets"]) == 6
 
 def test_upload_biometric_samples_requires_auth(client):

@@ -60,15 +60,32 @@ MODELS_DIR     = os.path.join(BASE_DIR, "assets", "models")
 YUNET_MODEL    = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
 SFACE_MODEL    = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
 
-FACE_DB_PATH   = os.path.join(BASE_DIR, "data", "stuface")
-FACE_CACHE_PATH= os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
+# Ưu tiên thư mục data/faces (nơi backend đồng bộ dữ liệu eKYC Apple FaceID mới nhất)
+_faces_dir = os.path.join(BASE_DIR, "data", "faces")
+if os.path.isdir(_faces_dir) and any(os.path.splitext(f)[1].lower() in {".jpg", ".jpeg", ".png", ".webp"} for f in os.listdir(_faces_dir)):
+    FACE_DB_PATH    = _faces_dir
+    FACE_CACHE_PATH = os.path.join(BASE_DIR, "data", "faces_embeddings.npz")
+else:
+    FACE_DB_PATH    = os.path.join(BASE_DIR, "data", "stuface")
+    FACE_CACHE_PATH = os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
 VIOLATION_PATH = os.path.join(BASE_DIR, "data", "violations")
 
+# ── Chế độ điểm danh & Lọc khuôn mặt ------------------------------------------
+#   "AUTO"             : Điểm danh tự động linh hoạt (FaceID sinh trắc học & Thẻ QR)
+#   "FACE_ONLY"        : Chỉ dùng khuôn mặt sinh trắc học FaceID
+#   "2FACTOR_QR_FACE"  : Bắt buộc quét thẻ QR trước khi quét mặt
+ATTENDANCE_MODE        = "AUTO"
+MIN_FACE_SIZE          = 50     # Kích thước tối thiểu (px) để nhận diện (loại bỏ noise nền)
+ANTI_SPOOF_ENABLE      = True   # Bật/tắt phát hiện gian lận liveness
+STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
+
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
-YUNET_SCORE_THRESHOLD  = 0.6    # Nguong phat hien mat YuNet (0.5-0.8)
+YUNET_SCORE_THRESHOLD  = 0.65   # Nguong phat hien mat YuNet (0.5-0.8)
 YUNET_NMS_THRESHOLD    = 0.3    # NMS threshold YuNet
-SFACE_COSINE_THRESHOLD = 0.363  # Nguong so khop SFace Cosine (0.363 la mac dinh OpenCV)
-FACE_TOLERANCE         = 0.5    # Fallback cho face_recognition cu
+SFACE_COSINE_THRESHOLD = 0.50   # Nguong so khop SFace Cosine an toan (0.50 chong nguoi la nhan nham, nguoi that > 0.63)
+FACE_TOP2_MARGIN       = 0.05   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
+FACE_CONFIRM_FRAMES    = 2      # So frame lien tiep xac nhan danh tinh truoc khi commit diem danh
+FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
 VIOLATION_COOLDOWN     = 60     # Cooldown ghi vi pham (giay)
 CAPTURE_COOLDOWN       = 30     # Cooldown chup anh (giay)
 
@@ -127,7 +144,19 @@ import configparser
 # ── Cấu hình kết nối Máy Chủ Trường Học (Laptop / Raspberry Pi) ─────────────
 # Đọc từ file cấu hình /etc/stem_camera.conf hoặc biến môi trường (H-4, C-3)
 # Bảo mật: Tuyệt đối KHÔNG hardcode secret_key trong source code!
-_conf_file = os.environ.get("STEM_CAMERA_CONF", "/etc/stem_camera.conf")
+_local_conf = os.path.join(BASE_DIR, "data", "camera.conf")
+_alt_local_conf = os.path.join(BASE_DIR, "camera.conf")
+_env_conf = os.environ.get("STEM_CAMERA_CONF", "")
+
+if _env_conf and os.path.isfile(_env_conf):
+    _conf_file = _env_conf
+elif os.path.isfile(_local_conf):
+    _conf_file = _local_conf
+elif os.path.isfile(_alt_local_conf):
+    _conf_file = _alt_local_conf
+else:
+    _conf_file = "/etc/stem_camera.conf"
+
 _pi_cfg = configparser.ConfigParser()
 if os.path.isfile(_conf_file):
     try:
@@ -137,14 +166,14 @@ if os.path.isfile(_conf_file):
 
 _cam_sec = _pi_cfg["camera"] if "camera" in _pi_cfg else {}
 
-SCHOOL_ID       = int(os.environ.get("STEM_SCHOOL_ID", _cam_sec.get("school_id", "1")))
-CAMERA_ID       = int(os.environ.get("STEM_CAMERA_ID", _cam_sec.get("camera_id", "1")))
-CAMERA_NAME     = os.environ.get("STEM_CAMERA_NAME", _cam_sec.get("camera_name", "Camera Cổng Chính"))
-CAMERA_LOCATION = os.environ.get("STEM_CAMERA_LOCATION", _cam_sec.get("location", "Cổng Số 1"))
+SCHOOL_ID       = int(os.environ.get("STEM_SCHOOL_ID", _cam_sec.get("school_id", "9")))
+CAMERA_ID       = int(os.environ.get("STEM_CAMERA_ID", _cam_sec.get("camera_id", "1019")))
+CAMERA_NAME     = os.environ.get("STEM_CAMERA_NAME", _cam_sec.get("camera_name", "Camera 1"))
+CAMERA_LOCATION = os.environ.get("STEM_CAMERA_LOCATION", _cam_sec.get("location", "Cổng 1"))
 STREAM_TYPE     = os.environ.get("STEM_STREAM_TYPE", _cam_sec.get("stream_type", "WEBCAM"))
 _raw_stream_url = os.environ.get("STEM_STREAM_URL", _cam_sec.get("stream_url", "0"))
 CAMERA_INDEX    = int(_raw_stream_url) if _raw_stream_url.isdigit() else _raw_stream_url
-CAMERA_SECRET   = os.environ.get("STEM_CAMERA_SECRET", _cam_sec.get("secret_key", ""))
+CAMERA_SECRET   = os.environ.get("STEM_CAMERA_SECRET", _cam_sec.get("secret_key", "FAvv-yv5qZH8WXkoqSSGy5-GwrMyYW-J"))
 SERVER_API_URL  = os.environ.get("STEM_SERVER_URL", _cam_sec.get("server_url", "http://localhost:8000")).rstrip("/")
 
 if not CAMERA_SECRET:

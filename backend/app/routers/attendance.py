@@ -7,6 +7,8 @@ GET  /api/v1/s/{school_id}/attendance/student/{student_id} — Student's own his
 """
 import logging
 import json
+import base64
+import time
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends, Query, Header, BackgroundTasks, Request
 from fastapi.responses import FileResponse
@@ -30,13 +32,16 @@ class AttendanceSync(BaseModel):
     station_secret_key: str
     student_qr_token:   Optional[str] = None
     student_code:       Optional[str] = None
-    timestamp:          str                   # ISO datetime
-    check_type:         str = "FACE_AI"       # FACE_AI | QR_SCAN | MANUAL
-    status:             str = "ON_TIME"       # ON_TIME | LATE | ABSENT
+    student_id:         Optional[int] = None
+    timestamp:          Optional[str] = None          # ISO datetime
+    check_type:         str = "FACE_AI"               # FACE_AI | QR_SCAN | MANUAL
+    status:             str = "ON_TIME"               # ON_TIME | LATE | ABSENT
     uniform_status:     str = "UNKNOWN"
     spoof_status:       str = "SKIPPED"
     confidence_score:   float = 0.0
     proof_image_url:    Optional[str] = None
+    proof_image_base64: Optional[str] = None          # Direct snapshot base64
+    violation_reason:   Optional[str] = None          # Mo ta vi pham / loi neu co
 
 
 def _check_scope(school_id: int, current: dict):
@@ -49,10 +54,18 @@ def _check_scope(school_id: int, current: dict):
 @router.get("")
 async def list_attendance(
     school_id: int,
-    date:      Optional[str] = Query(None, description="YYYY-MM-DD"),
-    class_id:  Optional[int] = Query(None),
-    student_id: Optional[int] = Query(None),
-    current:   dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))
+    date:           Optional[str] = Query(None, description="YYYY-MM-DD"),
+    date_from:      Optional[str] = Query(None, description="YYYY-MM-DD"),
+    date_to:        Optional[str] = Query(None, description="YYYY-MM-DD"),
+    time_from:      Optional[str] = Query(None, description="HH:MM"),
+    time_to:        Optional[str] = Query(None, description="HH:MM"),
+    time_mode:      Optional[str] = Query("daily", description="daily | continuous"),
+    status:         Optional[str] = Query(None),
+    uniform_status: Optional[str] = Query(None),
+    class_id:       Optional[int] = Query(None),
+    student_id:     Optional[int] = Query(None),
+    limit:          int = Query(1000, ge=1, le=10000),
+    current:        dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))
 ):
     _check_scope(school_id, current)
     conn = get_db()
@@ -68,17 +81,47 @@ async def list_attendance(
         if date:
             sql += " AND a.date_only=?"
             params.append(date)
+        else:
+            if date_from:
+                sql += " AND a.date_only >= ?"
+                params.append(date_from)
+            if date_to:
+                sql += " AND a.date_only <= ?"
+                params.append(date_to)
+
+        if time_mode == "continuous" and date_from and date_to:
+            tf = f"{time_from or '00:00'}:00"
+            tt = f"{time_to or '23:59'}:59"
+            sql += " AND replace(a.timestamp, ' ', 'T') >= ? AND replace(a.timestamp, ' ', 'T') <= ?"
+            params += [f"{date_from}T{tf}", f"{date_to}T{tt}"]
+        else:
+            if time_from:
+                sql += " AND strftime('%H:%M', replace(a.timestamp, ' ', 'T')) >= ?"
+                params.append(time_from)
+            if time_to:
+                sql += " AND strftime('%H:%M', replace(a.timestamp, ' ', 'T')) <= ?"
+                params.append(time_to)
+
+        if status:
+            sql += " AND a.status=?"
+            params.append(status)
+        if uniform_status:
+            sql += " AND a.uniform_status=?"
+            params.append(uniform_status)
         if class_id:
             sql += " AND s.class_id=?"
             params.append(class_id)
         if student_id:
             sql += " AND a.student_id=?"
             params.append(student_id)
+
         # TEACHER scope: only own class
         if current["role"] == "TEACHER":
             sql += " AND c.homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?)"
             params += [school_id, current["username"]]
-        sql += " ORDER BY a.timestamp DESC LIMIT 500"
+
+        sql += " ORDER BY a.timestamp DESC LIMIT ?"
+        params.append(limit)
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -146,10 +189,16 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
 
         # Find student
         student = None
-        if req.student_qr_token:
-            student = conn.execute("SELECT * FROM students WHERE school_id=? AND qr_token=?", (school_id, req.student_qr_token)).fetchone()
+        if req.student_id:
+            student = conn.execute("SELECT * FROM students WHERE school_id=? AND id=?", (school_id, req.student_id)).fetchone()
+        elif req.student_qr_token:
+            student = conn.execute("SELECT * FROM students WHERE school_id=? AND qr_token=?", (school_id, req.student_qr_token.strip())).fetchone()
         elif req.student_code:
-            student = conn.execute("SELECT * FROM students WHERE school_id=? AND student_code=?", (school_id, req.student_code)).fetchone()
+            code_clean = req.student_code.strip()
+            student = conn.execute(
+                "SELECT * FROM students WHERE school_id=? AND (LOWER(student_code)=LOWER(?) OR qr_token=?)",
+                (school_id, code_clean, code_clean)
+            ).fetchone()
 
         if not student:
             conn.commit()
@@ -157,11 +206,12 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
 
         # Parse date & time
         try:
-            dt = datetime.fromisoformat(req.timestamp)
+            dt = datetime.fromisoformat(req.timestamp) if req.timestamp else datetime.now()
         except Exception:
             dt = datetime.now()
         date_only = dt.strftime("%Y-%m-%d")
         time_only = dt.strftime("%H:%M")
+        iso_timestamp = dt.isoformat()
 
         # Load school rules config — hỗ trợ cả cấu trúc phẳng và cấu trúc lồng AI (H-5)
         school_row = conn.execute("SELECT rules_config FROM schools WHERE id=?", (school_id,)).fetchone()
@@ -173,52 +223,145 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
         checkin_late_until = rules.get("checkin_late_until") or time_rules.get("late_cutoff", "19:00")
         checkin_on_time_until = rules.get("checkin_on_time_until") or time_rules.get("on_time_deadline", "07:15")
 
-        # Validate gate hours — reject out of operational bounds
-        if time_only < checkin_from or time_only > checkin_late_until:
-            conn.commit()
-            return {
-                "status": "out_of_hours",
-                "message": f"Ngoài khung giờ điểm danh trường học ({checkin_from} - {checkin_late_until})."
-            }
+        late_deduct = rules.get("late_deduct_points") or time_rules.get("late_deduct_points", 2)
+        violation_deduct = rules.get("violation_deduct_points") or uniform_rules.get("shirt", {}).get("violation_deduct_points", 3)
+        absent_deduct = rules.get("absent_deduct_points") or time_rules.get("absent_deduct_points", 5)
 
-        # Auto-enforce LATE status if checked in after checkin_on_time_until
+        # ── XỬ LÝ LỖI & VI PHẠM (ĐẢM BẢO HỌC SINH CÓ DỮ LIỆU DB KHÔNG BỊ VẮNG) ──
+        # Quy tắc: Học sinh đã được nhận diện tại trường thì CHẮC CHẮN ĐÃ ĐẾN TRƯỜNG (CÓ MẶT)
         effective_status = req.status
-        if effective_status == "ON_TIME" and time_only > checkin_on_time_until:
+        is_late_by_time = (time_only > checkin_on_time_until)
+        is_out_of_standard_hours = (time_only < checkin_from or time_only > checkin_late_until)
+
+        # Thu thập chi tiết vi phạm / lỗi
+        violation_details_list = []
+        if req.violation_reason and req.violation_reason.strip():
+            violation_details_list.append(req.violation_reason.strip())
+        if req.uniform_status == "VIOLATION" and not any("phục" in v.lower() or "phuc" in v.lower() for v in violation_details_list):
+            violation_details_list.append("Vi phạm đồng phục")
+        if is_out_of_standard_hours and not any("ngoài giờ" in v.lower() or "ngoai gio" in v.lower() for v in violation_details_list):
+            violation_details_list.append(f"Điểm danh ngoài khung giờ quy định ({time_only})")
+        elif is_late_by_time and not any("trễ" in v.lower() or "tre" in v.lower() for v in violation_details_list):
+            violation_details_list.append(f"Đi trễ ({time_only} > {checkin_on_time_until})")
+        if req.spoof_status == "FAILED":
+            violation_details_list.append("Cảnh báo nghi vấn sinh trắc học")
+
+        violation_details = "; ".join(violation_details_list) if violation_details_list else None
+
+        # Tuyệt đối không để học sinh có mặt bị đánh dấu ABSENT
+        if effective_status in ("ABSENT", "WARN", "VIOLATION", "ERROR"):
+            effective_status = "LATE"
+        elif effective_status == "ON_TIME" and (is_late_by_time or is_out_of_standard_hours):
             effective_status = "LATE"
 
-        # Prevent duplicate for same day
+        # ── XỬ LÝ ẢNH CHỤP BẰNG CHỨNG LỖI (PROOF IMAGE) ──
+        proof_image_url = req.proof_image_url
+        if req.proof_image_base64:
+            try:
+                proofs_dir = UPLOAD_DIR / "proofs"
+                proofs_dir.mkdir(parents=True, exist_ok=True)
+                raw_b64 = req.proof_image_base64
+                if "," in raw_b64:
+                    raw_b64 = raw_b64.split(",", 1)[1]
+                img_bytes = base64.b64decode(raw_b64)
+                fn = f"violation_{school_id}_{student['id']}_{date_only}_{int(time.time()*1000)}.jpg"
+                (proofs_dir / fn).write_bytes(img_bytes)
+                proof_image_url = f"/uploads/proofs/{fn}"
+            except Exception as e:
+                log.warning(f"Không thể lưu ảnh chụp lỗi Base64: {e}")
+
+        # Fallback ảnh chân dung nếu có lỗi vi phạm mà chưa có ảnh chụp
+        if not proof_image_url and (violation_details or effective_status == "LATE" or req.uniform_status == "VIOLATION"):
+            proof_image_url = student["face_photo_url"] or None
+
+        # ── KIỂM TRA BẢN GHI ĐIỂM DANH TRONG NGÀY ──
         dup = conn.execute(
-            "SELECT id FROM attendance_logs WHERE student_id=? AND date_only=? AND check_type=?",
-            (student["id"], date_only, req.check_type)
+            "SELECT id, status, uniform_status, proof_image_url, violation_details FROM attendance_logs WHERE student_id=? AND date_only=?",
+            (student["id"], date_only)
         ).fetchone()
-        if dup:
-            conn.commit()
-            return {"status": "duplicate", "message": "Học sinh đã điểm danh hôm nay."}
 
-        conn.execute("""
-            INSERT INTO attendance_logs (
-                student_id, camera_station_id, school_id,
-                timestamp, date_only, check_type, status,
-                uniform_status, spoof_status, confidence_score, proof_image_url
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-        """, (
-            student["id"], station["id"], school_id,
-            req.timestamp, date_only, req.check_type, effective_status,
-            req.uniform_status, req.spoof_status, req.confidence_score, req.proof_image_url
-        ))
-
-        # Trừ điểm kỷ luật độc lập cho cả đi trễ và vi phạm trang phục
         deduct = 0
-        if effective_status == "LATE":
-            deduct += rules.get("late_deduct_points") or time_rules.get("late_deduct_points", 2)
-        if req.uniform_status == "VIOLATION":
-            u_deduct = rules.get("violation_deduct_points") or uniform_rules.get("shirt", {}).get("violation_deduct_points", 3)
-            deduct += u_deduct
+        if dup:
+            # NẾU TRƯỚC ĐÓ BỊ ĐÁNH DẤU ABSENT (VẮNG) -> HỌC SINH NAY ĐÃ ĐẾN, XÓA VẮNG VÀ CHUYỂN THÀNH CÓ MẶT!
+            if dup["status"] == "ABSENT":
+                # Hoàn lại điểm phạt vắng
+                conn.execute(
+                    "UPDATE students SET current_points = MIN(100, current_points + ?) WHERE id=?",
+                    (absent_deduct, student["id"])
+                )
+                if effective_status == "LATE":
+                    deduct += late_deduct
+                if req.uniform_status == "VIOLATION":
+                    deduct += violation_deduct
+                if deduct > 0:
+                    conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
 
-        if deduct:
-            conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
+                conn.execute("""
+                    UPDATE attendance_logs SET
+                        camera_station_id=?,
+                        timestamp=?,
+                        check_type=?,
+                        status=?,
+                        uniform_status=?,
+                        spoof_status=?,
+                        confidence_score=?,
+                        proof_image_url=COALESCE(?, proof_image_url),
+                        violation_details=?
+                    WHERE id=?
+                """, (
+                    station["id"], iso_timestamp, req.check_type, effective_status,
+                    req.uniform_status, req.spoof_status, req.confidence_score,
+                    proof_image_url, violation_details, dup["id"]
+                ))
+                conn.commit()
+                log.info(f"Học sinh {student['student_code']} đã chuyển từ ABSENT sang {effective_status} (đã ghi nhận lỗi & có mặt).")
+            else:
+                # Đã điểm danh hôm nay -> Cập nhật thêm ảnh chụp lỗi / vi phạm nếu có
+                if proof_image_url or violation_details:
+                    conn.execute("""
+                        UPDATE attendance_logs SET
+                            proof_image_url=COALESCE(?, proof_image_url),
+                            violation_details=COALESCE(?, violation_details),
+                            uniform_status=CASE WHEN ?='VIOLATION' THEN 'VIOLATION' ELSE uniform_status END
+                        WHERE id=?
+                    """, (proof_image_url, violation_details, req.uniform_status, dup["id"]))
+                    conn.commit()
 
-        conn.commit()
+                return {
+                    "status": "already_checked_in",
+                    "message": f"Học sinh {student['full_name']} đã được ghi nhận có mặt hôm nay ({dup['status']}).",
+                    "student_name": student["full_name"],
+                    "student_code": student["student_code"],
+                    "check_status": dup["status"],
+                    "is_present": True,
+                    "proof_image_url": proof_image_url or dup["proof_image_url"],
+                    "violation_details": violation_details or dup["violation_details"]
+                }
+        else:
+            # Chưa có bản ghi hôm nay -> Tạo bản ghi điểm danh mới
+            if effective_status == "LATE":
+                deduct += late_deduct
+            if req.uniform_status == "VIOLATION":
+                deduct += violation_deduct
+
+            conn.execute("""
+                INSERT INTO attendance_logs (
+                    student_id, camera_station_id, school_id,
+                    timestamp, date_only, check_type, status,
+                    uniform_status, spoof_status, confidence_score, proof_image_url,
+                    violation_details
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (
+                student["id"], station["id"], school_id,
+                iso_timestamp, date_only, req.check_type, effective_status,
+                req.uniform_status, req.spoof_status, req.confidence_score, proof_image_url,
+                violation_details
+            ))
+
+            if deduct > 0:
+                conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
+
+            conn.commit()
 
         # Lấy tên lớp học của học sinh để hiển thị thông báo đầy đủ
         class_name = ""
@@ -229,23 +372,26 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
 
         # ── Broadcast realtime lên WebSocket dashboard ──
         ws_payload = {
-            "type":           "ATTENDANCE_LOG",
-            "school_id":      school_id,
-            "student_id":     student["id"],
-            "student_name":   student["full_name"],
-            "student_code":   student["student_code"],
-            "class_name":     class_name,
-            "status":         effective_status,
-            "check_type":     req.check_type,
-            "uniform_status": req.uniform_status,
-            "confidence":     req.confidence_score,
-            "timestamp":      req.timestamp,
-            "station_id":     station["id"],
-            "station_name":   dict(station).get("name", ""),
-            "points_deducted": deduct,
+            "type":              "ATTENDANCE_LOG",
+            "school_id":         school_id,
+            "student_id":        student["id"],
+            "student_name":      student["full_name"],
+            "student_code":      student["student_code"],
+            "class_name":        class_name,
+            "status":            effective_status,
+            "check_type":        req.check_type,
+            "uniform_status":    req.uniform_status,
+            "confidence":        req.confidence_score,
+            "timestamp":         iso_timestamp,
+            "station_id":        station["id"],
+            "station_name":      dict(station).get("name", ""),
+            "points_deducted":   deduct,
+            "proof_image_url":   proof_image_url,
+            "violation_details": violation_details,
+            "is_present":        True
         }
         background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
-        log.info(f"[WS] Broadcast attendance to school {school_id}: {student['full_name']} → {effective_status}")
+        log.info(f"[WS] Broadcast attendance to school {school_id}: {student['full_name']} → {effective_status} (proof: {proof_image_url})")
 
         # Gửi thông báo đến phụ huynh nếu có SĐT phụ huynh
         if student["parent_phone"]:
@@ -259,11 +405,15 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             )
 
         return {
-            "status":          "success",
-            "message":         f"Điểm danh thành công: {student['full_name']}",
-            "student_name":    student["full_name"],
-            "check_status":    effective_status,
-            "points_deducted": deduct
+            "status":            "success",
+            "message":           f"Điểm danh thành công: {student['full_name']}" + (f" (Đã chụp lại lỗi: {violation_details})" if violation_details else ""),
+            "student_name":      student["full_name"],
+            "student_code":      student["student_code"],
+            "check_status":      effective_status,
+            "is_present":        True,
+            "violation_details": violation_details,
+            "proof_image_url":   proof_image_url,
+            "points_deducted":   deduct
         }
     finally:
         conn.close()
@@ -380,6 +530,12 @@ async def export_attendance_csv(
     school_id: int,
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
+    time_from: Optional[str] = Query(None),
+    time_to: Optional[str] = Query(None),
+    time_mode: Optional[str] = Query("daily"),
+    class_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    uniform_status: Optional[str] = Query(None),
     date: Optional[str] = Query(None),
     current: dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER", "ADMIN"))
 ):
@@ -389,7 +545,17 @@ async def export_attendance_csv(
         date_from = date
         date_to = date
     from app.services.report_service import generate_attendance_csv
-    csv_rel = await generate_attendance_csv(school_id, date_from, date_to)
+    csv_rel = await generate_attendance_csv(
+        school_id=school_id,
+        date_from=date_from,
+        date_to=date_to,
+        time_from=time_from,
+        time_to=time_to,
+        time_mode=time_mode,
+        class_id=class_id,
+        status=status,
+        uniform_status=uniform_status
+    )
     filename = csv_rel.split("/")[-1]
     filepath = UPLOAD_DIR / "reports" / filename
     return FileResponse(

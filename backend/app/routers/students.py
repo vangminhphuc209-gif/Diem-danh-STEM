@@ -226,13 +226,39 @@ async def enroll_student_faceid(
         except Exception as e:
             log.warning(f"Could not copy face photo to edge dir: {e}")
 
-        # 3. Save multi-angle frames for deep model training if provided
+        # 3. Save and copy multi-angle frames (left, right, tilt) for deep multi-angle recognition
         if payload.left_image_b64:
-            _save_b64_image(payload.left_image_b64, UPLOAD_DIR / "faces" / f"{student_code}_left.jpg")
+            left_backend = UPLOAD_DIR / "faces" / f"{student_code}_left.jpg"
+            _save_b64_image(payload.left_image_b64, left_backend)
+            try:
+                shutil.copy2(str(left_backend), str(edge_face_dir / f"{student_code}_left.jpg"))
+            except Exception as e:
+                log.warning(f"Could not copy left face to edge dir: {e}")
+
         if payload.right_image_b64:
-            _save_b64_image(payload.right_image_b64, UPLOAD_DIR / "faces" / f"{student_code}_right.jpg")
+            right_backend = UPLOAD_DIR / "faces" / f"{student_code}_right.jpg"
+            _save_b64_image(payload.right_image_b64, right_backend)
+            try:
+                shutil.copy2(str(right_backend), str(edge_face_dir / f"{student_code}_right.jpg"))
+            except Exception as e:
+                log.warning(f"Could not copy right face to edge dir: {e}")
+
         if payload.tilt_image_b64:
-            _save_b64_image(payload.tilt_image_b64, UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg")
+            tilt_backend = UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg"
+            _save_b64_image(payload.tilt_image_b64, tilt_backend)
+            try:
+                shutil.copy2(str(tilt_backend), str(edge_face_dir / f"{student_code}_tilt.jpg"))
+            except Exception as e:
+                log.warning(f"Could not copy tilt face to edge dir: {e}")
+
+        # Xóa cache vector đặc trưng cũ trên Edge để trạm camera tự động nạp lại embeddings đa góc mới nhất
+        cache_npz = edge_face_dir.parent / "faces_embeddings.npz"
+        if cache_npz.exists():
+            try:
+                cache_npz.unlink()
+            except Exception:
+                pass
+        edge_face_dir.touch(exist_ok=True)
 
         face_url = f"/uploads/faces/{face_filename}"
         conn.execute(

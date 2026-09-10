@@ -28,6 +28,10 @@ def setup_test_db():
             INSERT OR REPLACE INTO schools (id, school_code, name, province_city, status)
             VALUES (1, 'thpt-test-school', 'Trường THPT Thử Nghiệm Số 1', 'Hà Nội', 'ACTIVE')
         """)
+        conn.execute("""
+            INSERT OR REPLACE INTO users (id, school_id, username, password_hash, salt, full_name, role, status)
+            VALUES (1, 1, 'admin', 'hash', 'salt', 'Admin User', 'ADMIN', 'ACTIVE')
+        """)
         conn.commit()
 
     # Seed test platform admin with valid PBKDF2 hash
@@ -35,10 +39,21 @@ def setup_test_db():
     salt = generate_salt()
     pw   = hash_password("TestAdmin@2026!", salt)
     conn.execute("DELETE FROM platform_admins WHERE email='admin@stemapp.vn'")
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO platform_admins (email, full_name, password_hash, salt) VALUES (?,?,?,?)",
         ("admin@stemapp.vn", "Platform Admin", pw, salt)
     )
+    existing_admin = conn.execute("SELECT id FROM users WHERE username='admin' AND school_id=1").fetchone()
+    if existing_admin:
+        conn.execute("""
+            UPDATE users SET password_hash=?, salt=?, full_name='Admin User', role='ADMIN', status='ACTIVE'
+            WHERE id=?
+        """, (pw, salt, existing_admin["id"]))
+    else:
+        conn.execute("""
+            INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status)
+            VALUES (1, 'admin', ?, ?, 'Admin User', 'ADMIN', 'ACTIVE')
+        """, (pw, salt))
     conn.commit()
     conn.close()
     yield

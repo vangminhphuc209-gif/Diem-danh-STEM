@@ -1,21 +1,41 @@
 /**
  * ============================================================================
- * BIOMETRIC SCANNER & CONSENT ONBOARDING MODULE (eKYC 160° Apple FaceID HUD)
- * File: assets/js/biometric-scanner.js
- * Author: Antigravity Multi-Tenant STEM Architecture
+ * BIOMETRIC SCANNER & CONSENT ONBOARDING MODULE (eKYC Apple FaceID 3-Pose HUD)
+ * Author: Edusams Engineering Team
+ * Design System: Apple FaceID HUD with Live Pose Estimation
  * ============================================================================
  */
 
 (function(window) {
   'use strict';
 
-  // ── 5 Standard Target Angles for FaceID High-Precision Biometrics ──
+  // ── 3 Standard Apple FaceID Poses: Center, Left, Right (~10s Total) ──
+  const REQUIRED_HOLD_FRAMES = 75; // ~2.5s steady hold per angle -> 3 poses take ~10s total for thorough capture
   const ANGLE_TARGETS = [
-    { id: 'center',    name: 'Góc Chính Diện (0°)',     prompt: 'Nhìn thẳng vào camera',             minYaw: -12, maxYaw: 12, minPitch: -12, maxPitch: 12 },
-    { id: 'mid-left',  name: 'Nghiêng Trái (-25°)',     prompt: 'Từ từ quay đầu sang TRÁI một chút', minYaw: -45, maxYaw: -15, minPitch: -20, maxPitch: 20 },
-    { id: 'mid-right', name: 'Nghiêng Phải (+25°)',    prompt: 'Từ từ quay đầu sang PHẢI một chút', minYaw: 15,  maxYaw: 45,  minPitch: -20, maxPitch: 20 },
-    { id: 'tilt-up',   name: 'Ngước Nhẹ Lên (+15°)',    prompt: 'Hơi ngước cằm lên một chút',        minYaw: -18, maxYaw: 18, minPitch: -35, maxPitch: -10 },
-    { id: 'tilt-down', name: 'Cúi Nhẹ Xuống (-15°)',    prompt: 'Hơi cúi cằm xuống một chút',        minYaw: -18, maxYaw: 18, minPitch: 10,  maxPitch: 35 },
+    {
+      id: 'center',
+      name: 'Chính Diện',
+      prompt: '🎯 Bước 1/3: Nhìn thẳng vào camera',
+      subPrompt: 'Giữ khuôn mặt ổn định trong khung hình',
+      direction: 'center',
+      minYaw: -14, maxYaw: 14, minPitch: -18, maxPitch: 18
+    },
+    {
+      id: 'left',
+      name: 'Nghiêng Trái',
+      prompt: '👈 Bước 2/3: Từ từ quay mặt sang TRÁI',
+      subPrompt: 'Quay nhẹ đầu sang bên trái theo hướng dẫn',
+      direction: 'left',
+      minYaw: -45, maxYaw: -12, minPitch: -22, maxPitch: 22
+    },
+    {
+      id: 'right',
+      name: 'Nghiêng Phải',
+      prompt: '👉 Bước 3/3: Từ từ quay mặt sang PHẢI',
+      subPrompt: 'Quay nhẹ đầu sang bên phải theo hướng dẫn',
+      direction: 'right',
+      minYaw: 12,  maxYaw: 45,  minPitch: -22, maxPitch: 22
+    }
   ];
 
   class BiometricOnboardingEngine {
@@ -31,6 +51,10 @@
       this.smoothedPitch = 0;
       this.isUploading = false;
       this.autoCaptureEnabled = true;
+      this.isAutoSequencing = true;
+      this.phaseStartTime = null;
+      this.phaseDurations = [3000, 3500, 3500]; // 3s front, 3.5s left, 3.5s right -> ~10s total
+      this.phaseProgress = 0;
       this.domInjected = false;
     }
 
@@ -60,7 +84,7 @@
             <div class="bio-consent-body">
               <div class="bio-legal-box">
                 <h4>📜 Điều khoản & Cam kết Bảo mật eKYC</h4>
-                <p>Nhằm phục vụ công tác điểm danh thông minh tự động và đảm bảo an toàn học đường, nhà trường triển khai thu nhận dữ liệu nhận diện khuôn mặt đa góc (160° eKYC) với các cam kết sau:</p>
+                <p>Nhằm phục vụ công tác điểm danh thông minh tự động và đảm bảo an toàn học đường, nhà trường triển khai thu nhận dữ liệu nhận diện khuôn mặt đa góc (quét sinh trắc học eKYC) với các cam kết sau:</p>
                 <ul>
                   <li><b>Mục đích độc quyền:</b> Dữ liệu ảnh và vector đặc trưng chỉ phục vụ điểm danh và quản lý nền nếp học đường nội bộ.</li>
                   <li><b>Bảo mật mã hóa:</b> Toàn bộ vector khuôn mặt được mã hóa chuẩn <b>AES-256</b> và chỉ lưu trữ tại máy chủ bảo mật của nhà trường.</li>
@@ -81,7 +105,7 @@
             <div class="bio-footer">
               <button class="bio-btn-secondary" onclick="BiometricScanner.skip()">Để Sau / Bỏ Qua</button>
               <button class="bio-btn-primary" id="bioBtnStartScan" onclick="BiometricScanner.proceedToScanner()">
-                📷 Bắt Đầu Quét Sinh Trắc Học (160°) →
+                📷 Bắt Đầu Quét Sinh Trắc Học →
               </button>
             </div>
           </div>
@@ -94,7 +118,7 @@
               <div class="bio-header-title">
                 <div class="bio-header-icon">👤</div>
                 <div class="bio-header-text">
-                  <h3 id="bioStudentNameDisplay">Quét Sinh Trắc Học 160° (eKYC)</h3>
+                  <h3 id="bioStudentNameDisplay">Quét Sinh Trắc Học (eKYC)</h3>
                   <span id="bioStudentCodeDisplay">Đăng ký dữ liệu khuôn mặt tự động</span>
                 </div>
               </div>
@@ -125,11 +149,14 @@
 
                 <!-- Action Controls Bar -->
                 <div class="bio-controls-bar">
-                  <button class="bio-btn-capture" id="bioBtnManualCapture" onclick="BiometricScanner.captureManual()">
-                    📸 Chụp Góc Này Ngay
+                  <button class="bio-btn-capture" id="bioBtnAutoScan" onclick="BiometricScanner.startAutoScanSequence()">
+                    ⚡ Tự Chụp Theo Hướng Dẫn (~10s)
                   </button>
-                  <button class="bio-btn-action" id="bioBtnQuickComplete" onclick="BiometricScanner.quickComplete()" title="Chụp nhanh hoàn tất">
-                    ⚡ Chụp Nhanh
+                  <button class="bio-btn-action" id="bioBtnManualCapture" onclick="BiometricScanner.captureManual()" title="Chụp ngay góc hiện tại">
+                    📸 Chụp Góc Này
+                  </button>
+                  <button class="bio-btn-action" id="bioBtnResetScan" onclick="BiometricScanner.resetAngles()" title="Quét lại từ đầu">
+                    🔄 Quét Lại
                   </button>
                 </div>
 
@@ -148,7 +175,7 @@
             </div>
 
             <div class="bio-footer" style="padding:12px 20px;">
-              <span style="font-size:0.8rem; color:#94a3b8;" id="bioProgressCount">Đã chụp: 0/7 góc</span>
+              <span style="font-size:0.8rem; color:#94a3b8;" id="bioProgressCount">Đã chụp: 0/3 góc (Chính diện & 2 bên)</span>
               <button class="bio-btn-secondary" onclick="BiometricScanner.skip()">Bỏ qua bước này</button>
             </div>
           </div>
@@ -188,7 +215,7 @@
       // Update Student Header Display
       const nameDisp = document.getElementById('bioStudentNameDisplay');
       const codeDisp = document.getElementById('bioStudentCodeDisplay');
-      if (nameDisp) nameDisp.innerText = this.activeEnrollment.studentName || 'Quét Sinh Trắc Học 160°';
+      if (nameDisp) nameDisp.innerText = this.activeEnrollment.studentName || 'Quét Sinh Trắc Học';
       if (codeDisp) codeDisp.innerText = `Mã HS: ${this.activeEnrollment.studentCode || '—'} • Trường: ${this.activeEnrollment.schoolId || '1'}`;
 
       // Open Consent Modal first (Legal compliance)
@@ -246,6 +273,9 @@
 
         video.srcObject = this.stream;
         await video.play();
+
+        // Kích hoạt chu trình Tự Chụp Theo Hướng Dẫn (~10 giây)
+        this.startAutoScanSequence();
 
         // Start render loop
         if (this.animFrame) cancelAnimationFrame(this.animFrame);
@@ -343,22 +373,41 @@
       // Draw Apple FaceID HUD Overlay
       this.drawHUD(ctx, w, h, pose);
 
-      // Auto-capture evaluation
-      if (this.autoCaptureEnabled && this.currentTargetIdx < ANGLE_TARGETS.length && !this.isUploading) {
+      // Auto-capture evaluation & Guided Auto-Scan Sequence (~10s total: 3.0s front + 3.5s left + 3.5s right)
+      if (this.isAutoSequencing && this.currentTargetIdx < ANGLE_TARGETS.length && !this.isUploading) {
         const target = ANGLE_TARGETS[this.currentTargetIdx];
+        if (!this.phaseStartTime) {
+          this.phaseStartTime = performance.now();
+        }
+
+        const duration = this.phaseDurations[this.currentTargetIdx] || 3500;
+        const elapsed = performance.now() - this.phaseStartTime;
+        const timeRatio = Math.min(1, elapsed / duration);
+
         const inYaw = pose.yaw >= target.minYaw && pose.yaw <= target.maxYaw;
         const inPitch = pose.pitch >= target.minPitch && pose.pitch <= target.maxPitch;
-        const luxOk = lux >= 45 && lux <= 240; // Softened adaptive range
-        const sharpOk = sharpness >= 30;       // Adaptive for mobile/webcam
+        const luxOk = lux >= 35 && lux <= 250;
+        const sharpOk = sharpness >= 25;
+        const isAligned = inYaw && inPitch && luxOk && sharpOk && pose.detected;
 
-        if (inYaw && inPitch && luxOk && sharpOk && pose.detected) {
+        if (isAligned) {
           this.holdFrames++;
-          if (this.holdFrames >= 8) {
-            this.captureCurrent(canvas, target, pose, lux, sharpness);
-            this.holdFrames = 0;
-          }
-        } else {
-          if (this.holdFrames > 0) this.holdFrames = Math.max(0, this.holdFrames - 2);
+        }
+
+        // Tỉ lệ hoàn thành của góc hiện tại (kết hợp thời gian trôi và độ khớp góc)
+        const holdRatio = Math.min(1, this.holdFrames / 40);
+        this.phaseProgress = Math.min(1, Math.max(timeRatio, holdRatio));
+
+        // Cập nhật dòng nhắc nhở đếm ngược trực quan
+        const sub = document.getElementById('bioPromptSub');
+        const remainSec = Math.max(0, ((duration - elapsed) / 1000)).toFixed(1);
+        if (sub) {
+          sub.innerText = `${target.subPrompt} • ⚡ Tự chụp sau ${remainSec}s`;
+        }
+
+        // Tự động chụp khi hết thời gian của góc hoặc khi mặt giữ ổn định xuất sắc
+        if (elapsed >= duration || this.holdFrames >= 45) {
+          this.captureCurrent(canvas, target, pose, lux, sharpness);
         }
       }
 
@@ -371,10 +420,10 @@
       const bPose = document.getElementById('bioPillPose');
 
       if (bLux) {
-        if (lux < 45) {
+        if (lux < 40) {
           bLux.className = 'bio-pill warn';
           bLux.innerText = `💡 Hơi tối (${Math.round(lux)} lx)`;
-        } else if (lux > 240) {
+        } else if (lux > 245) {
           bLux.className = 'bio-pill bad';
           bLux.innerText = `💡 Chói sáng (${Math.round(lux)} lx)`;
         } else {
@@ -394,18 +443,20 @@
       }
 
       if (bPose) {
+        const target = ANGLE_TARGETS[this.currentTargetIdx] || ANGLE_TARGETS[0];
         if (!pose.detected) {
           bPose.className = 'bio-pill warn';
           bPose.innerText = '📐 Chưa thấy mặt';
-        } else if (pose.faceRatio < 0.2) {
+        } else if (pose.faceRatio < 0.18) {
           bPose.className = 'bio-pill warn';
           bPose.innerText = '📐 Tiến lại gần hơn';
-        } else if (pose.faceRatio > 0.9) {
+        } else if (pose.faceRatio > 0.92) {
           bPose.className = 'bio-pill warn';
           bPose.innerText = '📐 Lùi ra xa một chút';
         } else {
-          bPose.className = 'bio-pill good';
-          bPose.innerText = `📐 Góc: ${Math.round(pose.yaw)}°`;
+          const inTarget = pose.yaw >= target.minYaw && pose.yaw <= target.maxYaw;
+          bPose.className = inTarget ? 'bio-pill good' : 'bio-pill warn';
+          bPose.innerText = inTarget ? `✅ Khớp góc ${target.name}` : `📐 Góc: ${Math.round(pose.yaw)}°`;
         }
       }
     }
@@ -418,8 +469,8 @@
 
       ctx.save();
 
-      // Vignette Mask
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+      // 1. Dark Vignette Background Mask
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.48)';
       ctx.fillRect(0, 0, w, h);
       ctx.globalCompositeOperation = 'destination-out';
       ctx.beginPath();
@@ -427,40 +478,94 @@
       ctx.fill();
       ctx.globalCompositeOperation = 'source-over';
 
-      // FaceID Oval Border
-      const isAligned = pose.detected && pose.faceRatio >= 0.2 && pose.faceRatio <= 0.9;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = isAligned ? 'rgba(34, 197, 94, 0.85)' : 'rgba(168, 85, 247, 0.7)';
-      ctx.shadowColor = isAligned ? '#22c55e' : '#a855f7';
-      ctx.shadowBlur = 15;
+      const target = ANGLE_TARGETS[this.currentTargetIdx] || ANGLE_TARGETS[0];
+      const isAngleMatched = pose.detected &&
+                             pose.yaw >= target.minYaw && pose.yaw <= target.maxYaw &&
+                             pose.pitch >= target.minPitch && pose.pitch <= target.maxPitch;
+
+      // 2. FaceID Oval Border
+      const isAligned = pose.detected && pose.faceRatio >= 0.18 && pose.faceRatio <= 0.92;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = isAngleMatched ? '#22c55e' : (isAligned ? 'rgba(56, 189, 248, 0.9)' : 'rgba(168, 85, 247, 0.7)');
+      ctx.shadowColor = isAngleMatched ? '#22c55e' : '#a855f7';
+      ctx.shadowBlur = isAngleMatched ? 22 : 12;
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Rotating Radar Tick Ring (Apple FaceID Style)
-      const now = performance.now() / 1000;
-      const totalTicks = 32;
+      // 3. Apple FaceID Radial Ticks (36 ticks total, 12 ticks per pose)
+      const totalTicks = 36;
       const ringR = Math.max(rx, ry) * 1.08;
+      const completedAngles = this.samples.length;
+      const completedTicks = (completedAngles / ANGLE_TARGETS.length) * totalTicks;
+
+      // Hold progress (0 to 1) for current angle
+      const activeTicks = (this.phaseProgress || 0) * (totalTicks / ANGLE_TARGETS.length);
 
       for (let i = 0; i < totalTicks; i++) {
-        const theta = (i / totalTicks) * Math.PI * 2 + now * 0.8;
-        const isCompleted = i < (this.samples.length / ANGLE_TARGETS.length) * totalTicks;
-        const tickLen = isCompleted ? 14 : 8;
+        const theta = (i / totalTicks) * Math.PI * 2 - Math.PI / 2;
+        const isDone = i < completedTicks;
+        const isHolding = !isDone && (i < completedTicks + activeTicks);
+        const tickLen = (isDone || isHolding) ? 14 : 7;
 
         const x1 = cx + Math.cos(theta) * ringR;
         const y1 = cy + Math.sin(theta) * ringR;
         const x2 = cx + Math.cos(theta) * (ringR + tickLen);
         const y2 = cy + Math.sin(theta) * (ringR + tickLen);
 
-        ctx.lineWidth = isCompleted ? 3 : 1.5;
-        ctx.strokeStyle = isCompleted ? '#22c55e' : 'rgba(255, 255, 255, 0.25)';
+        ctx.lineWidth = (isDone || isHolding) ? 3.5 : 1.5;
+        ctx.strokeStyle = isDone ? '#22c55e' : (isHolding ? '#38bdf8' : 'rgba(255, 255, 255, 0.22)');
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
       }
 
+      // 4. Directional Dynamic Guide Arrows & Indicators (Apple FaceID visual guide)
+      const now = performance.now() / 1000;
+      const bounce = Math.sin(now * 7) * 9;
+
+      ctx.shadowBlur = 12;
+      if (target.direction === 'left') {
+        // Arrow pointing Left
+        const arrowX = cx - rx - 24 + bounce;
+        const arrowY = cy;
+        ctx.fillStyle = isAngleMatched ? '#22c55e' : '#38bdf8';
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.font = 'bold 26px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👈', arrowX, arrowY);
+      } else if (target.direction === 'right') {
+        // Arrow pointing Right
+        const arrowX = cx + rx + 24 - bounce;
+        const arrowY = cy;
+        ctx.fillStyle = isAngleMatched ? '#22c55e' : '#38bdf8';
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.font = 'bold 26px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👉', arrowX, arrowY);
+      } else {
+        // Center Reticle Pulsing Dot
+        ctx.fillStyle = isAngleMatched ? '#22c55e' : 'rgba(168, 85, 247, 0.75)';
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5 + Math.sin(now * 5) * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       ctx.restore();
+    }
+
+    startAutoScanSequence() {
+      this.samples = [];
+      this.currentTargetIdx = 0;
+      this.holdFrames = 0;
+      this.isAutoSequencing = true;
+      this.phaseStartTime = performance.now();
+      this.phaseProgress = 0;
+      this.updateProgressUI();
     }
 
     captureCurrent(canvas, target, pose, lux, sharpness) {
@@ -480,8 +585,11 @@
         image_data: dataUrl
       });
 
-      // Update Target Angle
+      // Advance to next angle
       this.currentTargetIdx++;
+      this.phaseStartTime = performance.now();
+      this.phaseProgress = 0;
+      this.holdFrames = 0;
       this.updateProgressUI();
 
       if (this.currentTargetIdx >= ANGLE_TARGETS.length) {
@@ -490,39 +598,28 @@
     }
 
     /**
-     * Bấm nút Chụp Thủ Công ngay lập tức (Không cần đợi góc khớp)
+     * Bấm nút Chụp Thủ Công góc hiện tại
      */
     captureManual() {
       const canvas = document.getElementById('bioCanvasElement');
-      if (!canvas) return;
+      if (!canvas || this.isUploading) return;
 
       const target = ANGLE_TARGETS[this.currentTargetIdx] || ANGLE_TARGETS[0];
       this.captureCurrent(canvas, target, { yaw: 0, pitch: 0, detected: true }, 120, 80);
     }
 
     /**
-     * Chụp nhanh: Tự động gom đủ mẫu cơ bản và hoàn tất ngay
+     * Quét lại từ đầu nếu muốn chụp lại
+     */
+    resetAngles() {
+      this.startAutoScanSequence();
+    }
+
+    /**
+     * Tự động quét theo hướng dẫn
      */
     quickComplete() {
-      const canvas = document.getElementById('bioCanvasElement');
-      if (!canvas) return;
-
-      while (this.currentTargetIdx < Math.min(3, ANGLE_TARGETS.length)) {
-        const target = ANGLE_TARGETS[this.currentTargetIdx];
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-        this.samples.push({
-          angle_id: target.id,
-          angle_name: target.name,
-          target_yaw: 0,
-          actual_yaw: 0,
-          actual_pitch: 0,
-          lux: 120,
-          sharpness_score: 85,
-          image_data: dataUrl
-        });
-        this.currentTargetIdx++;
-      }
-      this.finishCapture();
+      this.startAutoScanSequence();
     }
 
     updateProgressUI() {
@@ -530,13 +627,24 @@
       const sub = document.getElementById('bioPromptSub');
       const bar = document.getElementById('bioProgressBar');
       const count = document.getElementById('bioProgressCount');
+      const btnAuto = document.getElementById('bioBtnAutoScan');
 
       const total = ANGLE_TARGETS.length;
       const current = Math.min(this.currentTargetIdx, total);
       const percent = Math.round((current / total) * 100);
 
       if (bar) bar.style.width = `${percent}%`;
-      if (count) count.innerText = `Đã chụp: ${current}/${total} góc (${percent}%)`;
+      if (count) count.innerText = `Đã chụp: ${current}/${total} góc (Chính diện & 2 bên mặt)`;
+
+      if (btnAuto) {
+        if (current >= total) {
+          btnAuto.innerText = '✅ Quét Hoàn Tất';
+          btnAuto.disabled = true;
+        } else {
+          btnAuto.innerText = `⚡ Tự Chụp Bước ${current + 1}/${total}`;
+          btnAuto.disabled = false;
+        }
+      }
 
       // Update dots
       ANGLE_TARGETS.forEach((_, idx) => {
@@ -551,7 +659,6 @@
       if (this.currentTargetIdx < total) {
         const t = ANGLE_TARGETS[this.currentTargetIdx];
         if (title) title.innerText = t.prompt;
-        if (sub) sub.innerText = `${t.name} • Giữ yên 1 giây hoặc bấm nút chụp bên dưới`;
       }
     }
 
@@ -637,7 +744,7 @@
 
         if (uploadRes.ok && uploadData.status === 'success') {
           if (typeof toast === 'function') {
-            toast('✅ Đăng Ký Sinh Trắc Học Thành Công', `Đã lưu ${this.samples.length} góc quét 160° bảo mật AES-256.`, 'success');
+            toast('✅ Đăng Ký Sinh Trắc Học Thành Công', `Đã lưu ${this.samples.length} góc quét sinh trắc học bảo mật AES-256.`, 'success');
           }
           this.cleanup();
           this.closeModal('bioModalScanner');

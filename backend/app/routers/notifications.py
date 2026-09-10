@@ -111,17 +111,6 @@ async def get_notifications(current: dict = Depends(get_current_user)):
                     "createdAt": time_str
                 })
 
-        # Default system announcement if empty
-        if not notifications:
-            notifications.append({
-                "id": 99,
-                "title": "Hệ thống điểm danh trực tuyến",
-                "content": "Kết nối thành công với máy chủ. Hệ thống sẵn sàng phục vụ điểm danh thời gian thực.",
-                "category": "ALL",
-                "isRead": True,
-                "createdAt": now_str
-            })
-
         return {"status": "success", "data": notifications}
     finally:
         conn.close()
