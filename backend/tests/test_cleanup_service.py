@@ -38,6 +38,8 @@ def test_cleanup_old_attendance_data():
     conn.commit()
     student = conn.execute("SELECT id FROM students WHERE school_id=1 AND student_code='TEST_CLEANUP_STUDENT'").fetchone()
     student_id = student["id"]
+    conn.execute("DELETE FROM attendance_logs WHERE student_id=?", (student_id,))
+    conn.commit()
 
     # Thêm 1 bản ghi cũ (10 ngày trước) và 1 bản ghi mới (hôm nay)
     conn.execute("""

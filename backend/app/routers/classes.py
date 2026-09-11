@@ -36,6 +36,14 @@ class RollCallRequest(BaseModel):
     items: List[RollCallItem]
 
 
+class JoinClassRequest(BaseModel):
+    invite_code: str
+
+
+class AssignTeacherRequest(BaseModel):
+    teacher_id: Optional[int] = None
+
+
 def _check_scope(school_id: int, current: dict):
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
         return
@@ -135,7 +143,8 @@ async def get_my_homeroom(
         if not cls:
             return {
                 "has_class": False,
-                "message": "Chưa được phân công phụ trách lớp chủ nhiệm nào."
+                "is_homeroom": False,
+                "message": "Tài khoản Giáo viên chưa được Ban Giám Hiệu bổ nhiệm làm GVCN cho lớp nào."
             }
 
         target_class_id = cls["id"]
@@ -242,13 +251,113 @@ async def create_class(school_id: int, req: CreateClass, current: dict = Depends
     _check_scope(school_id, current)
     conn = get_db()
     try:
+        teacher_id = req.homeroom_teacher_id
+        if teacher_id:
+            # Xác thực giáo viên có thuộc trường và có role TEACHER không
+            t = conn.execute("""
+                SELECT id, full_name FROM users
+                WHERE id=? AND school_id=? AND role='TEACHER' AND status='ACTIVE'
+            """, (teacher_id, school_id)).fetchone()
+            if not t:
+                teacher_id = None
+            else:
+                # Nếu giáo viên này đang chủ nhiệm lớp khác, gỡ khỏi lớp đó
+                conn.execute("""
+                    UPDATE classes SET homeroom_teacher_id=NULL WHERE school_id=? AND homeroom_teacher_id=?
+                """, (school_id, teacher_id))
+                conn.execute("UPDATE users SET class_name=? WHERE id=?", (req.name, teacher_id))
+
         invite_code = f"INVITE_{req.name.upper().replace(' ','')}_{secrets.token_hex(4).upper()}"
         conn.execute("""
             INSERT INTO classes (school_id, name, grade_level, homeroom_teacher_id, academic_year, invite_code)
             VALUES (?,?,?,?,?,?)
-        """, (school_id, req.name, req.grade_level, req.homeroom_teacher_id, req.academic_year, invite_code))
+        """, (school_id, req.name, req.grade_level, teacher_id, req.academic_year, invite_code))
         conn.commit()
         return {"status": "success", "message": f"Đã tạo lớp {req.name}.", "invite_code": invite_code}
+    finally:
+        conn.close()
+
+
+@router.get("/teachers")
+async def list_school_teachers(school_id: int, current: dict = Depends(get_current_user)):
+    """
+    Lấy danh sách giáo viên trong trường và lớp đang chủ nhiệm (nếu có)
+    để Hiệu trưởng phân công / bàn giao lớp.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        rows = conn.execute("""
+            SELECT u.id, u.full_name, u.username, u.phone, u.email,
+                   (SELECT name FROM classes c WHERE c.homeroom_teacher_id=u.id AND c.school_id=? AND c.is_active=1 LIMIT 1) as current_class,
+                   (SELECT id FROM classes c WHERE c.homeroom_teacher_id=u.id AND c.school_id=? AND c.is_active=1 LIMIT 1) as current_class_id
+            FROM users u
+            WHERE u.school_id=? AND u.role='TEACHER' AND u.status='ACTIVE'
+            ORDER BY u.full_name
+        """, (school_id, school_id, school_id)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@router.put("/{class_id}/assign-teacher")
+async def assign_homeroom_teacher(
+    school_id: int,
+    class_id: int,
+    req: AssignTeacherRequest,
+    current: dict = Depends(require_role("HEADMASTER"))
+):
+    """
+    Hiệu trưởng bàn giao / phân công hoặc hủy phân công Giáo viên chủ nhiệm (GVCN) cho lớp học.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        cls = conn.execute("""
+            SELECT id, name, homeroom_teacher_id FROM classes WHERE id=? AND school_id=? AND is_active=1
+        """, (class_id, school_id)).fetchone()
+        if not cls:
+            raise HTTPException(404, "Không tìm thấy lớp học.")
+
+        old_teacher_id = cls["homeroom_teacher_id"]
+        target_teacher_id = req.teacher_id if (req.teacher_id and req.teacher_id > 0) else None
+        teacher_name = None
+
+        if target_teacher_id:
+            t = conn.execute("""
+                SELECT id, full_name, username, role FROM users
+                WHERE id=? AND school_id=? AND role='TEACHER'
+            """, (target_teacher_id, school_id)).fetchone()
+            if not t:
+                raise HTTPException(400, "Giáo viên không hợp lệ hoặc không thuộc trường này.")
+            teacher_name = t["full_name"]
+
+            # Nếu giáo viên này đang chủ nhiệm lớp khác trong trường, giải phóng lớp đó
+            conn.execute("""
+                UPDATE classes SET homeroom_teacher_id=NULL
+                WHERE school_id=? AND homeroom_teacher_id=? AND id!=?
+            """, (school_id, target_teacher_id, class_id))
+
+            # Đồng bộ class_name cho giáo viên mới
+            conn.execute("UPDATE users SET class_name=? WHERE id=?", (cls["name"], target_teacher_id))
+
+        # Nếu lớp có GVCN cũ và khác GVCN mới, gỡ bỏ class_name của GVCN cũ
+        if old_teacher_id and old_teacher_id != target_teacher_id:
+            conn.execute("UPDATE users SET class_name=NULL WHERE id=? AND class_name=?", (old_teacher_id, cls["name"]))
+
+        conn.execute("""
+            UPDATE classes SET homeroom_teacher_id=? WHERE id=? AND school_id=?
+        """, (target_teacher_id, class_id, school_id))
+        conn.commit()
+
+        msg = f"Đã bàn giao lớp {cls['name']} cho GVCN {teacher_name}." if teacher_name else f"Đã hủy phân công GVCN cho lớp {cls['name']}."
+        return {
+            "status": "success",
+            "message": msg,
+            "class_id": class_id,
+            "teacher_id": target_teacher_id,
+            "teacher_name": teacher_name
+        }
     finally:
         conn.close()
 
@@ -509,6 +618,175 @@ async def notify_absent_parents(
             "message": f"Đã gửi cảnh báo vắng mặt tới {len(notified_list)} phụ huynh học sinh {class_name}.",
             "notified_count": len(notified_list),
             "notified_parents": notified_list
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/my-class")
+async def get_my_student_class(
+    school_id: int,
+    current: dict = Depends(get_current_user)
+):
+    """
+    Dành cho học sinh: Lấy thông tin lớp học hiện tại của mình,
+    thông tin GVCN, danh sách bạn cùng lớp, điểm thi đua tuần gần nhất.
+    """
+    _check_scope(school_id, current)
+    user_id = current.get("user_id") or current.get("id")
+    conn = get_db()
+    try:
+        # Tìm student record liên kết với user
+        stu = conn.execute("""
+            SELECT s.*, c.name as class_name, c.grade_level, c.academic_year, c.homeroom_teacher_id
+            FROM students s
+            LEFT JOIN classes c ON s.class_id = c.id
+            WHERE s.user_id=? AND s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+        """, (user_id, school_id)).fetchone()
+
+        if not stu or not stu["class_id"]:
+            return {
+                "has_class": False,
+                "message": "Bạn chưa được xếp vào lớp nào hoặc chưa nhập mã tham gia lớp."
+            }
+
+        class_id = stu["class_id"]
+
+        # Lấy thông tin lớp & GVCN
+        cls_row = conn.execute("""
+            SELECT c.*, u.full_name as teacher_name, u.phone as teacher_phone, u.email as teacher_email
+            FROM classes c
+            LEFT JOIN users u ON c.homeroom_teacher_id = u.id
+            WHERE c.id=? AND c.school_id=?
+        """, (class_id, school_id)).fetchone()
+
+        # Danh sách bạn cùng lớp
+        classmates_rows = conn.execute("""
+            SELECT s.id, s.student_code, s.full_name, s.gender, s.dob, s.current_points, s.face_photo_url,
+                   u.avatar_url
+            FROM students s
+            LEFT JOIN users u ON s.user_id = u.id
+            WHERE s.class_id=? AND s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+            ORDER BY s.full_name ASC
+        """, (class_id, school_id)).fetchall()
+
+        # Điểm nề nếp thi đua gần nhất
+        latest_score = conn.execute("""
+            SELECT * FROM discipline_scores
+            WHERE class_id=? AND school_id=?
+            ORDER BY year DESC, week_number DESC
+            LIMIT 1
+        """, (class_id, school_id)).fetchone()
+
+        # Thống kê tổng số thảo luận trong lớp
+        discussions_count = conn.execute("""
+            SELECT COUNT(*) FROM posts
+            WHERE class_id=? AND school_id=?
+        """, (class_id, school_id)).fetchone()[0]
+
+        return {
+            "has_class": True,
+            "class": {
+                "id": cls_row["id"],
+                "name": cls_row["name"],
+                "grade_level": cls_row["grade_level"],
+                "academic_year": cls_row["academic_year"],
+                "invite_code": cls_row["invite_code"],
+                "teacher_name": cls_row["teacher_name"] or "Chưa phân công",
+                "teacher_phone": cls_row["teacher_phone"] or "",
+                "teacher_email": cls_row["teacher_email"] or "",
+                "student_count": len(classmates_rows),
+                "discussions_count": discussions_count,
+            },
+            "classmates": [dict(r) for r in classmates_rows],
+            "latest_score": dict(latest_score) if latest_score else None
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/join")
+async def join_class_by_invite(
+    school_id: int,
+    req: JoinClassRequest,
+    current: dict = Depends(get_current_user)
+):
+    """
+    Học sinh nhập mã mời lớp (invite_code) để tham gia lớp học.
+    Hỗ trợ linh hoạt:
+    - Mã đầy đủ: INVITE_12C1_E124DEA9
+    - Mã không có tiền tố INVITE_: 12C1_E124DEA9
+    - Hoặc tên lớp nếu trong trường chỉ có 1 lớp tên đó: 12C1
+    - Tự động đồng bộ trường học nếu mã thuộc trường khác (tránh lỗi mismatch school_id).
+    """
+    code = req.invite_code.strip().upper()
+    if not code:
+        raise HTTPException(400, "Vui lòng nhập mã mời lớp.")
+
+    user_id = current.get("user_id") or current.get("id")
+    conn = get_db()
+    try:
+        # 1. Tìm lớp theo mã mời hoặc tiền tố hoặc tên lớp trong trường hiện tại
+        cls = conn.execute("""
+            SELECT id, school_id, name, grade_level FROM classes
+            WHERE school_id=? AND is_active=1 AND (
+                UPPER(invite_code)=? OR
+                UPPER(invite_code)=? OR
+                UPPER(name)=?
+            )
+            LIMIT 1
+        """, (school_id, code, f"INVITE_{code}", code)).fetchone()
+
+        # 2. Nếu không thấy trong trường hiện tại, tìm trên toàn bộ hệ thống (xử lý lệch school_id)
+        if not cls:
+            cls = conn.execute("""
+                SELECT id, school_id, name, grade_level FROM classes
+                WHERE is_active=1 AND (
+                    UPPER(invite_code)=? OR
+                    UPPER(invite_code)=?
+                )
+                LIMIT 1
+            """, (code, f"INVITE_{code}")).fetchone()
+            if cls:
+                # Tìm thấy lớp ở trường cls["school_id"], tự động cập nhật trường cho học sinh
+                target_school_id = cls["school_id"]
+                conn.execute("UPDATE users SET school_id=? WHERE id=?", (target_school_id, user_id))
+                school_id = target_school_id
+
+        if not cls:
+            raise HTTPException(404, "Mã mời lớp không chính xác hoặc lớp không tồn tại. Vui lòng kiểm tra lại mã do GVCN hoặc BGH cung cấp.")
+
+        class_id = cls["id"]
+        class_name = cls["name"]
+
+        # Cập nhật hoặc tạo student record cho user này
+        stu = conn.execute("""
+            SELECT id FROM students WHERE user_id=? AND school_id=?
+        """, (user_id, school_id)).fetchone()
+
+        if stu:
+            conn.execute("""
+                UPDATE students SET class_id=? WHERE id=?
+            """, (class_id, stu["id"]))
+        else:
+            student_code = current.get("user_code") or current.get("student_code") or f"HS-{secrets.token_hex(3).upper()}"
+            full_name = current.get("full_name") or current.get("username")
+            conn.execute("""
+                INSERT INTO students (user_id, school_id, class_id, student_code, full_name, is_active)
+                VALUES (?, ?, ?, ?, ?, 1)
+            """, (user_id, school_id, class_id, student_code, full_name))
+
+        # Cập nhật class_name trong users table
+        conn.execute("""
+            UPDATE users SET class_name=? WHERE id=?
+        """, (class_name, user_id))
+
+        conn.commit()
+        return {
+            "status": "success",
+            "message": f"Bạn đã tham gia thành công lớp {class_name}!",
+            "class_id": class_id,
+            "class_name": class_name
         }
     finally:
         conn.close()

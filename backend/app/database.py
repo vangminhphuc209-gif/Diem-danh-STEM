@@ -2,7 +2,7 @@
 app/database.py — SQLite database setup, full multi-tenant schema & seed data.
 Schema design: every table carries school_id for tenant isolation.
 """
-import sqlite3, json, logging
+import sqlite3, json, logging, secrets
 from pathlib import Path
 from app.config import DB_PATH
 from app.core.security import generate_salt, hash_password
@@ -154,6 +154,7 @@ def init_db():
         face_approved       TEXT DEFAULT 'PENDING',  -- PENDING|APPROVED|REJECTED
         face_approved_by    INTEGER REFERENCES users(id),
         qr_token            TEXT UNIQUE,
+        parent_invite_code  TEXT UNIQUE,
         current_points      INTEGER DEFAULT 100,
         is_active           INTEGER DEFAULT 1,
         created_at          TEXT DEFAULT (datetime('now','localtime')),
@@ -185,6 +186,7 @@ def init_db():
         stream_url      TEXT DEFAULT '0',         -- index (0,1) or rtsp:// or http://
         secret_key      TEXT UNIQUE NOT NULL,
         status          TEXT DEFAULT 'OFFLINE',   -- ONLINE | OFFLINE | ERROR
+        uniform_check   INTEGER DEFAULT 1,        -- 1 = Bật nhận diện trang phục | 0 = Tắt
         last_ping_at    TEXT,
         created_at      TEXT DEFAULT (datetime('now','localtime'))
     );
@@ -308,10 +310,13 @@ def init_db():
         created_at    TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- ─── POSTS & FEED (BẢNG TIN TRƯỜNG HỌC) ──────────────────────────────────
+    -- ─── POSTS & FEED (BẢNG TIN TRƯỜNG HỌC & THẢO LUẬN LỚP) ────────────────
     CREATE TABLE IF NOT EXISTS posts (
         id              INTEGER PRIMARY KEY AUTOINCREMENT,
         school_id       INTEGER,
+        class_id        INTEGER REFERENCES classes(id),
+        category        TEXT DEFAULT 'DISCUSSION',
+        is_pinned       INTEGER DEFAULT 0,
         author_id       INTEGER,
         author_name     TEXT NOT NULL,
         author_role     TEXT NOT NULL,
@@ -327,6 +332,17 @@ def init_db():
         user_id     INTEGER NOT NULL,
         created_at  TEXT DEFAULT (datetime('now','localtime')),
         UNIQUE(post_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS post_comments (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        school_id   INTEGER NOT NULL REFERENCES schools(id),
+        user_id     INTEGER NOT NULL REFERENCES users(id),
+        author_name TEXT NOT NULL,
+        author_role TEXT NOT NULL,
+        content     TEXT NOT NULL,
+        created_at  TEXT DEFAULT (datetime('now','localtime'))
     );
     """)
 
@@ -344,7 +360,10 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_dispute_school  ON disputes (school_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_samples_student ON student_face_samples (student_id, school_id)",
         "CREATE INDEX IF NOT EXISTS idx_posts_school    ON posts (school_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_posts_class     ON posts (class_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_post_likes      ON post_likes (post_id, user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_post_comments   ON post_comments (post_id, created_at ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_stu_parent_invite ON students (parent_invite_code)",
     ]
     for stmt in index_statements:
         try:
@@ -358,9 +377,14 @@ def init_db():
         "ALTER TABLE users ADD COLUMN user_code TEXT",
         "ALTER TABLE students ADD COLUMN is_deleted INTEGER DEFAULT 0",
         "ALTER TABLE students ADD COLUMN deleted_at TEXT",
+        "ALTER TABLE students ADD COLUMN parent_invite_code TEXT",
         "ALTER TABLE biometric_consent_records ADD COLUMN consent_version TEXT DEFAULT '1.0'",
         "ALTER TABLE biometric_consent_records ADD COLUMN user_agent TEXT",
         "ALTER TABLE attendance_logs ADD COLUMN violation_details TEXT",
+        "ALTER TABLE posts ADD COLUMN class_id INTEGER REFERENCES classes(id)",
+        "ALTER TABLE posts ADD COLUMN category TEXT DEFAULT 'DISCUSSION'",
+        "ALTER TABLE posts ADD COLUMN is_pinned INTEGER DEFAULT 0",
+        "ALTER TABLE camera_stations ADD COLUMN uniform_check INTEGER DEFAULT 1",
     ]:
         try:
             conn.execute(col_sql)
@@ -370,6 +394,16 @@ def init_db():
 
     try:
         conn.execute("UPDATE users SET user_code = student_code WHERE (user_code IS NULL OR user_code='') AND student_code IS NOT NULL")
+        conn.commit()
+    except Exception:
+        pass
+
+    try:
+        # Populate parent_invite_code for any students that don't have one yet
+        missing_stus = conn.execute("SELECT id FROM students WHERE parent_invite_code IS NULL OR parent_invite_code=''").fetchall()
+        for s in missing_stus:
+            p_code = f"PH-{secrets.token_hex(3).upper()}"
+            conn.execute("UPDATE students SET parent_invite_code=? WHERE id=?", (p_code, s["id"]))
         conn.commit()
     except Exception:
         pass

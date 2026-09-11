@@ -84,10 +84,10 @@ export function renderDynamicFields(currentJoinSchool) {
         <span class="chip chip-purple" style="font-size:0.68rem;font-weight:700;">HỆ THỐNG TỰ ĐỘNG CẤP</span>
       </div>
       <p style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;line-height:1.4;">
-        Tài khoản GVCN sẽ được tự động cấp mã định danh giáo viên (ví dụ: <strong style="color:var(--text)">GV01-0001</strong>).
+        Tài khoản Giáo viên sẽ được tự động cấp mã định danh giáo viên (ví dụ: <strong style="color:var(--text)">GV01-0001</strong>).
       </p>
       <div class="form-group">
-        <label>Mã Mời GVCN <span class="required">*</span></label>
+        <label>Mã Mời Giáo Viên <span class="required">*</span></label>
         <input id="joinInviteCode" type="text" placeholder="GV_TRUONG_XXXX">
         <small style="color:var(--muted); font-size:0.78rem;">Nhận mã mời từ Ban Giám Hiệu nhà trường.</small>
       </div>

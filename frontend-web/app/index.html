@@ -1793,7 +1793,7 @@
       🏫 Ngôi Trường Của Tôi
     </button>
     <select class="role-sel" id="roleSelect" onchange="onRoleChange(this.value)">
-      <option value="TEACHER">👩‍🏫 GVCN</option>
+      <option value="TEACHER">👩‍🏫 Giáo Viên</option>
       <option value="INSPECTOR">👮 Giám Thị</option>
       <option value="HEADMASTER">👑 Hiệu Trưởng</option>
       <option value="PARENT">👨‍👩‍👧 Phụ Huynh</option>
@@ -2050,7 +2050,7 @@
     </div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Ảnh FaceID</th><th>Mã HS</th><th>Họ Tên</th><th>Lớp</th><th>SĐT Phụ Huynh</th><th>Điểm</th><th>Thẻ QR & Chi Tiết</th><th>Thao Tác</th></tr></thead>
+        <thead><tr><th>Ảnh FaceID</th><th>Mã HS</th><th>Họ Tên</th><th>Lớp</th><th>Phụ Huynh & Liên Kết</th><th>Điểm</th><th>Thẻ QR & Chi Tiết</th><th>Thao Tác</th></tr></thead>
         <tbody id="stuBody"><tr><td colspan="8" style="text-align:center;padding:32px;color:var(--muted);">Đang tải...</td></tr></tbody>
       </table>
     </div>
@@ -2212,7 +2212,7 @@
     <!-- 4. Secondary View: Danh Sách Bảng -->
     <div class="table-wrap" id="camTableViewWrap" style="display:none;margin-top:10px;">
       <table>
-        <thead><tr><th>#</th><th>Tên Trạm</th><th>Loại Stream & Cổng Kết Nối</th><th>Vị Trí</th><th>Trạng Thái</th><th>Cấu Hình PC / Pi</th><th>Thao Tác</th></tr></thead>
+        <thead><tr><th>#</th><th>Tên Trạm</th><th>Loại Stream & Cổng Kết Nối</th><th>Vị Trí</th><th>Trạng Thái</th><th>Trang Phục</th><th>Thao Tác</th></tr></thead>
         <tbody id="camBody"></tbody>
       </table>
     </div>
@@ -2368,12 +2368,31 @@
   <div class="view" id="view-classes">
     <div class="section-hdr">
       <div class="section-title">🏫 Danh Sách Lớp Học</div>
-      <button class="btn btn-primary" onclick="openModal('modalAddClass')">+ Tạo Lớp</button>
+      <button class="btn btn-primary" onclick="openAddClassModal()">+ Tạo Lớp</button>
     </div>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Lớp</th><th>Khối</th><th>GVCN</th><th>Sĩ Số</th><th>Mã Mời</th><th>Thao Tác</th></tr></thead>
         <tbody id="classBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- JOIN REQUESTS VIEW -->
+  <div class="view" id="view-join-requests">
+    <div class="section-hdr">
+      <div>
+        <div class="section-title">📥 Duyệt Yêu Cầu Gia Nhập Trường</div>
+        <div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Xét duyệt học sinh, giáo viên, phụ huynh gửi đơn tham gia trường học (1-Chạm kích hoạt tài khoản)</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-outline" onclick="loadJoinRequests()">🔄 Tải Lại</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Họ Tên</th><th>Username</th><th>Vai Trò</th><th>Mã Định Danh Tự Động</th><th>SĐT / Email</th><th>Thời Gian Gửi</th><th>Thao Tác</th></tr></thead>
+        <tbody id="joinRequestsBody"></tbody>
       </table>
     </div>
   </div>
@@ -2476,6 +2495,13 @@
         <div class="form-group"><label>Trễ Tối Đa</label><input id="cfgLate" type="time" value="07:30"></div>
         <div class="form-group"><label>Điểm Trừ Trễ</label><input id="cfgLateD" type="number" value="2" min="0" max="20"></div>
         <div class="form-group"><label>Điểm Trừ Sai Đồng Phục</label><input id="cfgUniformD" type="number" value="3" min="0" max="20"></div>
+        <div class="config-row" style="margin:12px 0;padding:10px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+          <div>
+            <div class="config-label" style="font-weight:700;">👗 Kiểm Tra Trang Phục Toàn Trường</div>
+            <div class="config-desc">Bật/tắt kiểm tra nề nếp trang phục trên toàn bộ hệ thống</div>
+          </div>
+          <label class="toggle"><input type="checkbox" id="cfgUniformCheck" checked><span class="toggle-slider"></span></label>
+        </div>
         <button class="btn btn-primary" style="margin-top:4px;width:100%;" onclick="saveRulesConfig()">💾 Lưu Quy Định</button>
       </div>
       <!-- Invite Codes -->
@@ -2540,12 +2566,68 @@
   <!-- ACCOUNT VIEW -->
   <div class="view" id="view-account">
     <div class="section-title" style="margin-bottom:20px;">👤 Tài Khoản Của Tôi</div>
-    <div style="max-width:520px;">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(360px, 1fr));gap:20px;max-width:1100px;">
+      <!-- Account Info Card -->
       <div style="background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;">
         <div id="accountInfo"></div>
         <hr style="border-color:var(--border);margin:20px 0;">
         <div style="font-weight:700;margin-bottom:14px;font-size:0.92rem;">🛡️ Xác Minh Tài Khoản</div>
         <div id="verifySection"></div>
+      </div>
+
+      <!-- Parent Children Management Card (Hiển thị cho role == 'PARENT') -->
+      <div id="parentChildrenCard" style="display:none;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+          <div>
+            <div style="font-weight:800;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
+              <span>👨‍👩‍👧 Con Em Đang Theo Dõi</span>
+            </div>
+            <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">Danh sách học sinh được liên kết với tài khoản này</div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openLinkChildModal()" style="display:inline-flex;align-items:center;gap:6px;background:var(--blue);font-weight:700;">
+            <span>+ Liên Kết Con</span>
+          </button>
+        </div>
+        <div id="parentChildrenList">
+          <div style="text-align:center;padding:24px;color:var(--muted);">Đang tải danh sách con em...</div>
+        </div>
+      </div>
+
+      <!-- Student Parent-Invite Card (Hiển thị cho role == 'STUDENT') -->
+      <div id="studentInviteCard" style="display:none;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <div>
+            <div style="font-weight:800;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
+              <span>🎟️ Mã Mời Phụ Huynh (1 Chạm)</span>
+            </div>
+            <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">Bố/Mẹ chỉ cần nhập mã này là kết nối xong ngay!</div>
+          </div>
+          <button class="btn btn-outline btn-sm" onclick="rotateMyParentInviteCode()" title="Đổi mã mới">
+            🔄 Đổi Mã
+          </button>
+        </div>
+
+        <div style="background:linear-gradient(135deg, rgba(168,85,247,0.12), rgba(59,130,246,0.08));border:1.5px dashed var(--purple);border-radius:12px;padding:18px;text-align:center;margin-bottom:16px;">
+          <div style="font-size:0.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">Mã Mời Kết Nối Của Em</div>
+          <div id="stuParentInviteCode" style="font-size:2rem;font-weight:900;letter-spacing:4px;color:var(--purple);font-family:monospace;user-select:all;margin:6px 0;">PH-------</div>
+          <div style="display:flex;gap:8px;justify-content:center;margin-top:12px;">
+            <button class="btn btn-primary btn-sm" style="background:var(--purple);font-weight:700;padding:6px 16px;display:inline-flex;align-items:center;gap:6px;" onclick="copyParentInviteCode()">
+              <span>📋 Sao Chép Mã Gửi Bố Mẹ</span>
+            </button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:14px;padding:12px;background:var(--overlay);border-radius:10px;margin-bottom:16px;">
+          <div id="stuInviteQrWrap" style="background:#fff;padding:6px;border-radius:8px;width:72px;height:72px;display:flex;align-items:center;justify-content:center;flex-shrink:0;"></div>
+          <div style="font-size:0.8rem;color:var(--muted);line-height:1.4;">
+            📱 <strong>Quét mã QR 1 chạm:</strong> Cho Bố/Mẹ quét mã QR này bằng máy của phụ huynh để liên kết tự động không cần gõ chữ.
+          </div>
+        </div>
+
+        <div style="font-weight:700;font-size:0.85rem;margin-bottom:8px;">👨‍👩‍👧 Phụ Huynh Đã Kết Nối:</div>
+        <div id="stuLinkedParentsList">
+          <div style="font-size:0.8rem;color:var(--muted);">Chưa có phụ huynh nào liên kết.</div>
+        </div>
       </div>
     </div>
   </div>
@@ -2559,6 +2641,7 @@
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <select id="myAttStudentSelect" onchange="loadMyAttendance()" style="padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);display:none;"></select>
+        <button id="btnParentAddChild" class="btn btn-outline" onclick="openLinkChildModal()" style="display:none;padding:7px 12px;font-weight:600;border-color:var(--blue);color:var(--blue);" title="Liên kết thêm con em">+ 🔗 Thêm Con</button>
         <button class="btn btn-outline" onclick="loadMyAttendance()">🔄 Làm Mới</button>
       </div>
     </div>
@@ -2757,6 +2840,10 @@
           <div style="font-weight:700;font-size:0.95rem;margin-top:4px;" id="scName">Nguyễn Văn A</div>
           <div style="color:var(--muted);font-size:0.75rem;margin-top:2px;">Lớp: <b style="color:var(--text);" id="scClass">10A1</b></div>
           <div style="color:var(--muted);font-size:0.75rem;">Điểm rèn luyện: <b style="color:var(--green);" id="scPoints">100đ</b></div>
+          <div style="margin-top:6px;padding:4px 8px;background:rgba(168,85,247,0.1);border-radius:6px;font-size:0.72rem;display:flex;align-items:center;justify-content:space-between;gap:4px;">
+            <span>🎟️ Mã Mời PH: <b id="scParentInviteCode" style="color:var(--purple);font-family:monospace;font-weight:800;">PH------</b></span>
+            <button class="btn btn-outline btn-xs" style="padding:1px 5px;font-size:0.65rem;" onclick="copyTextById('scParentInviteCode')">📋 Copy</button>
+          </div>
         </div>
         <div class="stu-idcard-qr" id="scQrCanvasWrap">
           <div id="scQrCode"></div>
@@ -2798,6 +2885,22 @@
       <div class="form-group"><label>Vị Trí Lắp Đặt</label><input id="acLocation" placeholder="Cổng Chính"></div>
     </div>
 
+    <!-- Toggle Nhận diện trang phục -->
+    <div style="background:var(--overlay);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-top:10px;display:flex;align-items:center;justify-content:space-between;">
+      <div>
+        <div style="font-weight:700;font-size:0.86rem;display:flex;align-items:center;gap:6px;">
+          <span>👗 Nhận Diện & Bắt Lỗi Trang Phục Tự Động</span>
+        </div>
+        <div style="font-size:0.74rem;color:var(--muted);margin-top:2px;">
+          Tự động nhận diện áo trắng, áo đoàn, trang phục dân tộc và cảnh báo nề nếp
+        </div>
+      </div>
+      <label class="toggle" style="margin-left:12px;flex-shrink:0;">
+        <input type="checkbox" id="acUniformCheck" checked>
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+
     <div id="acResult" style="display:none;background:var(--overlay);border-radius:8px;padding:14px;margin-top:12px;font-size:0.82rem;"></div>
     
     <div class="modal-footer">
@@ -2833,6 +2936,22 @@
     <div class="form-row">
       <div class="form-group"><label>Tên Trạm</label><input id="editCamName"></div>
       <div class="form-group"><label>Vị Trí Lắp Đặt</label><input id="editCamLocation"></div>
+    </div>
+
+    <!-- Toggle Nhận diện trang phục trong Edit Modal -->
+    <div style="background:var(--overlay);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-top:12px;display:flex;align-items:center;justify-content:space-between;">
+      <div>
+        <div style="font-weight:700;font-size:0.86rem;display:flex;align-items:center;gap:6px;">
+          <span>👗 Nhận Diện & Bắt Lỗi Trang Phục Tự Động</span>
+        </div>
+        <div style="font-size:0.74rem;color:var(--muted);margin-top:2px;">
+          Bật/Tắt module AI & Color phân tích áo trắng, áo đoàn, đồ dân tộc cho trạm này
+        </div>
+      </div>
+      <label class="toggle" style="margin-left:12px;flex-shrink:0;">
+        <input type="checkbox" id="editCamUniformCheck" checked>
+        <span class="toggle-slider"></span>
+      </label>
     </div>
 
     <div style="background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.2);border-radius:8px;padding:10px;margin-top:10px;font-size:0.75rem;color:var(--blue);">
@@ -2929,6 +3048,122 @@
   </div>
 </div>
 
+<!-- Modal Link Child (Phụ Huynh Tự Liên Kết Con Em) -->
+<div class="modal-overlay" id="modalLinkChild">
+  <div class="modal" style="max-width:500px;">
+    <button class="modal-close" onclick="closeModal('modalLinkChild')">✕</button>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+      <div style="width:42px;height:42px;border-radius:12px;background:rgba(168,85,247,0.15);display:flex;align-items:center;justify-content:center;font-size:1.4rem;">🔗</div>
+      <div>
+        <h3 style="margin:0;font-size:1.15rem;">Liên Kết Con Em Vào Tài Khoản</h3>
+        <p class="modal-sub" style="margin:2px 0 0 0;">Kết nối nhanh để nhận thông báo vào trường và theo dõi điểm danh</p>
+      </div>
+    </div>
+
+    <!-- Segmented Tab Switching -->
+    <div style="display:flex;background:var(--overlay);padding:4px;border-radius:10px;margin-bottom:18px;gap:4px;">
+      <button id="tabBtnInvite" type="button" class="btn btn-sm" onclick="switchLinkChildTab('INVITE')" style="flex:1;border:none;background:var(--card);color:var(--text);font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,0.2);padding:8px 6px;">
+        🎟️ Mã Mời 1 Chạm (Khuyên dùng)
+      </button>
+      <button id="tabBtnManual" type="button" class="btn btn-sm" onclick="switchLinkChildTab('MANUAL')" style="flex:1;border:none;background:transparent;color:var(--muted);font-weight:600;padding:8px 6px;">
+        📝 Nhập Thủ Công (Mã HS)
+      </button>
+    </div>
+
+    <!-- TAB 1: MÃ MỜI 1 CHẠM (ƯU TIÊN HÀNG ĐẦU) -->
+    <div id="linkTabInvite">
+      <div style="background:linear-gradient(135deg, rgba(168,85,247,0.1), rgba(59,130,246,0.06));border:1px solid rgba(168,85,247,0.3);border-radius:10px;padding:12px;font-size:0.82rem;color:var(--text);margin-bottom:16px;line-height:1.45;">
+        ⚡ <strong>Cách nhanh nhất:</strong> Hỏi con <strong>"Mã mời phụ huynh"</strong> hiển thị ngay trong mục <em>Tài Khoản</em> của con (hoặc trên Thẻ Học Sinh) dạng <code>PH-XXXXXX</code>. Nhập vào là kết nối tức thì, không cần nhập lại ngày sinh/SĐT!
+      </div>
+
+      <div class="form-group">
+        <label style="font-weight:700;color:var(--purple);">Mã Mời Phụ Huynh Của Con *</label>
+        <input id="lcInviteCode" placeholder="Ví dụ: PH-A8C2E9" style="text-transform:uppercase;font-weight:800;letter-spacing:2px;font-family:monospace;font-size:1.15rem;color:var(--purple);border:1.5px solid rgba(168,85,247,0.4);text-align:center;">
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;text-align:center;">Mã gồm tiền tố <code>PH-</code> kèm 6 ký tự viết hoa do ứng dụng của con cung cấp.</div>
+      </div>
+    </div>
+
+    <!-- TAB 2: NHẬP THỦ CÔNG ĐỐI SOÁT (FALLBACK) -->
+    <div id="linkTabManual" style="display:none;">
+      <div style="background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.2);border-radius:10px;padding:12px;font-size:0.8rem;color:var(--muted);margin-bottom:16px;line-height:1.4;">
+        🛡️ <strong>Dành cho trường hợp con chưa đăng nhập ứng dụng:</strong> Nhập <strong>Mã Học Sinh</strong> kèm theo <strong>Ngày sinh của con</strong> hoặc <strong>Số điện thoại</strong> đã đăng ký với nhà trường để hệ thống tự động đối soát chính chủ.
+      </div>
+
+      <div class="form-group">
+        <label>Mã Học Sinh * <span style="font-size:0.75rem;color:var(--muted);">(Ví dụ: HS10-0001)</span></label>
+        <input id="lcStudentCode" placeholder="Nhập mã học sinh của con..." style="text-transform:uppercase;font-weight:700;letter-spacing:1px;">
+      </div>
+
+      <div class="form-group">
+        <label>Thông Tin Đối Soát (Ngày sinh con hoặc SĐT Phụ Huynh) *</label>
+        <input id="lcVerifyKey" placeholder="Ví dụ: 15/05/2010 hoặc 0912345678">
+        <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;">Nếu SĐT tài khoản của bạn đã trùng với SĐT lưu hồ sơ trường, có thể để trống.</div>
+      </div>
+    </div>
+
+    <!-- CHUNG CHO CẢ 2 TAB: QUAN HỆ -->
+    <div class="form-group" style="margin-top:10px;">
+      <label>Quan Hệ Với Học Sinh *</label>
+      <select id="lcRelation">
+        <option value="Bố">👨 Bố / Cha</option>
+        <option value="Mẹ">👩 Mẹ</option>
+        <option value="Phụ huynh" selected>👨‍👩‍👧 Phụ Huynh</option>
+        <option value="Người giám hộ">🛡️ Người Giám Hộ</option>
+      </select>
+    </div>
+
+    <div class="modal-footer" style="margin-top:20px;display:flex;justify-content:flex-end;gap:10px;">
+      <button class="btn btn-outline" onclick="closeModal('modalLinkChild')">Hủy</button>
+      <button id="btnSubmitLinkChild" class="btn btn-primary" onclick="submitLinkChild()" style="display:inline-flex;align-items:center;gap:6px;background:var(--purple);font-weight:700;">
+        <span id="btnSubmitLinkChildText">🚀 Kết Nối 1 Chạm Ngay</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Assign Parent To Student (BGH / GVCN) -->
+<div class="modal-overlay" id="modalAssignParent">
+  <div class="modal" style="max-width:480px;">
+    <button class="modal-close" onclick="closeModal('modalAssignParent')">✕</button>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+      <div style="width:40px;height:40px;border-radius:10px;background:rgba(34,197,94,0.15);display:flex;align-items:center;justify-content:center;font-size:1.3rem;">👨‍👩‍👧</div>
+      <div>
+        <h3 style="margin:0;font-size:1.15rem;">Gán Tài Khoản Phụ Huynh</h3>
+        <p class="modal-sub" style="margin:2px 0 0 0;" id="apStudentSub">Gán quyền theo dõi cho tài khoản phụ huynh</p>
+      </div>
+    </div>
+    <input type="hidden" id="apStudentId">
+
+    <div class="form-group">
+      <label>Số Điện Thoại, Username hoặc Email Phụ Huynh *</label>
+      <input id="apParentIdent" placeholder="Nhập SĐT, Username hoặc Email phụ huynh...">
+      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;">Phụ huynh cần có tài khoản với vai trò Phụ Huynh (PARENT) trên hệ thống.</div>
+    </div>
+
+    <div class="form-group">
+      <label>Quan Hệ</label>
+      <select id="apRelation">
+        <option value="Phụ huynh" selected>👨‍👩‍👧 Phụ Huynh</option>
+        <option value="Bố">👨 Bố / Cha</option>
+        <option value="Mẹ">👩 Mẹ</option>
+        <option value="Người giám hộ">🛡️ Người Giám Hộ</option>
+      </select>
+    </div>
+
+    <div id="apExistingLinksWrap" style="display:none;margin-top:14px;padding:12px;background:var(--overlay);border-radius:8px;">
+      <div style="font-weight:700;font-size:0.82rem;margin-bottom:6px;">Tài khoản phụ huynh hiện tại:</div>
+      <div id="apExistingLinksList"></div>
+    </div>
+
+    <div class="modal-footer" style="margin-top:20px;display:flex;justify-content:flex-end;gap:10px;">
+      <button class="btn btn-outline" onclick="closeModal('modalAssignParent')">Đóng</button>
+      <button class="btn btn-success" onclick="submitAssignParent()" style="font-weight:700;">
+        ✓ Gán Liên Kết
+      </button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Student Manual Modal -->
 <div class="modal-overlay" id="modalAddStudent">
   <div class="modal">
@@ -2997,16 +3232,48 @@
 <div class="modal-overlay" id="modalAddClass">
   <div class="modal">
     <button class="modal-close" onclick="closeModal('modalAddClass')">✕</button>
-    <h3>+ Tạo Lớp Mới</h3><p class="modal-sub">Tạo lớp học và phân công GVCN</p>
+    <h3>+ Tạo Lớp Mới</h3><p class="modal-sub">Tạo không gian lớp học cho năm học</p>
     <div class="form-row">
       <div class="form-group"><label>Tên Lớp *</label><input id="aclName" placeholder="10A1"></div>
       <div class="form-group"><label>Khối</label><select id="aclGrade"><option value="10">Khối 10</option><option value="11">Khối 11</option><option value="12">Khối 12</option></select></div>
+    </div>
+    <div class="form-group" style="margin-top:10px;">
+      <label>Phân Công GVCN (Tùy chọn — có thể bổ nhiệm sau)</label>
+      <select id="aclTeacher" class="form-control" style="width:100%;padding:8px 12px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:0.85rem;">
+        <option value="">-- Chưa phân công GVCN (Phân công sau) --</option>
+      </select>
+      <small style="color:var(--muted);font-size:0.75rem;margin-top:4px;display:block;">Mặc định không gán GVCN. Hiệu trưởng có thể phân công bổ nhiệm GVCN bất kỳ lúc nào.</small>
     </div>
     <div class="modal-footer">
       <button class="btn btn-outline" onclick="closeModal('modalAddClass')">Hủy</button>
       <button class="btn btn-primary" onclick="doAddClass()">Tạo Lớp →</button>
     </div>
   </div>
+</div>
+
+<!-- Modal: Bàn Giao / Phân Công GVCN cho Lớp -->
+<div class="modal-overlay" id="modalAssignTeacher">
+  <div class="modal" style="max-width:440px;">
+    <button class="modal-close" onclick="closeModal('modalAssignTeacher')">✕</button>
+    <h3 style="color:var(--blue);display:flex;align-items:center;gap:8px;">👨‍🏫 Phân Công / Bổ Nhiệm GVCN</h3>
+    <p class="modal-sub">Bổ nhiệm giáo viên làm GVCN hoặc hủy phân công chủ nhiệm cho lớp này.</p>
+    <input type="hidden" id="asgClassId">
+    <div class="form-group" style="margin-top:14px;">
+      <label>Lớp Học</label>
+      <input id="asgClassName" readonly style="background:rgba(255,255,255,0.05);color:#94a3b8;cursor:not-allowed;font-weight:700;">
+    </div>
+    <div class="form-group" style="margin-top:12px;">
+      <label>Chọn Giáo Viên Chủ Nhiệm</label>
+      <select id="asgTeacherSelect" class="form-control" style="width:100%;padding:10px 12px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:0.9rem;"></select>
+      <small style="color:var(--muted);font-size:0.75rem;margin-top:4px;display:block;">Chọn "-- Hủy phân công --" nếu muốn lớp ở trạng thái chưa có GVCN.</small>
+    </div>
+    <div class="modal-footer" style="margin-top:20px;">
+      <button class="btn btn-outline" onclick="closeModal('modalAssignTeacher')">Hủy</button>
+      <button class="btn btn-primary" onclick="doAssignTeacher()">Lưu Phân Công →</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal: Tạo Đơn Nghỉ Phép (Học sinh / Phụ huynh) -->
 <div class="modal-overlay" id="modalCreateLeave">
   <div class="modal" style="max-width:500px;">
@@ -3622,7 +3889,10 @@ function getSidebarItems(role) {
   items.push({ icon:'🏠', label:'Màn Hình Chính', view:'view-launchpad' });
   
   if (role === 'TEACHER') {
-    items.push({ icon:'🏫', label:'Lớp Chủ Nhiệm', view:'view-homeroom' });
+    const hrLabel = (currentUser && currentUser.is_homeroom_teacher && currentUser.homeroom_class_name)
+      ? `Lớp Chủ Nhiệm (${currentUser.homeroom_class_name})`
+      : 'Lớp Chủ Nhiệm';
+    items.push({ icon:'🏫', label: hrLabel, view:'view-homeroom' });
   }
 
   if (['TEACHER','INSPECTOR','HEADMASTER','ADMIN','PLATFORM_ADMIN'].includes(role)) {
@@ -3642,6 +3912,11 @@ function getSidebarItems(role) {
       { icon:'📋', label:'Lịch Sử Điểm Danh', view:'view-my-attendance' },
       { icon:'📝', label:'Đơn Nghỉ Phép', view:'view-my-leaves' },
       { icon:'⚖️', label:'Khiếu Nại Nề Nếp', view:'view-my-disputes' },
+    );
+  }
+  if (['HEADMASTER','ADMIN','PLATFORM_ADMIN','INSPECTOR'].includes(role)) {
+    items.push(
+      { icon:'📥', label:'Duyệt Gia Nhập', view:'view-join-requests', badge: statsCache.pending_join_requests || null },
     );
   }
   if (['HEADMASTER','ADMIN','PLATFORM_ADMIN'].includes(role)) {
@@ -3667,9 +3942,10 @@ function getSidebarItems(role) {
 
 function updateBadges() {
   const map = {
-    'view-disputes': statsCache.pending_disputes,
-    'view-leaves':   statsCache.pending_leaves,
-    'view-verify':   statsCache.pending_verifications
+    'view-disputes':      statsCache.pending_disputes,
+    'view-leaves':        statsCache.pending_leaves,
+    'view-verify':        statsCache.pending_verifications,
+    'view-join-requests': statsCache.pending_join_requests
   };
   for (const [view, count] of Object.entries(map)) {
     const el = document.getElementById(`badge-${view}`);
@@ -4043,6 +4319,7 @@ function renderQuickShortcuts(role) {
   if (!gridEl) return;
 
   const shortcuts = [
+    { icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg>`, title: 'Duyệt Gia Nhập Trường', action: "navigate('view-join-requests')" },
     { icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`, title: 'DS Học Sinh & FaceID', action: "navigate('view-students')" },
     { icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`, title: 'Điểm Danh Hôm Nay', action: "navigate('view-attendance')" },
     { icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>`, title: 'Xuất Báo Cáo PDF/Word', action: "openExportModal()" },
@@ -4076,7 +4353,15 @@ function getLaunchCards(role) {
   const s = statsCache;
   const baseCards = {
     admin:         { icon:'👑', title:'Quản Trị Toàn Nền Tảng', desc:'Kiểm soát tất cả trường, khóa/mở server', color:'purple', action:"navigate('view-platform-admin')" },
-    homeroom:      { icon:'🏫', title:'Lớp Chủ Nhiệm (Realtime)', desc:'Bảng sĩ số, điểm danh tiết 1 & báo phụ huynh vắng', color:'blue', badge:s.today_attendance||undefined, action:"navigate('view-homeroom')" },
+    join_requests: { icon:'📥', title:'Duyệt Gia Nhập Trường', desc:'Xét duyệt học sinh, giáo viên gửi yêu cầu vào trường', color:'purple', badge:s.pending_join_requests||undefined, action:"navigate('view-join-requests')" },
+    homeroom:      {
+      icon:'🏫',
+      title: (role === 'TEACHER' && currentUser && !currentUser.is_homeroom_teacher) ? 'Lớp Chủ Nhiệm (Chưa Bổ Nhiệm)' : 'Lớp Chủ Nhiệm (Realtime)',
+      desc: (role === 'TEACHER' && currentUser && !currentUser.is_homeroom_teacher) ? 'Trạng thái: Giáo viên bộ môn (Chưa được bổ nhiệm làm GVCN lớp nào)' : 'Bảng sĩ số, điểm danh tiết 1 & báo phụ huynh vắng',
+      color:'blue',
+      badge:s.today_attendance||undefined,
+      action:"navigate('view-homeroom')"
+    },
     students:      { icon:'👥', title:'Học Sinh & Duyệt Ảnh AI', desc:'Danh sách lớp, duyệt ảnh nhận diện 1-chạm', color:'blue', badge: s.pending_face_approvals||undefined, action:"navigate('view-students')" },
     attendance:    { icon:'📋', title:'Điểm Danh Hôm Nay', desc:'Xem lịch sử điểm danh theo lớp và ngày', color:'green', badge:s.today_attendance||'0', badgeClass:'green', action:"navigate('view-attendance')" },
     disputes:      { icon:'⚖️', title:'Khiếu Nại (Cấp 1)', desc:'Xem ảnh camera đối chứng và xử lý', color:'orange', badge:s.pending_disputes||undefined, action:"navigate('view-disputes')" },
@@ -4091,13 +4376,13 @@ function getLaunchCards(role) {
     my_disputes:   { icon:'⚖️', title:'Khiếu Nại Nề Nếp', desc:'Phản hồi điểm danh sai lệch hoặc lỗi đồng phục', color:'orange', action:"navigate('view-my-disputes')" },
   };
   const map = {
-    ADMIN:      ['admin','homeroom','students','attendance','disputes','leaves','verify','classes','cameras','config','account'],
-    PLATFORM_ADMIN: ['admin','homeroom','students','attendance','disputes','leaves','verify','classes','cameras','config','account'],
-    TEACHER:    ['homeroom','students','attendance','disputes','leaves','verify','account'],
-    INSPECTOR:  ['attendance','disputes','cameras','account'],
-    HEADMASTER: ['homeroom','students','attendance','verify','classes','cameras','config','account'],
-    PARENT:     ['my_attendance','my_leaves','my_disputes','account'],
-    STUDENT:    ['my_attendance','my_leaves','my_disputes','account'],
+    ADMIN:          ['admin','join_requests','homeroom','students','attendance','disputes','leaves','verify','classes','cameras','config','account'],
+    PLATFORM_ADMIN: ['admin','join_requests','homeroom','students','attendance','disputes','leaves','verify','classes','cameras','config','account'],
+    TEACHER:        ['homeroom','students','attendance','disputes','leaves','verify','account'],
+    INSPECTOR:      ['join_requests','attendance','disputes','cameras','account'],
+    HEADMASTER:     ['join_requests','homeroom','students','attendance','verify','classes','cameras','config','account'],
+    PARENT:         ['my_attendance','my_leaves','my_disputes','account'],
+    STUDENT:        ['my_attendance','my_leaves','my_disputes','account'],
   };
   return (map[role] || ['account']).map(k => baseCards[k]);
 }
@@ -4113,6 +4398,7 @@ function navigate(viewId) {
   }
   // Load data for the view
   const loaders = {
+    'view-join-requests':  loadJoinRequests,
     'view-homeroom':       loadHomeroomView,
     'view-platform-admin': loadPlatformAdminView,
     'view-students':       loadStudents,
@@ -4163,7 +4449,36 @@ async function loadStudents() {
         <td><code style="color:var(--blue);font-weight:700;font-size:0.9rem;">${escHtml(s.student_code)}</code></td>
         <td><strong>${escHtml(s.full_name)}</strong></td>
         <td>${escHtml(s.class_name || '—')}</td>
-        <td>${escHtml(s.parent_phone || '—')}</td>
+        <td>
+          ${(() => {
+            const lps = s.linked_parents || [];
+            if (lps.length > 0) {
+              return lps.map(p => `
+                <div style="margin-bottom:3px;display:flex;align-items:center;gap:4px;">
+                  <span class="chip chip-green" style="font-size:0.7rem;padding:2px 6px;" title="TK: @${escHtml(p.parent_username)} | SĐT: ${escHtml(p.parent_phone || '—')}">
+                    👨‍👩‍👧 ${escHtml(p.parent_full_name || p.parent_username)}
+                  </span>
+                  ${['TEACHER','HEADMASTER','ADMIN'].includes(currentUser?.role) ? `
+                    <button class="btn btn-outline btn-xs" style="color:var(--red);border-color:transparent;padding:0 3px;font-size:0.68rem;" onclick="promptUnlinkParent(${s.id}, ${p.parent_user_id}, '${escHtml(p.parent_full_name || p.parent_username)}')" title="Gỡ tài khoản phụ huynh này">✕</button>
+                  ` : ''}
+                </div>
+              `).join('');
+            } else {
+              return `
+                <div style="font-size:0.78rem;color:var(--muted);">
+                  ${s.parent_phone ? `📞 ${escHtml(s.parent_phone)}` : '<span style="font-style:italic;color:#94a3b8;">Chưa có</span>'}
+                  ${['TEACHER','HEADMASTER','ADMIN'].includes(currentUser?.role) ? `
+                    <div style="margin-top:2px;">
+                      <button class="btn btn-outline btn-xs" style="padding:1px 5px;font-size:0.68rem;color:var(--blue);border-color:var(--blue);" onclick="openAssignParentModal(${s.id}, '${escHtml(s.full_name)}', '${escHtml(s.student_code)}', '${escHtml(s.parent_phone||'')}')">
+                        + Gán TK PH
+                      </button>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }
+          })()}
+        </td>
         <td><span style="color:${(s.current_points??100)>=80?'var(--green)':'var(--red)'};font-weight:700;">${s.current_points ?? 100}</span></td>
         <td>
           <button class="btn btn-outline" style="padding:4px 10px;font-size:0.75rem;border-color:var(--blue);color:var(--blue);" onclick="showStudentCard('${escHtml(s.student_code)}')">
@@ -4175,6 +4490,11 @@ async function loadStudents() {
             <button class="btn btn-sm btn-outline" style="padding:3px 7px;font-size:0.72rem;" onclick="openFaceIDScanner(${s.id})" title="Quét FaceID lại">
               📸 Quét Mặt
             </button>
+            ${['TEACHER','HEADMASTER','ADMIN'].includes(currentUser?.role) ? `
+              <button class="btn btn-sm btn-outline" style="padding:3px 6px;font-size:0.72rem;" onclick="openAssignParentModal(${s.id}, '${escHtml(s.full_name)}', '${escHtml(s.student_code)}', '${escHtml(s.parent_phone||'')}')" title="Quản lý tài khoản phụ huynh liên kết">
+                👨‍👩‍👧
+              </button>
+            ` : ''}
             ${s.face_approved==='PENDING' && ['TEACHER','HEADMASTER','ADMIN'].includes(currentUser?.role)
               ? `<button class="btn btn-success" style="padding:3px 7px;font-size:0.72rem;" onclick="approveFace(${s.id},'APPROVED')">✓</button>
                  <button class="btn btn-danger"  style="padding:3px 7px;font-size:0.72rem;" onclick="approveFace(${s.id},'REJECTED')">✕</button>`
@@ -4375,6 +4695,9 @@ async function showStudentCard(studentCode) {
         correctLevel: QRCode.CorrectLevel.M
       });
     }
+
+    const inviteEl = document.getElementById('scParentInviteCode');
+    if (inviteEl) inviteEl.innerText = s.parent_invite_code || '—';
 
     openModal('modalStudentCard');
   } catch(e) {
@@ -4779,7 +5102,11 @@ function renderCamerasGrid(rows) {
           </div>
 
           <!-- Type badge & 3-Dot Button -->
-          <div style="display:flex;align-items:center;gap:8px;position:relative;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:6px;position:relative;flex-shrink:0;">
+            <!-- Nút bật/tắt nhanh nhận diện trang phục 1 chạm -->
+            <button class="btn btn-xs" style="${(c.uniform_check !== 0 && c.uniform_check !== false) ? 'background:rgba(168,85,247,0.15);color:var(--purple);border:1px solid rgba(168,85,247,0.35);font-weight:700;' : 'background:rgba(107,114,128,0.12);color:var(--muted);border:1px solid rgba(107,114,128,0.25);font-weight:600;'}" onclick="quickToggleCamUniform(${c.id}, ${(c.uniform_check === 0 || c.uniform_check === false)})" title="${(c.uniform_check !== 0 && c.uniform_check !== false) ? '👗 Nhận diện trang phục ĐANG BẬT. Nhấn để TẮT.' : '👗 Nhận diện trang phục ĐANG TẮT. Nhấn để BẬT.'}">
+              👗 ${(c.uniform_check !== 0 && c.uniform_check !== false) ? 'Đ.Phục: BẬT' : 'Đ.Phục: TẮT'}
+            </button>
             <span class="chip" style="font-size:0.68rem;padding:2px 8px;font-weight:600;background:rgba(255,255,255,0.06);color:${typeColor};border:1px solid ${typeColor};">
               ${typeLabel}
             </span>
@@ -4796,7 +5123,10 @@ function renderCamerasGrid(rows) {
 
               <!-- Floating Dropdown Menu -->
               <div class="cam-dropdown-menu" id="camDropdown_${c.id}" onclick="event.stopPropagation()">
-                <button class="cam-dropdown-item" onclick="closeAllCamDropdowns(); openEditCameraModal(${c.id}, '${escHtml(c.name)}', '${escHtml(c.location||'')}', '${c.stream_type}', '${escHtml(c.stream_url||'')}')">
+                <button class="cam-dropdown-item" onclick="closeAllCamDropdowns(); quickToggleCamUniform(${c.id}, ${(c.uniform_check === 0 || c.uniform_check === false)})">
+                  <span style="font-size:0.95rem;">👗</span> ${(c.uniform_check !== 0 && c.uniform_check !== false) ? 'Tắt kiểm tra trang phục' : 'Bật kiểm tra trang phục'}
+                </button>
+                <button class="cam-dropdown-item" onclick="closeAllCamDropdowns(); openEditCameraModal(${c.id}, '${escHtml(c.name)}', '${escHtml(c.location||'')}', '${c.stream_type}', '${escHtml(c.stream_url||'')}', ${(c.uniform_check !== 0 && c.uniform_check !== false)})">
                   <span style="font-size:0.95rem;">⚙️</span> Cài đặt & Sửa RTSP
                 </button>
                 <button class="cam-dropdown-item" onclick="closeAllCamDropdowns(); openLiveStreamModal('${escHtml(c.name)}', '${c.stream_type}', '${escHtml(c.stream_url||'')}', ${c.id})">
@@ -4956,8 +5286,13 @@ async function loadCameras() {
         <td>${streamDisplay}</td>
         <td>${escHtml(c.location||'—')}</td>
         <td>${c.status==='ONLINE'?'<span class="chip chip-green">🟢 ONLINE</span>':'<span class="chip chip-muted">⚫ OFFLINE</span>'}</td>
+        <td>
+          <button class="btn btn-xs" style="${(c.uniform_check !== 0 && c.uniform_check !== false) ? 'background:rgba(168,85,247,0.15);color:var(--purple);border:1px solid rgba(168,85,247,0.35);font-weight:700;' : 'background:rgba(107,114,128,0.12);color:var(--muted);border:1px solid rgba(107,114,128,0.25);font-weight:600;'}" onclick="quickToggleCamUniform(${c.id}, ${(c.uniform_check === 0 || c.uniform_check === false)})" title="${(c.uniform_check !== 0 && c.uniform_check !== false) ? '👗 Nhận diện trang phục: ĐANG BẬT. Nhấn để TẮT.' : '👗 Nhận diện trang phục: ĐANG TẮT. Nhấn để BẬT.'}">
+            👗 ${(c.uniform_check !== 0 && c.uniform_check !== false) ? 'BẬT' : 'TẮT'}
+          </button>
+        </td>
         <td style="white-space:nowrap;">
-          <button class="btn btn-outline" style="padding:4px 8px;font-size:0.75rem;border-color:var(--blue);color:var(--blue);margin-right:4px;" onclick="openEditCameraModal(${c.id}, '${escHtml(c.name)}', '${escHtml(c.location||'')}', '${c.stream_type}', '${escHtml(c.stream_url||'')}')">
+          <button class="btn btn-outline" style="padding:4px 8px;font-size:0.75rem;border-color:var(--blue);color:var(--blue);margin-right:4px;" onclick="openEditCameraModal(${c.id}, '${escHtml(c.name)}', '${escHtml(c.location||'')}', '${c.stream_type}', '${escHtml(c.stream_url||'')}', ${(c.uniform_check !== 0 && c.uniform_check !== false)})">
             ✏️ Sửa RTSP
           </button>
           <button class="btn btn-outline" style="padding:4px 8px;font-size:0.75rem;border-color:var(--green);color:var(--green);margin-right:4px;" onclick="openLiveStreamModal('${escHtml(c.name)}', '${c.stream_type}', '${escHtml(c.stream_url||'')}', ${c.id})">
@@ -4973,12 +5308,14 @@ async function loadCameras() {
   } catch(e) { tbl.innerHTML = errorRow(e, 7); }
 }
 
-function openEditCameraModal(id, name, location, streamType, streamUrl) {
+function openEditCameraModal(id, name, location, streamType, streamUrl, uniformCheck) {
   document.getElementById('editCamId').value = id;
   document.getElementById('editCamName').value = name;
   document.getElementById('editCamLocation').value = location;
   document.getElementById('editCamStreamType').value = streamType || 'WEBCAM';
   document.getElementById('editCamStreamUrl').value = streamUrl || '';
+  const ucEl = document.getElementById('editCamUniformCheck');
+  if (ucEl) ucEl.checked = (uniformCheck !== false && uniformCheck !== 0);
   onEditCamTypeChange(streamType || 'WEBCAM');
   openModal('modalEditCamera');
 }
@@ -5007,6 +5344,7 @@ async function doSaveEditCamera() {
   const location = document.getElementById('editCamLocation').value.trim();
   const stream_type = document.getElementById('editCamStreamType').value;
   const stream_url = document.getElementById('editCamStreamUrl').value.trim();
+  const uniform_check = document.getElementById('editCamUniformCheck')?.checked ?? true;
 
   if (!name) { toast('Lỗi', 'Vui lòng nhập tên camera', 'error'); return; }
   if (!stream_url) { toast('Lỗi', 'Vui lòng nhập đường dẫn luồng RTSP / Index', 'error'); return; }
@@ -5019,7 +5357,8 @@ async function doSaveEditCamera() {
       name,
       location,
       stream_type,
-      stream_url
+      stream_url,
+      uniform_check
     });
     closeModal('modalEditCamera');
     toast('Thành Công', res.message || 'Đã cập nhật cấu hình camera!', 'success');
@@ -5029,6 +5368,16 @@ async function doSaveEditCamera() {
   } finally {
     btn.disabled = false;
     btn.innerText = '💾 Lưu Cập Nhật →';
+  }
+}
+
+async function quickToggleCamUniform(camId, enabled) {
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/cameras/${camId}/toggle-uniform`, { enabled });
+    toast('👗 Trang Phục Camera', res.message || `Đã ${enabled ? 'bật' : 'tắt'} nhận diện trang phục!`, 'success');
+    loadCameras();
+  } catch(e) {
+    toast('Lỗi', e.detail || 'Không thể đổi trạng thái nhận diện trang phục', 'error');
   }
 }
 
@@ -5128,11 +5477,12 @@ async function doAddCamera() {
   const location    = document.getElementById('acLocation').value.trim();
   const stream_type = document.getElementById('camStreamType').value;
   const stream_url  = document.getElementById('acStreamUrl').value.trim();
+  const uniform_check = document.getElementById('acUniformCheck') ? document.getElementById('acUniformCheck').checked : true;
 
   if (!name) { toast('Thiếu Tên Trạm','Vui lòng đặt tên cho trạm camera.','error'); return; }
 
   try {
-    const res = await api('POST', `/api/v1/s/${schoolId}/cameras`, { name, location, stream_type, stream_url });
+    const res = await api('POST', `/api/v1/s/${schoolId}/cameras`, { name, location, stream_type, stream_url, uniform_check });
     
     document.getElementById('acResult').style.display = 'block';
     document.getElementById('acResult').innerHTML = `
@@ -5335,10 +5685,10 @@ function renderNoHomeroomState() {
   document.getElementById('hrRosterBody').innerHTML = `
     <tr>
       <td colspan="7" style="text-align:center;padding:48px;color:var(--muted);">
-        <div style="font-size:2.2rem;margin-bottom:10px;">🏫</div>
-        <div style="font-size:1.05rem;font-weight:700;color:#f8fafc;margin-bottom:6px;">Tài khoản chưa được phân công làm GVCN lớp nào</div>
-        <div style="font-size:0.85rem;color:var(--muted);max-width:420px;margin:0 auto;">
-          Vui lòng liên hệ Quản trị viên hoặc Hiệu trưởng để gán lớp chủ nhiệm trong mục "Quản Lý Lớp".
+        <div style="font-size:2.2rem;margin-bottom:10px;">👨‍🏫</div>
+        <div style="font-size:1.05rem;font-weight:700;color:#f8fafc;margin-bottom:6px;">Tài khoản Giáo viên (Chưa được bổ nhiệm làm GVCN)</div>
+        <div style="font-size:0.85rem;color:var(--muted);max-width:460px;margin:0 auto;line-height:1.5;">
+          Bạn đang hoạt động với vai trò Giáo Viên. Nếu được Ban Giám Hiệu bổ nhiệm làm Giáo viên chủ nhiệm (GVCN), bảng tổng hợp sĩ số, điểm danh tiết 1 và xét duyệt đơn nghỉ phép của lớp chủ nhiệm sẽ hiển thị tại đây.
         </div>
       </td>
     </tr>
@@ -5578,7 +5928,72 @@ function printHomeroomRoster() {
   window.print();
 }
 
-// ── Classes ───────────────────────────────────────
+// ── Classes & Phân Công GVCN ───────────────────────
+let cachedTeachersList = [];
+
+async function loadSchoolTeachers() {
+  try {
+    cachedTeachersList = await api('GET', `/api/v1/s/${schoolId}/classes/teachers`);
+    return cachedTeachersList;
+  } catch(e) {
+    console.error('Failed to load teachers:', e);
+    return [];
+  }
+}
+
+async function populateTeacherSelect(selectId, selectedTeacherId = null) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  sel.innerHTML = '<option value="">⏳ Đang tải danh sách giáo viên...</option>';
+  const teachers = await loadSchoolTeachers();
+  if (!teachers.length) {
+    sel.innerHTML = '<option value="">(Chưa có tài khoản Giáo viên nào được kích hoạt trong trường)</option>';
+    return;
+  }
+  const defaultLabel = (selectId === 'asgTeacherSelect')
+    ? '-- Chưa phân công GVCN (Hủy bổ nhiệm) --'
+    : '-- Chưa phân công GVCN (Bổ nhiệm sau) --';
+  let html = `<option value="">${defaultLabel}</option>`;
+  teachers.forEach(t => {
+    const isSelected = selectedTeacherId && t.id === selectedTeacherId ? 'selected' : '';
+    const classNote = t.current_class ? ` (Đang là GVCN ${t.current_class})` : '';
+    html += `<option value="${t.id}" ${isSelected}>👨‍🏫 ${escHtml(t.full_name)} (@${escHtml(t.username)})${classNote}</option>`;
+  });
+  sel.innerHTML = html;
+  if (!selectedTeacherId) sel.value = '';
+}
+
+async function openAddClassModal() {
+  document.getElementById('aclName').value = '';
+  document.getElementById('aclGrade').value = '10';
+  await populateTeacherSelect('aclTeacher', null);
+  const sel = document.getElementById('aclTeacher');
+  if (sel) sel.value = '';
+  openModal('modalAddClass');
+}
+
+async function openAssignTeacherModal(classId, className, currentTeacherId) {
+  document.getElementById('asgClassId').value = classId;
+  document.getElementById('asgClassName').value = className;
+  await populateTeacherSelect('asgTeacherSelect', currentTeacherId);
+  openModal('modalAssignTeacher');
+}
+
+async function doAssignTeacher() {
+  const classId = document.getElementById('asgClassId').value;
+  const teacherIdVal = document.getElementById('asgTeacherSelect').value;
+  const teacherId = (teacherIdVal && teacherIdVal.trim() !== '') ? parseInt(teacherIdVal) : null;
+  try {
+    const res = await api('PUT', `/api/v1/s/${schoolId}/classes/${classId}/assign-teacher`, { teacher_id: teacherId });
+    closeModal('modalAssignTeacher');
+    toast('✅ Cập Nhật Thành Công', res.message, 'success');
+    loadClassesView();
+    if (typeof loadClasses === 'function') loadClasses();
+  } catch(e) {
+    toast('Lỗi cập nhật GVCN', e.detail || e.message || 'Không thể cập nhật GVCN cho lớp', 'error');
+  }
+}
+
 async function loadClassesView() {
   const tbl = document.getElementById('classBody');
   try {
@@ -5588,10 +6003,21 @@ async function loadClassesView() {
       <tr>
         <td><strong>${escHtml(c.name)}</strong></td>
         <td>Khối ${escHtml(c.grade_level)}</td>
-        <td>${escHtml(c.teacher_name||'Chưa phân công')}</td>
+        <td>
+          ${c.teacher_name 
+            ? `<span class="chip chip-purple" style="font-weight:700;display:inline-flex;align-items:center;gap:4px;">👨‍🏫 ${escHtml(c.teacher_name)}</span>`
+            : `<span class="chip" style="background:rgba(239,68,68,0.15);color:#f87171;border:1px solid rgba(239,68,68,0.3);font-size:0.75rem;">⚠️ Chưa phân công</span>`}
+        </td>
         <td>${c.student_count||0} HS</td>
         <td><code style="font-size:0.78rem;color:var(--blue)">${escHtml(c.invite_code||'—')}</code></td>
-        <td><button class="btn btn-outline" style="padding:4px 8px;font-size:0.72rem;" onclick="navigate('view-students')">Xem DS</button></td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-primary" style="padding:4px 9px;font-size:0.75rem;background:var(--blue);display:inline-flex;align-items:center;gap:4px;" onclick="openAssignTeacherModal(${c.id}, '${escHtml(c.name)}', ${c.homeroom_teacher_id || 'null'})">
+              👨‍🏫 Bổ Nhiệm GVCN
+            </button>
+            <button class="btn btn-outline" style="padding:4px 8px;font-size:0.72rem;" onclick="navigate('view-students')">Xem DS</button>
+          </div>
+        </td>
       </tr>`).join('');
   } catch(e) { tbl.innerHTML = errorRow(e,6); }
 }
@@ -5599,13 +6025,83 @@ async function loadClassesView() {
 async function doAddClass() {
   const name  = document.getElementById('aclName').value.trim();
   const grade = parseInt(document.getElementById('aclGrade').value);
+  const teacherIdVal = document.getElementById('aclTeacher') ? document.getElementById('aclTeacher').value : '';
+  const teacherId = (teacherIdVal && teacherIdVal.trim() !== '') ? parseInt(teacherIdVal) : null;
   if (!name) { toast('Cần nhập Tên Lớp','','error'); return; }
   try {
-    const res = await api('POST', `/api/v1/s/${schoolId}/classes`, { name, grade_level: grade });
+    const payload = { name, grade_level: grade, homeroom_teacher_id: teacherId };
+    const res = await api('POST', `/api/v1/s/${schoolId}/classes`, payload);
     closeModal('modalAddClass');
     toast('✅ Tạo Lớp Thành Công', `Mã mời: ${res.invite_code}`, 'success');
-    loadClassesView(); loadClasses();
-  } catch(e) { toast('Lỗi', e.detail||'', 'error'); }
+    loadClassesView();
+    if (typeof loadClasses === 'function') loadClasses();
+  } catch(e) { toast('Lỗi tạo lớp', e.detail||'', 'error'); }
+}
+
+// ── Join Requests (Gia Nhập Trường) ───────────────
+async function loadJoinRequests() {
+  const tbl = document.getElementById('joinRequestsBody');
+  if (!tbl) return;
+  tbl.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">Đang tải danh sách...</td></tr>';
+  try {
+    const res = await api('GET', `/api/v1/schools/${schoolId}/requests`);
+    const rows = res.data || [];
+    if (!rows.length) {
+      tbl.innerHTML = emptyRow('Không có yêu cầu gia nhập nào đang chờ duyệt.', 7);
+      return;
+    }
+    tbl.innerHTML = rows.map(item => {
+      const u = item.user || {};
+      const roleColor = {
+        STUDENT: 'chip-blue',
+        TEACHER: 'chip-purple',
+        PARENT: 'chip-green',
+        INSPECTOR: 'chip-orange',
+      }[u.role] || 'chip-blue';
+      const roleLabel = {
+        STUDENT: 'Học Sinh',
+        TEACHER: 'Giáo Viên',
+        PARENT: 'Phụ Huynh',
+        INSPECTOR: 'Giám Thị',
+      }[u.role] || u.role;
+      const createdStr = item.createdAt ? new Date(item.createdAt).toLocaleString('vi-VN') : '—';
+      return `
+        <tr>
+          <td><strong>${escHtml(u.fullName || '—')}</strong></td>
+          <td><code>${escHtml(u.username || '—')}</code></td>
+          <td><span class="chip ${roleColor}" style="font-weight:700;">${escHtml(roleLabel)}</span></td>
+          <td><code style="color:var(--blue);font-weight:700;">${escHtml(u.memberCode || '—')}</code></td>
+          <td>${escHtml(u.phone || u.email || '—')}</td>
+          <td style="font-size:0.8rem;color:var(--muted);">${createdStr}</td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-success" style="padding:5px 10px;font-size:0.75rem;" onclick="handleJoinRequestAction(${u.id}, 'approve')">✓ Chấp Thuận</button>
+              <button class="btn btn-danger" style="padding:5px 10px;font-size:0.75rem;" onclick="handleJoinRequestAction(${u.id}, 'reject')">✕ Từ Chối</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  } catch(e) {
+    tbl.innerHTML = errorRow(e, 7);
+  }
+}
+
+async function handleJoinRequestAction(userId, action) {
+  const confirmMsg = action === 'approve'
+    ? 'Bạn có chắc chắn muốn CHẤP THUẬN người dùng này vào trường?'
+    : 'Bạn có chắc chắn muốn TỪ CHỐI yêu cầu gia nhập này?';
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    const res = await api('POST', `/api/v1/schools/requests/${userId}/action`, { action });
+    toast(action === 'approve' ? '✅ Đã Chấp Thuận' : '❌ Đã Từ Chối', res.message || 'Thành công', 'success');
+    loadJoinRequests();
+    if (typeof loadPendingVerify === 'function') loadPendingVerify();
+    loadStats().then(updateBadges);
+  } catch(e) {
+    toast('Lỗi', e.detail || e.message || 'Không thể xử lý yêu cầu', 'error');
+  }
 }
 
 // ── Pending Verify & FaceID Verification ──────────
@@ -5615,38 +6111,46 @@ async function loadPendingVerify() {
   try {
     const rows = await api('GET', `/api/v1/auth/verify/pending-list?school_id=${schoolId}`);
     if (!rows.length) { tbl.innerHTML = emptyRow('Không có hồ sơ nào đang chờ duyệt.', 7); return; }
-    tbl.innerHTML = rows.map(u => `
+    tbl.innerHTML = rows.map(u => {
+      const isJoinReq = u.verification_method === 'JOIN_REQUEST';
+      const isFaceScan = u.verification_method === 'FACE_SCAN';
+      return `
       <tr>
         <td><strong>${escHtml(u.full_name)}</strong></td>
         <td><code>${escHtml(u.username)}</code></td>
         <td><span class="chip chip-blue">${escHtml(u.role)}</span></td>
         <td>${escHtml(u.phone||u.email||'—')}</td>
-        <td>${u.verification_method === 'FACE_SCAN' ? '<span class="chip chip-purple" style="font-weight:700;">📸 FaceID 3D</span>' : escHtml(u.verification_method || 'ID_CARD')}</td>
+        <td>${isFaceScan ? '<span class="chip chip-purple" style="font-weight:700;">📸 FaceID 3D</span>' : (isJoinReq ? '<span class="chip chip-blue" style="font-weight:700;">📥 Gia Nhập</span>' : escHtml(u.verification_method || 'ID_CARD'))}</td>
         <td>
-          ${u.verification_method === 'FACE_SCAN'
+          ${isFaceScan
             ? `<div style="display:flex;align-items:center;gap:6px;">
                  <img src="${u.verification_doc_url || '/assets/icons/default_avatar.png'}" style="width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--purple);" onerror="this.src='/assets/icons/default_avatar.png'">
                  <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;color:var(--purple);border-color:var(--purple);" onclick="viewBiometricDetails(${u.id}, ${JSON.stringify(u.full_name)})">👁️ Xem Mẫu Mặt</button>
                </div>`
-            : (u.verification_doc_url ? `<a href="${u.verification_doc_url}" target="_blank" style="color:var(--blue);font-size:0.78rem;font-weight:700;">🔍 Xem Ảnh</a>` : '—')
+            : (isJoinReq
+                ? `<span style="font-size:0.78rem;color:var(--muted);">Đơn xin vào trường</span>`
+                : (u.verification_doc_url ? `<a href="${u.verification_doc_url}" target="_blank" style="color:var(--blue);font-size:0.78rem;font-weight:700;">🔍 Xem Ảnh</a>` : '—'))
           }
         </td>
         <td>
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            <button class="btn btn-success" style="padding:4px 8px;font-size:0.72rem;" onclick="approveVerify(${u.id},'VERIFIED')">✓ Tích Xanh</button>
-            <button class="btn btn-danger"  style="padding:4px 7px;font-size:0.72rem;" onclick="approveVerify(${u.id},'REJECTED')">✕</button>
-            <button class="btn btn-outline btn-sm" style="padding:3px 6px;font-size:0.7rem;border-color:var(--purple);color:var(--purple);" onclick="scanFaceForPendingUser(${u.id}, '${u.full_name}', '${u.student_code||u.username}')" title="Quét FaceID trực tiếp">📸 Quét</button>
+            <button class="btn btn-success" style="padding:4px 8px;font-size:0.72rem;" onclick="approveVerify(${u.id},'VERIFIED')">✓ ${isJoinReq ? 'Chấp Thuận' : 'Tích Xanh'}</button>
+            <button class="btn btn-danger"  style="padding:4px 7px;font-size:0.72rem;" onclick="approveVerify(${u.id},'REJECTED')" title="Từ chối">✕</button>
+            ${!isJoinReq ? `<button class="btn btn-outline btn-sm" style="padding:3px 6px;font-size:0.7rem;border-color:var(--purple);color:var(--purple);" onclick="scanFaceForPendingUser(${u.id}, '${u.full_name}', '${u.student_code||u.username}')" title="Quét FaceID trực tiếp">📸 Quét</button>` : ''}
           </div>
         </td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
   } catch(e) { tbl.innerHTML = errorRow(e, 7); }
 }
 
 async function approveVerify(userId, status) {
   try {
     const res = await api('POST', '/api/v1/auth/verify/approve', { user_id: userId, status });
-    toast(status==='VERIFIED'?'✅ Đã Cấp Tích Xanh':'❌ Đã Từ Chối', res.message, 'success');
-    loadPendingVerify(); loadStats().then(updateBadges);
+    toast(status==='VERIFIED'?'✅ Đã Phê Duyệt':'❌ Đã Từ Chối', res.message, 'success');
+    loadPendingVerify();
+    if (typeof loadJoinRequests === 'function') loadJoinRequests();
+    loadStats().then(updateBadges);
   } catch(e) { toast('Lỗi', e.detail||'', 'error'); }
 }
 
@@ -5775,13 +6279,16 @@ async function loadConfig() {
     if (rc.checkin_late_until)    document.getElementById('cfgLate').value     = rc.checkin_late_until;
     if (rc.late_deduct_points)    document.getElementById('cfgLateD').value    = rc.late_deduct_points;
     if (rc.violation_deduct_points) document.getElementById('cfgUniformD').value = rc.violation_deduct_points;
+    if (document.getElementById('cfgUniformCheck')) {
+      document.getElementById('cfgUniformCheck').checked = (rc.uniform_check !== false);
+    }
 
     // Invite codes (only show to headmaster)
     if (currentUser?.role === 'HEADMASTER') {
       const codes = await api('PUT', `/api/v1/schools/${schoolId}/config/codes`).catch(() => ({ invite_codes: {} }));
       // Actually just display current codes from school object
       document.getElementById('inviteCodes').innerHTML = [
-        { label:'👩‍🏫 GVCN', key:'teacher',   code: school.teacher_invite_code   },
+        { label:'👩‍🏫 Giáo Viên', key:'teacher',   code: school.teacher_invite_code   },
         { label:'👮 Giám Thị', key:'inspector', code: school.inspector_invite_code },
         { label:'👑 Ban Giám Hiệu', key:'bgh', code: school.bgh_invite_code       },
       ].map(c => `
@@ -5816,7 +6323,8 @@ async function saveRulesConfig() {
     checkin_late_until:      document.getElementById('cfgLate').value,
     late_deduct_points:      parseInt(document.getElementById('cfgLateD').value),
     violation_deduct_points: parseInt(document.getElementById('cfgUniformD').value),
-    uniform_check: true, min_points_warning: 80, absent_deduct_points: 5,
+    uniform_check:           document.getElementById('cfgUniformCheck') ? document.getElementById('cfgUniformCheck').checked : true,
+    min_points_warning: 80, absent_deduct_points: 5,
   };
   try {
     await api('PUT', `/api/v1/schools/${schoolId}/config/rules`, payload);
@@ -5828,7 +6336,7 @@ async function rotateInviteCodes() {
   if (!confirm('Tạo mã mời mới sẽ VÔ HIỆU HÓA tất cả mã cũ. Tiếp tục?')) return;
   try {
     const res = await api('PUT', `/api/v1/schools/${schoolId}/config/codes`);
-    toast('🔄 Mã Mới Đã Tạo', 'Thông báo ngay cho GVCN và Giám Thị.', 'success');
+    toast('🔄 Mã Mới Đã Tạo', 'Thông báo ngay cho Giáo Viên và Giám Thị.', 'success');
     loadConfig();
   } catch(e) { toast('Lỗi', e.detail||'', 'error'); }
 }
@@ -6091,6 +6599,28 @@ function loadAccount() {
     ${u.verification_note ? `<div style="margin-top:10px;font-size:0.8rem;color:var(--muted);background:var(--overlay);padding:8px 12px;border-radius:6px;">${u.verification_note}</div>` : ''}
   `;
 
+  // Hiển thị phần quản lý con em nếu tài khoản là Phụ Huynh (PARENT)
+  const parCard = document.getElementById('parentChildrenCard');
+  if (parCard) {
+    if (u.role === 'PARENT') {
+      parCard.style.display = 'block';
+      loadParentChildrenList();
+    } else {
+      parCard.style.display = 'none';
+    }
+  }
+
+  // Hiển thị thẻ mã mời phụ huynh nếu tài khoản là Học Sinh (STUDENT)
+  const stuCard = document.getElementById('studentInviteCard');
+  if (stuCard) {
+    if (u.role === 'STUDENT') {
+      stuCard.style.display = 'block';
+      loadStudentParentInviteCode();
+    } else {
+      stuCard.style.display = 'none';
+    }
+  }
+
   document.getElementById('verifySection').innerHTML = st === 'VERIFIED'
     ? `<div style="background:rgba(34,197,94,.08);border:1px solid rgba(34,197,94,.25);border-radius:10px;padding:16px;font-size:0.85rem;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
@@ -6219,6 +6749,325 @@ function startFaceVerification() {
   });
 }
 
+// ── Student Parent-Invite Code Logic (Học Sinh Cấp Mã Cho Phụ Huynh) ────
+let currentStudentInviteCode = '';
+
+async function loadStudentParentInviteCode() {
+  const codeEl = document.getElementById('stuParentInviteCode');
+  const qrWrap = document.getElementById('stuInviteQrWrap');
+  const listEl = document.getElementById('stuLinkedParentsList');
+  if (!codeEl) return;
+
+  try {
+    const data = await api('GET', `/api/v1/s/${schoolId}/students/me/parent-invite-code`);
+    currentStudentInviteCode = data.parent_invite_code || '';
+    codeEl.innerText = data.parent_invite_code || 'Chưa cấp';
+
+    // Render dynamic QR Code on Canvas
+    if (qrWrap && typeof QRCode !== 'undefined' && data.parent_invite_code) {
+      qrWrap.innerHTML = '';
+      new QRCode(qrWrap, {
+        text: `PARENT_INVITE:${data.parent_invite_code}`,
+        width: 64,
+        height: 64,
+        colorDark: '#000000',
+        colorLight: '#ffffff',
+        correctLevel: QRCode.CorrectLevel.M
+      });
+    }
+
+    // Render linked parents
+    if (listEl) {
+      if (!data.linked_parents || data.linked_parents.length === 0) {
+        listEl.innerHTML = '<div style="font-size:0.8rem;color:var(--muted);padding:4px 0;">Chưa có phụ huynh nào liên kết. Hãy gửi mã mời cho Bố/Mẹ nhé!</div>';
+      } else {
+        listEl.innerHTML = data.linked_parents.map(p => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--overlay);border-radius:8px;margin-bottom:6px;font-size:0.85rem;">
+            <div>
+              <strong>${escHtml(p.parent_full_name || p.full_name || '')}</strong>
+              <span class="chip chip-purple" style="margin-left:6px;font-size:0.7rem;">${escHtml(p.relation_name || 'Phụ huynh')}</span>
+              ${p.parent_phone ? `<span style="color:var(--muted);font-size:0.75rem;margin-left:6px;">(${escHtml(p.parent_phone)})</span>` : ''}
+            </div>
+            <span class="chip chip-green" style="font-size:0.7rem;">✓ Đã Kết Nối</span>
+          </div>
+        `).join('');
+      }
+    }
+  } catch(e) {
+    if (codeEl) codeEl.innerText = 'Lỗi tải mã';
+  }
+}
+
+async function rotateMyParentInviteCode() {
+  if (!confirm('Bạn có chắc chắn muốn đổi Mã Mời Phụ Huynh mới? Mã cũ sẽ hết hiệu lực ngay lập tức.')) return;
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/students/me/rotate-parent-invite-code`);
+    toast('🔄 Đổi Mã Thành Công', `Mã mới của bạn: ${res.new_invite_code}`, 'success');
+    loadStudentParentInviteCode();
+  } catch(e) {
+    toast('Lỗi', e.detail || 'Không thể đổi mã mời.', 'error');
+  }
+}
+
+function copyParentInviteCode() {
+  if (!currentStudentInviteCode) {
+    toast('Chưa Có Mã', 'Chưa có mã mời để sao chép.', 'warning');
+    return;
+  }
+  const text = currentStudentInviteCode;
+  navigator.clipboard.writeText(text).then(() => {
+    toast('📋 Đã Sao Chép Mã Mời', `Đã sao chép: ${text}. Hãy gửi cho Bố/Mẹ qua tin nhắn hoặc Zalo!`, 'success');
+  }).catch(() => {
+    toast('Sao Chép', `Mã mời của em: ${text}`, 'info');
+  });
+}
+
+// ── Parent-Student Linking Logic (Dành Cho Phụ Huynh & Nhà Trường) ────
+let currentLinkChildTab = 'INVITE';
+
+function switchLinkChildTab(tab) {
+  currentLinkChildTab = tab;
+  const tabInvite = document.getElementById('linkTabInvite');
+  const tabManual = document.getElementById('linkTabManual');
+  const btnInvite = document.getElementById('tabBtnInvite');
+  const btnManual = document.getElementById('tabBtnManual');
+  const submitBtn = document.getElementById('btnSubmitLinkChild');
+  const submitText = document.getElementById('btnSubmitLinkChildText');
+
+  if (tab === 'INVITE') {
+    if (tabInvite) tabInvite.style.display = 'block';
+    if (tabManual) tabManual.style.display = 'none';
+    if (btnInvite) {
+      btnInvite.style.background = 'var(--card)';
+      btnInvite.style.color = 'var(--text)';
+      btnInvite.style.boxShadow = '0 1px 4px rgba(0,0,0,0.2)';
+    }
+    if (btnManual) {
+      btnManual.style.background = 'transparent';
+      btnManual.style.color = 'var(--muted)';
+      btnManual.style.boxShadow = 'none';
+    }
+    if (submitBtn) submitBtn.style.background = 'var(--purple)';
+    if (submitText) submitText.innerText = '🚀 Kết Nối 1 Chạm Ngay';
+  } else {
+    if (tabInvite) tabInvite.style.display = 'none';
+    if (tabManual) tabManual.style.display = 'block';
+    if (btnInvite) {
+      btnInvite.style.background = 'transparent';
+      btnInvite.style.color = 'var(--muted)';
+      btnInvite.style.boxShadow = 'none';
+    }
+    if (btnManual) {
+      btnManual.style.background = 'var(--card)';
+      btnManual.style.color = 'var(--text)';
+      btnManual.style.boxShadow = '0 1px 4px rgba(0,0,0,0.2)';
+    }
+    if (submitBtn) submitBtn.style.background = 'var(--blue)';
+    if (submitText) submitText.innerText = '🔗 Xác Nhận Liên Kết';
+  }
+}
+
+function openLinkChildModal() {
+  const inviteEl = document.getElementById('lcInviteCode');
+  const codeEl   = document.getElementById('lcStudentCode');
+  const vkeyEl   = document.getElementById('lcVerifyKey');
+  const relEl    = document.getElementById('lcRelation');
+  if (inviteEl) inviteEl.value = '';
+  if (codeEl)   codeEl.value = '';
+  if (vkeyEl)   vkeyEl.value = '';
+  if (relEl)    relEl.value = 'Phụ huynh';
+  switchLinkChildTab('INVITE');
+  openModal('modalLinkChild');
+}
+
+async function submitLinkChild() {
+  const rel = document.getElementById('lcRelation')?.value || 'Phụ huynh';
+
+  if (currentLinkChildTab === 'INVITE') {
+    const inviteCode = document.getElementById('lcInviteCode')?.value.trim().toUpperCase();
+    if (!inviteCode) {
+      toast('Thiếu Thông Tin', 'Vui lòng nhập Mã Mời do con cung cấp (ví dụ: PH-A8C2E9).', 'warning');
+      return;
+    }
+    try {
+      const res = await api('POST', `/api/v1/s/${schoolId}/parents/link-by-invite-code`, {
+        invite_code: inviteCode,
+        relation_name: rel
+      });
+      toast('🎉 Kết Nối Thành Công', res.message || 'Đã liên kết thành công với con em!', 'success');
+      closeModal('modalLinkChild');
+
+      const meRes = await api('GET', '/api/v1/auth/me');
+      currentUser = meRes.user;
+      loadParentChildrenList();
+      if (document.getElementById('view-my-attendance')?.classList.contains('active')) {
+        loadMyAttendance();
+      }
+    } catch(e) {
+      toast('Lỗi Liên Kết', e.detail || 'Không thể liên kết bằng mã mời.', 'error');
+    }
+  } else {
+    const code = document.getElementById('lcStudentCode')?.value.trim().toUpperCase();
+    const vkey = document.getElementById('lcVerifyKey')?.value.trim();
+
+    if (!code) {
+      toast('Thiếu Thông Tin', 'Vui lòng nhập Mã Học Sinh của con.', 'warning');
+      return;
+    }
+
+    try {
+      const res = await api('POST', `/api/v1/s/${schoolId}/parents/link-child`, {
+        student_code: code,
+        verify_key: vkey || null,
+        relation_name: rel
+      });
+      toast('🎉 Chúc Mừng', res.message || 'Đã liên kết thành công con em vào tài khoản!', 'success');
+      closeModal('modalLinkChild');
+      
+      const meRes = await api('GET', '/api/v1/auth/me');
+      currentUser = meRes.user;
+      loadParentChildrenList();
+      if (document.getElementById('view-my-attendance')?.classList.contains('active')) {
+        loadMyAttendance();
+      }
+    } catch(e) {
+      toast('Lỗi Liên Kết', e.detail || 'Không thể liên kết học sinh.', 'error');
+    }
+  }
+}
+
+async function loadParentChildrenList() {
+  const container = document.getElementById('parentChildrenList');
+  if (!container) return;
+  container.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted);">Đang tải danh sách con em...</div>';
+  try {
+    const children = await api('GET', `/api/v1/s/${schoolId}/parents/my-children`);
+    if (!children.length) {
+      container.innerHTML = `
+        <div style="text-align:center;padding:28px 16px;background:rgba(59,130,246,0.05);border:1.5px dashed var(--blue);border-radius:10px;">
+          <div style="font-size:2rem;margin-bottom:8px;">👨‍👩‍👧</div>
+          <div style="font-weight:700;font-size:0.95rem;margin-bottom:4px;">Chưa Có Con Em Nào Được Liên Kết</div>
+          <div style="font-size:0.8rem;color:var(--muted);margin-bottom:14px;">Bấm nút bên dưới để nhập Mã Học Sinh do nhà trường cấp.</div>
+          <button class="btn btn-primary btn-sm" onclick="openLinkChildModal()" style="background:var(--blue);font-weight:700;padding:6px 14px;">
+            + Liên Kết Con Em Ngay
+          </button>
+        </div>`;
+      return;
+    }
+
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        ${children.map(c => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background:var(--overlay);border:1px solid var(--border);border-radius:10px;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <img src="${c.face_photo_url || '/assets/icons/default_avatar.png'}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:42px;height:42px;border-radius:50%;object-fit:cover;border:1.5px solid var(--blue);">
+              <div>
+                <div style="font-weight:800;font-size:0.95rem;display:flex;align-items:center;gap:6px;">
+                  <span>${escHtml(c.full_name)}</span>
+                  <span class="chip chip-blue" style="font-size:0.68rem;padding:1px 6px;">${escHtml(c.relation_name || 'Con')}</span>
+                </div>
+                <div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">
+                  Mã HS: <code style="color:var(--blue);font-weight:700;">${escHtml(c.student_code)}</code> · Lớp: <b>${escHtml(c.class_name || 'Chưa xếp lớp')}</b>
+                  ${c.dob ? ` · Ngày sinh: ${escHtml(c.dob)}` : ''}
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="chip ${ (c.current_points??100)>=80 ? 'chip-green' : 'chip-red' }" style="font-size:0.75rem;font-weight:700;">
+                ⭐ ${c.current_points ?? 100}đ
+              </span>
+              <button class="btn btn-outline btn-sm" style="padding:4px 8px;font-size:0.72rem;border-color:var(--blue);color:var(--blue);" onclick="showStudentCard('${escHtml(c.student_code)}')">
+                🪪 Thẻ QR
+              </button>
+              <button class="btn btn-outline btn-sm" style="padding:4px 8px;font-size:0.72rem;border-color:var(--red);color:var(--red);" onclick="promptUnlinkChild(${c.id}, '${escHtml(c.full_name)}')">
+                🗑️ Gỡ
+              </button>
+            </div>
+          </div>
+        `).join('')}
+      </div>`;
+  } catch(e) {
+    container.innerHTML = errorRow(e, 1);
+  }
+}
+
+async function promptUnlinkChild(studentId, studentName) {
+  if (!confirm(`Bạn có chắc chắn muốn hủy liên kết tài khoản với con em "${studentName}"?\nSau khi hủy, bạn sẽ không xem được điểm danh hay gửi đơn xin phép cho con nữa.`)) return;
+  try {
+    const res = await api('DELETE', `/api/v1/s/${schoolId}/parents/unlink-child/${studentId}`);
+    toast('✅ Đã Hủy Liên Kết', res.message, 'success');
+    const meRes = await api('GET', '/api/v1/auth/me');
+    currentUser = meRes.user;
+    loadParentChildrenList();
+    if (document.getElementById('view-my-attendance')?.classList.contains('active')) {
+      loadMyAttendance();
+    }
+  } catch(e) {
+    toast('Lỗi', e.detail || 'Không thể hủy liên kết.', 'error');
+  }
+}
+
+// ── Teacher/Headmaster Assign Parent Logic ────────
+function openAssignParentModal(studentId, studentName, studentCode, parentPhone) {
+  document.getElementById('apStudentId').value = studentId;
+  document.getElementById('apStudentSub').innerText = `Học sinh: ${studentName} (${studentCode})`;
+  document.getElementById('apParentIdent').value = parentPhone || '';
+  document.getElementById('apRelation').value = 'Phụ huynh';
+
+  const stu = (window.currentStudentsList || []).find(s => s.id === studentId);
+  const wrap = document.getElementById('apExistingLinksWrap');
+  const list = document.getElementById('apExistingLinksList');
+  if (stu && stu.linked_parents && stu.linked_parents.length > 0) {
+    wrap.style.display = 'block';
+    list.innerHTML = stu.linked_parents.map(p => `
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;font-size:0.8rem;border-bottom:1px solid var(--border);">
+        <span>👨‍👩‍👧 <b>${escHtml(p.parent_full_name || p.parent_username)}</b> (@${escHtml(p.parent_username)}) - 📞 ${escHtml(p.parent_phone || '—')}</span>
+        <button class="btn btn-outline btn-xs" style="color:var(--red);border-color:transparent;padding:1px 6px;" onclick="promptUnlinkParent(${studentId}, ${p.parent_user_id}, '${escHtml(p.parent_full_name || p.parent_username)}')">Gỡ</button>
+      </div>
+    `).join('');
+  } else {
+    wrap.style.display = 'none';
+    list.innerHTML = '';
+  }
+
+  openModal('modalAssignParent');
+}
+
+async function submitAssignParent() {
+  const studentId = parseInt(document.getElementById('apStudentId').value);
+  const ident = document.getElementById('apParentIdent').value.trim();
+  const rel = document.getElementById('apRelation').value;
+
+  if (!ident) {
+    toast('Thiếu Thông Tin', 'Vui lòng nhập Số điện thoại, Username hoặc Email của phụ huynh.', 'warning');
+    return;
+  }
+
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/students/${studentId}/assign-parent`, {
+      parent_identifier: ident,
+      relation_name: rel
+    });
+    toast('🎉 Gán Thành Công', res.message, 'success');
+    closeModal('modalAssignParent');
+    loadStudents();
+  } catch(e) {
+    toast('Lỗi Gán Phụ Huynh', e.detail || 'Không thể gán phụ huynh.', 'error');
+  }
+}
+
+async function promptUnlinkParent(studentId, parentUserId, parentName) {
+  if (!confirm(`Bạn có chắc muốn gỡ tài khoản phụ huynh "${parentName}" khỏi học sinh này?`)) return;
+  try {
+    const res = await api('DELETE', `/api/v1/s/${schoolId}/students/${studentId}/unlink-parent/${parentUserId}`);
+    toast('✅ Đã Gỡ Liên Kết', res.message, 'success');
+    closeModal('modalAssignParent');
+    loadStudents();
+  } catch(e) {
+    toast('Lỗi', e.detail || 'Không thể gỡ liên kết.', 'error');
+  }
+}
+
 // ── WebSocket ─────────────────────────────────────
 function connectWS() {
   const wsBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.WS_BASE)
@@ -6266,17 +7115,30 @@ async function loadMyAttendance() {
   tbl.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted);">Đang tải...</td></tr>';
   
   let studentId = null;
+  const btnAdd = document.getElementById('btnParentAddChild');
+  if (btnAdd) btnAdd.style.display = currentUser?.role === 'PARENT' ? 'inline-flex' : 'none';
+
   if (currentUser?.role === 'PARENT') {
     const children = currentUser?.children || [];
     if (children.length > 0) {
       sel.style.display = 'inline-block';
-      if (!sel.options.length) {
-        sel.innerHTML = children.map(c => `<option value="${c.id}">Con: ${escHtml(c.full_name)} (${escHtml(c.class_name||'Chưa xếp lớp')})</option>`).join('');
-      }
+      const curVal = sel.value;
+      sel.innerHTML = children.map(c => `<option value="${c.id}" ${c.id == curVal ? 'selected' : ''}>Con: ${escHtml(c.full_name)} (${escHtml(c.class_name||'Chưa xếp lớp')})</option>`).join('');
       studentId = parseInt(sel.value) || children[0].id;
     } else {
       sel.style.display = 'none';
-      tbl.innerHTML = emptyRow('Chưa tìm thấy học sinh liên kết với số điện thoại của bạn. Vui lòng liên hệ nhà trường để được hỗ trợ.', 6);
+      tbl.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:36px 16px;">
+        <div style="max-width:460px;margin:0 auto;background:rgba(59,130,246,0.06);border:1.5px dashed var(--blue);border-radius:12px;padding:24px;">
+          <div style="font-size:2.4rem;margin-bottom:8px;">👨‍👩‍👧</div>
+          <div style="font-weight:800;font-size:1.05rem;margin-bottom:6px;color:var(--text);">Chưa Có Học Sinh Liên Kết</div>
+          <div style="font-size:0.83rem;color:var(--muted);margin-bottom:18px;line-height:1.5;">
+            Tài khoản phụ huynh của bạn chưa liên kết với học sinh nào. Hãy nhập Mã Học Sinh của con để bắt đầu theo dõi điểm danh, nề nếp và gửi đơn xin phép trực tuyến!
+          </div>
+          <button class="btn btn-primary" onclick="openLinkChildModal()" style="background:var(--blue);font-weight:700;padding:8px 18px;display:inline-flex;align-items:center;gap:6px;">
+            <span>🔗 Liên Kết Con Em Ngay</span>
+          </button>
+        </div>
+      </td></tr>`;
       return;
     }
   } else if (currentUser?.role === 'STUDENT') {
@@ -6385,8 +7247,14 @@ function openCreateLeaveModal() {
   const grpChild = document.getElementById('grpLeaveChildSelect');
   const selChild = document.getElementById('leaveStudentId');
   if (currentUser?.role === 'PARENT') {
+    const children = currentUser.children || [];
+    if (!children.length) {
+      toast('Chưa Liên Kết Con Em', 'Vui lòng liên kết tài khoản với con em trước khi tạo đơn xin phép.', 'warning');
+      openLinkChildModal();
+      return;
+    }
     grpChild.style.display = 'block';
-    selChild.innerHTML = (currentUser.children || []).map(ch =>
+    selChild.innerHTML = children.map(ch =>
       `<option value="${ch.id}">${escHtml(ch.full_name)} (${escHtml(ch.class_name || 'Chưa xếp lớp')})</option>`
     ).join('');
   } else {
@@ -6438,8 +7306,14 @@ async function openCreateDisputeModal(attLogId = null, studentId = null) {
   const grpChild = document.getElementById('grpDisputeChildSelect');
   const selChild = document.getElementById('disputeStudentId');
   if (currentUser?.role === 'PARENT') {
+    const children = currentUser.children || [];
+    if (!children.length) {
+      toast('Chưa Liên Kết Con Em', 'Vui lòng liên kết tài khoản với con em trước khi gửi khiếu nại.', 'warning');
+      openLinkChildModal();
+      return;
+    }
     grpChild.style.display = 'block';
-    selChild.innerHTML = (currentUser.children || []).map(ch =>
+    selChild.innerHTML = children.map(ch =>
       `<option value="${ch.id}" ${ch.id === studentId ? 'selected' : ''}>${escHtml(ch.full_name)} (${escHtml(ch.class_name || 'Chưa xếp lớp')})</option>`
     ).join('');
   } else {

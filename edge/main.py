@@ -574,8 +574,10 @@ def run(args=None):
         args, _ = parser.parse_known_args()
 
     cam_source = args.camera if args.camera is not None else CAMERA_INDEX
-    if isinstance(cam_source, str) and cam_source.isdigit():
-        cam_source = int(cam_source)
+    if isinstance(cam_source, str):
+        cam_source = cam_source.strip().strip('"\'')
+        if cam_source.isdigit():
+            cam_source = int(cam_source)
 
     if SERVER_BRIDGE_OK:
         bridge = get_server_bridge(
@@ -590,7 +592,7 @@ def run(args=None):
             try:
                 runtime_cfg = bridge.fetch_runtime_config()
                 if runtime_cfg and runtime_cfg.get("stream_url"):
-                    server_url = str(runtime_cfg.get("stream_url")).strip()
+                    server_url = str(runtime_cfg.get("stream_url")).strip().strip('"\'')
                     cam_source = int(server_url) if server_url.isdigit() else server_url
                     print(f"[CLOUD SYNC] 🌐 Tự động nạp cấu hình luồng từ Web Dashboard:")
                     print(f"             Trạm: #{runtime_cfg.get('camera_id')} - {runtime_cfg.get('name')}")

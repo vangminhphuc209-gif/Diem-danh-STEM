@@ -83,7 +83,10 @@ class UniformChecker:
         # [fix] Khoi tao UniformColorAnalyzer 1 LAN duy nhat thay vi moi
         # lan goi predict() — truoc day tao moi instance moi 15 frame,
         # lang phi tai nguyen khong can thiet.
-        from uniform_color_analyzer import UniformColorAnalyzer
+        try:
+            from uniform_color_analyzer import UniformColorAnalyzer
+        except ImportError:
+            from uniform.uniform_color_analyzer import UniformColorAnalyzer
         self.color_analyzer = UniformColorAnalyzer()
 
         # ── HOG Person Detector ──

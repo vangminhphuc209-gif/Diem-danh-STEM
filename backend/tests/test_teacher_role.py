@@ -16,10 +16,10 @@ def teacher_setup():
         # Clean up existing test data in reverse FK dependency order
         conn.execute("DELETE FROM attendance_logs WHERE student_id IN (SELECT id FROM students WHERE student_code IN ('HS-TCH-001', 'HS-TCH-002'))")
         conn.execute("DELETE FROM students WHERE student_code IN ('HS-TCH-001', 'HS-TCH-002')")
-        conn.execute("DELETE FROM classes WHERE name IN ('10A1-TEST', '10A2-TEST')")
-        conn.execute("DELETE FROM users WHERE username IN ('teacher_a', 'teacher_b')")
+        conn.execute("DELETE FROM classes WHERE name IN ('10A1-TEST', '10A2-TEST', '10A3-TEST')")
+        conn.execute("DELETE FROM users WHERE username IN ('teacher_a', 'teacher_b', 'teacher_c')")
 
-        # 1. Create Teacher A (GVCN 10A1) and Teacher B (GVCN 10A2)
+        # 1. Create Teacher A (GVCN 10A1), Teacher B (GVCN 10A2), Teacher C (Chưa phân công)
         cur_a = conn.execute("""
             INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status)
             VALUES (1, 'teacher_a', ?, ?, 'Cô Nguyễn Thị Hoa', 'TEACHER', 'ACTIVE')
@@ -31,6 +31,12 @@ def teacher_setup():
             VALUES (1, 'teacher_b', ?, ?, 'Thầy Trần Văn Nam', 'TEACHER', 'ACTIVE')
         """, (pw, salt))
         teacher_b_id = cur_b.lastrowid
+
+        cur_c = conn.execute("""
+            INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status)
+            VALUES (1, 'teacher_c', ?, ?, 'Thầy Lê Văn Cường', 'TEACHER', 'ACTIVE')
+        """, (pw, salt))
+        teacher_c_id = cur_c.lastrowid
 
         # 2. Create Classes
         cur_c1 = conn.execute("""
@@ -80,9 +86,30 @@ def teacher_setup():
         "full_name": "Thầy Trần Văn Nam"
     })
 
+    token_c = create_access_token({
+        "sub": str(teacher_c_id),
+        "user_id": teacher_c_id,
+        "school_id": 1,
+        "role": "TEACHER",
+        "username": "teacher_c",
+        "full_name": "Thầy Lê Văn Cường"
+    })
+
+    hm_token = create_access_token({
+        "sub": "1",
+        "user_id": 1,
+        "school_id": 1,
+        "role": "HEADMASTER",
+        "username": "hieutruong",
+        "full_name": "Thầy Hiệu Trưởng"
+    })
+
     return {
         "teacher_a_token": token_a,
         "teacher_b_token": token_b,
+        "teacher_c_token": token_c,
+        "teacher_c_id": teacher_c_id,
+        "hm_token": hm_token,
         "class_1_id": class_1_id,
         "class_2_id": class_2_id,
         "student_1_id": s1_id,
@@ -178,3 +205,82 @@ def test_notify_absent_parents(client, teacher_setup):
     assert data["notified_count"] == 1
     assert data["notified_parents"][0]["student_id"] == s2
     assert data["notified_parents"][0]["parent_phone"] == "0988333444"
+
+
+def test_unassigned_teacher_homeroom(client, teacher_setup):
+    """Giáo viên chưa được bổ nhiệm làm GVCN sẽ có has_class=False và is_homeroom=False."""
+    headers_c = {"Authorization": f"Bearer {teacher_setup['teacher_c_token']}"}
+    res = client.get("/api/v1/s/1/classes/my-homeroom", headers=headers_c)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["has_class"] is False
+    assert data["is_homeroom"] is False
+    assert "chưa được Ban Giám Hiệu bổ nhiệm" in data["message"]
+
+
+def test_unassigned_teacher_auth_me(client, teacher_setup):
+    """GET /auth/me phản ánh đúng trạng thái chưa là GVCN."""
+    headers_c = {"Authorization": f"Bearer {teacher_setup['teacher_c_token']}"}
+    res = client.get("/api/v1/auth/me", headers=headers_c)
+    assert res.status_code == 200
+    user = res.json()["user"]
+    assert user["role"] == "TEACHER"
+    assert user["is_homeroom_teacher"] is False
+    assert user["homeroom_class_id"] is None
+    assert user["class_name"] is None
+
+
+def test_headmaster_assign_and_unassign_homeroom_teacher(client, teacher_setup):
+    """Hiệu trưởng tạo lớp không gán GVCN -> Bổ nhiệm GVCN -> Hủy bổ nhiệm GVCN sạch sẽ."""
+    hm_headers = {"Authorization": f"Bearer {teacher_setup['hm_token']}"}
+    teacher_c_id = teacher_setup["teacher_c_id"]
+
+    # 1. Tạo lớp mới không phân công GVCN
+    res_create = client.post("/api/v1/s/1/classes", headers=hm_headers, json={
+        "name": "10A3-TEST",
+        "grade_level": 10,
+        "homeroom_teacher_id": None
+    })
+    assert res_create.status_code == 200
+    
+    # Lấy class_id vừa tạo
+    res_list = client.get("/api/v1/s/1/classes", headers=hm_headers)
+    cls3 = next(c for c in res_list.json() if c["name"] == "10A3-TEST")
+    cid3 = cls3["id"]
+    assert cls3["homeroom_teacher_id"] is None
+    assert cls3["teacher_name"] is None
+
+    # 2. Hiệu trưởng bổ nhiệm Teacher C làm GVCN
+    res_asg = client.put(f"/api/v1/s/1/classes/{cid3}/assign-teacher", headers=hm_headers, json={
+        "teacher_id": teacher_c_id
+    })
+    assert res_asg.status_code == 200
+    assert res_asg.json()["teacher_id"] == teacher_c_id
+
+    # Teacher C giờ đã là GVCN lớp 10A3-TEST
+    headers_c = {"Authorization": f"Bearer {teacher_setup['teacher_c_token']}"}
+    res_me = client.get("/api/v1/auth/me", headers=headers_c)
+    assert res_me.json()["user"]["is_homeroom_teacher"] is True
+    assert res_me.json()["user"]["homeroom_class_name"] == "10A3-TEST"
+
+    # 3. Hiệu trưởng hủy bổ nhiệm GVCN cho lớp này (teacher_id = None)
+    res_unasg = client.put(f"/api/v1/s/1/classes/{cid3}/assign-teacher", headers=hm_headers, json={
+        "teacher_id": None
+    })
+    assert res_unasg.status_code == 200
+    assert res_unasg.json()["teacher_id"] is None
+
+    # Kiểm tra Teacher C đã được giải phóng khỏi lớp chủ nhiệm
+    res_me_after = client.get("/api/v1/auth/me", headers=headers_c)
+    assert res_me_after.json()["user"]["is_homeroom_teacher"] is False
+    assert res_me_after.json()["user"]["homeroom_class_name"] is None
+    assert res_me_after.json()["user"]["class_name"] is None
+
+
+def test_unassigned_teacher_can_view_students(client, teacher_setup):
+    """Giáo viên chưa có lớp chủ nhiệm vẫn có thể xem danh sách học sinh trường thay vì bị rỗng."""
+    headers_c = {"Authorization": f"Bearer {teacher_setup['teacher_c_token']}"}
+    res = client.get("/api/v1/s/1/students", headers=headers_c)
+    assert res.status_code == 200
+    students = res.json()
+    assert len(students) >= 2

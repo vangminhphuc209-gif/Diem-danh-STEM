@@ -36,6 +36,10 @@ class UpdateFaceApproval(BaseModel):
     status: str   # APPROVED | REJECTED
     note:   Optional[str] = None
 
+class AssignParentRequest(BaseModel):
+    parent_identifier: str  # Phone or Username or Email
+    relation_name:     Optional[str] = "Phụ huynh"
+
 
 def _check_scope(school_id: int, current: dict):
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
@@ -92,14 +96,41 @@ async def list_students(
             like = f"%{q}%"
             params += [like, like]
         if current.get("role") == "TEACHER":
-            sql += " AND c.homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?)"
-            params += [school_id, current["username"]]
+            teacher_uid = current.get("user_id") or current.get("id")
+            hr_row = conn.execute("""
+                SELECT id FROM classes
+                WHERE school_id=? AND is_active=1
+                  AND (homeroom_teacher_id=? OR homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
+                LIMIT 1
+            """, (school_id, teacher_uid, school_id, current["username"])).fetchone()
+            if hr_row and not class_id:
+                # Nếu là GVCN và không chọn lớp cụ thể -> ưu tiên hiển thị học sinh lớp chủ nhiệm
+                sql += " AND s.class_id=?"
+                params.append(hr_row["id"])
         sql += " ORDER BY s.student_code ASC, s.full_name ASC"
         rows = conn.execute(sql, params).fetchall()
+
+        # Map linked parents for each student
+        links = conn.execute("""
+            SELECT psl.student_id, psl.relation_name, psl.verified_status,
+                   u.id as parent_user_id, u.full_name as parent_full_name,
+                   u.username as parent_username, u.phone as parent_phone
+            FROM parent_student_links psl
+            JOIN users u ON psl.parent_user_id = u.id
+            WHERE psl.school_id=?
+        """, (school_id,)).fetchall()
+        parents_map = {}
+        for l in links:
+            sid = l["student_id"]
+            if sid not in parents_map:
+                parents_map[sid] = []
+            parents_map[sid].append(dict(l))
+
         result = []
         for r in rows:
             d = dict(r)
             d.pop("face_embedding_blob", None)
+            d["linked_parents"] = parents_map.get(d["id"], [])
             result.append(d)
         return result
     finally:
@@ -120,6 +151,22 @@ async def get_student_by_code(school_id: int, student_code: str, current: dict =
             raise HTTPException(404, f"Không tìm thấy học sinh có mã '{student_code}'.")
         d = dict(row)
         d.pop("face_embedding_blob", None)
+        if not d.get("parent_invite_code"):
+            invite_code = f"PH-{secrets.token_hex(3).upper()}"
+            conn.execute("UPDATE students SET parent_invite_code=? WHERE id=?", (invite_code, d["id"]))
+            conn.commit()
+            d["parent_invite_code"] = invite_code
+
+        # Linked parents
+        p_rows = conn.execute("""
+            SELECT psl.relation_name, psl.verified_status,
+                   u.id as parent_user_id, u.full_name as parent_full_name,
+                   u.username as parent_username, u.phone as parent_phone
+            FROM parent_student_links psl
+            JOIN users u ON psl.parent_user_id = u.id
+            WHERE psl.student_id=? AND psl.school_id=?
+        """, (d["id"], school_id)).fetchall()
+        d["linked_parents"] = [dict(p) for p in p_rows]
         
         # Fetch recent 10 attendance records
         att_rows = conn.execute(
@@ -147,6 +194,17 @@ async def get_student(school_id: int, student_id: int, current: dict = Depends(g
             raise HTTPException(404, "Không tìm thấy học sinh.")
         d = dict(row)
         d.pop("face_embedding_blob", None)
+
+        p_rows = conn.execute("""
+            SELECT psl.relation_name, psl.verified_status,
+                   u.id as parent_user_id, u.full_name as parent_full_name,
+                   u.username as parent_username, u.phone as parent_phone
+            FROM parent_student_links psl
+            JOIN users u ON psl.parent_user_id = u.id
+            WHERE psl.student_id=? AND psl.school_id=?
+        """, (d["id"], school_id)).fetchall()
+        d["linked_parents"] = [dict(p) for p in p_rows]
+
         return d
     finally:
         conn.close()
@@ -168,13 +226,14 @@ async def create_student(school_id: int, req: CreateStudent, current: dict = Dep
             raise HTTPException(409, f"Mã học sinh '{student_code}' đã tồn tại trong trường.")
 
         qr_token = f"QR-{student_code}-{secrets.token_hex(4).upper()}"
+        parent_invite_code = f"PH-{secrets.token_hex(3).upper()}"
         conn.execute("""
             INSERT INTO students (school_id, class_id, student_code, full_name, dob, gender,
-                                  parent_phone, parent_name, qr_token, current_points, is_active)
-            VALUES (?,?,?,?,?,?,?,?,?,100,1)
+                                  parent_phone, parent_name, qr_token, parent_invite_code, current_points, is_active)
+            VALUES (?,?,?,?,?,?,?,?,?,?,100,1)
         """, (
             school_id, req.class_id, student_code, req.full_name.strip(), req.dob, req.gender,
-            req.parent_phone, req.parent_name, qr_token
+            req.parent_phone, req.parent_name, qr_token, parent_invite_code
         ))
         conn.commit()
         student_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -184,6 +243,7 @@ async def create_student(school_id: int, req: CreateStudent, current: dict = Dep
             "message": f"Đã cấp mã học sinh '{student_code}' cho {req.full_name}.",
             "student_id": student_id,
             "student_code": student_code,
+            "parent_invite_code": parent_invite_code,
             "qr_token": qr_token
         }
     finally:
@@ -328,3 +388,244 @@ async def delete_student(
         return {"status": "success", "message": f"Đã xóa học sinh '{student['full_name']}' khỏi hệ thống."}
     finally:
         conn.close()
+
+
+@router.post("/{student_id}/assign-parent")
+async def assign_parent_to_student(
+    school_id: int,
+    student_id: int,
+    req: AssignParentRequest,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """
+    Nhà trường (BGH hoặc GVCN) chủ động gán tài khoản phụ huynh cho học sinh.
+    Tìm kiếm tài khoản theo Số điện thoại, Tên đăng nhập hoặc Email.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        student = conn.execute(
+            "SELECT * FROM students WHERE id=? AND school_id=? AND is_deleted=0",
+            (student_id, school_id)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy học sinh.")
+
+        # If current is TEACHER, verify homeroom teacher
+        if current.get("role") == "TEACHER":
+            teacher_uid = current.get("user_id") or current.get("id")
+            hr_row = conn.execute("""
+                SELECT id FROM classes
+                WHERE school_id=? AND id=? AND is_active=1
+                  AND (homeroom_teacher_id=? OR homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
+            """, (school_id, student["class_id"], teacher_uid, school_id, current["username"])).fetchone()
+            if not hr_row:
+                raise HTTPException(403, "Chỉ Giáo Viên Chủ Nhiệm của lớp hoặc Ban Giám Hiệu mới có thể gán phụ huynh cho học sinh này.")
+
+        ident = req.parent_identifier.strip()
+        if not ident:
+            raise HTTPException(400, "Vui lòng nhập Số điện thoại, Username hoặc Email của phụ huynh.")
+
+        # Find user with role PARENT
+        parent = conn.execute("""
+            SELECT * FROM users
+            WHERE role='PARENT' AND (phone=? OR username=? OR email=?)
+        """, (ident, ident, ident)).fetchone()
+
+        if not parent:
+            other_role = conn.execute("""
+                SELECT role FROM users WHERE phone=? OR username=? OR email=?
+            """, (ident, ident, ident)).fetchone()
+            if other_role:
+                raise HTTPException(400, f"Tài khoản '{ident}' có vai trò {other_role['role']}, không phải vai trò Phụ Huynh (PARENT).")
+            raise HTTPException(404, f"Không tìm thấy tài khoản Phụ huynh nào với thông tin '{ident}'. Vui lòng hướng dẫn phụ huynh đăng ký tài khoản trước.")
+
+        rel_name = (req.relation_name or "Phụ huynh").strip()
+        conn.execute("""
+            INSERT INTO parent_student_links (parent_user_id, student_id, school_id, relation_name, verified_status, verified_at)
+            VALUES (?, ?, ?, ?, 'VERIFIED', datetime('now','localtime'))
+            ON CONFLICT(parent_user_id, student_id) DO UPDATE SET
+                school_id = excluded.school_id,
+                relation_name = excluded.relation_name,
+                verified_status = 'VERIFIED',
+                verified_at = datetime('now','localtime')
+        """, (parent["id"], student_id, school_id, rel_name))
+
+        if not parent["school_id"]:
+            conn.execute("UPDATE users SET school_id=? WHERE id=?", (school_id, parent["id"]))
+
+        conn.execute("""
+            UPDATE students SET
+                parent_phone = COALESCE(parent_phone, ?),
+                parent_name  = COALESCE(parent_name, ?),
+                updated_at   = datetime('now','localtime')
+            WHERE id=?
+        """, (parent["phone"], parent["full_name"], student_id))
+
+        conn.commit()
+        log.info(f"[STUDENTS] Assigned parent #{parent['id']} ({parent['full_name']}) to student #{student_id} by {current['username']}")
+
+        return {
+            "status": "success",
+            "message": f"Đã liên kết thành công tài khoản phụ huynh '{parent['full_name']}' với học sinh '{student['full_name']}'.",
+            "parent": {
+                "id": parent["id"],
+                "full_name": parent["full_name"],
+                "username": parent["username"],
+                "phone": parent["phone"],
+                "relation_name": rel_name
+            }
+        }
+    finally:
+        conn.close()
+
+
+@router.delete("/{student_id}/unlink-parent/{parent_user_id}")
+async def unlink_parent_from_student(
+    school_id: int,
+    student_id: int,
+    parent_user_id: int,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """Gỡ liên kết tài khoản phụ huynh khỏi học sinh."""
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        student = conn.execute(
+            "SELECT * FROM students WHERE id=? AND school_id=? AND is_deleted=0",
+            (student_id, school_id)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy học sinh.")
+
+        if current.get("role") == "TEACHER":
+            teacher_uid = current.get("user_id") or current.get("id")
+            hr_row = conn.execute("""
+                SELECT id FROM classes
+                WHERE school_id=? AND id=? AND is_active=1
+                  AND (homeroom_teacher_id=? OR homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
+            """, (school_id, student["class_id"], teacher_uid, school_id, current["username"])).fetchone()
+            if not hr_row:
+                raise HTTPException(403, "Chỉ Giáo Viên Chủ Nhiệm của lớp hoặc Ban Giám Hiệu mới có thể gỡ phụ huynh của học sinh này.")
+
+        link = conn.execute(
+            "SELECT id FROM parent_student_links WHERE parent_user_id=? AND student_id=? AND school_id=?",
+            (parent_user_id, student_id, school_id)
+        ).fetchone()
+        if not link:
+            raise HTTPException(404, "Không tìm thấy liên kết giữa tài khoản phụ huynh này và học sinh.")
+
+        parent_user = conn.execute("SELECT phone FROM users WHERE id=?", (parent_user_id,)).fetchone()
+        conn.execute("DELETE FROM parent_student_links WHERE id=?", (link["id"],))
+        if parent_user and parent_user["phone"]:
+            conn.execute("UPDATE students SET parent_phone=NULL WHERE id=? AND parent_phone=?", (student_id, parent_user["phone"]))
+        conn.commit()
+
+        log.info(f"[STUDENTS] Unlinked parent #{parent_user_id} from student #{student_id} by {current['username']}")
+        return {"status": "success", "message": "Đã gỡ liên kết tài khoản phụ huynh thành công."}
+    finally:
+        conn.close()
+
+
+@router.get("/me/parent-invite-code")
+async def get_my_parent_invite_code(school_id: int, current: dict = Depends(require_role("STUDENT"))):
+    """
+    Học sinh lấy mã mời phụ huynh (Parent Invite Code) của chính mình để gửi cho bố mẹ.
+    Bố mẹ chỉ cần nhập mã này là kết nối ngay lập tức!
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        user_id = current.get("user_id") or current.get("id")
+        student = conn.execute(
+            "SELECT * FROM students WHERE user_id=? AND school_id=? AND is_deleted=0",
+            (user_id, school_id)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy hồ sơ học sinh của tài khoản này.")
+
+        invite_code = student["parent_invite_code"]
+        if not invite_code:
+            invite_code = f"PH-{secrets.token_hex(3).upper()}"
+            conn.execute("UPDATE students SET parent_invite_code=? WHERE id=?", (invite_code, student["id"]))
+            conn.commit()
+
+        # Linked parents
+        links = conn.execute("""
+            SELECT psl.relation_name, psl.verified_status, psl.verified_at,
+                   u.id as parent_user_id, u.full_name as parent_full_name,
+                   u.phone as parent_phone
+            FROM parent_student_links psl
+            JOIN users u ON psl.parent_user_id = u.id
+            WHERE psl.student_id=? AND psl.school_id=?
+        """, (student["id"], school_id)).fetchall()
+
+        return {
+            "status": "success",
+            "student_id": student["id"],
+            "student_code": student["student_code"],
+            "full_name": student["full_name"],
+            "parent_invite_code": invite_code,
+            "linked_parents": [dict(l) for l in links]
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/me/rotate-parent-invite-code")
+async def rotate_my_parent_invite_code(school_id: int, current: dict = Depends(require_role("STUDENT"))):
+    """Học sinh chủ động đổi mã mời phụ huynh mới (để hủy mã cũ)."""
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        user_id = current.get("user_id") or current.get("id")
+        student = conn.execute(
+            "SELECT id, full_name, student_code FROM students WHERE user_id=? AND school_id=? AND is_deleted=0",
+            (user_id, school_id)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy hồ sơ học sinh.")
+
+        new_code = f"PH-{secrets.token_hex(3).upper()}"
+        conn.execute("UPDATE students SET parent_invite_code=?, updated_at=datetime('now','localtime') WHERE id=?", (new_code, student["id"]))
+        conn.commit()
+
+        log.info(f"[STUDENTS] Student #{student['id']} ({student['student_code']}) rotated parent invite code to {new_code}")
+        return {
+            "status": "success",
+            "message": "Đã đổi mã mời phụ huynh mới thành công.",
+            "parent_invite_code": new_code
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/{student_id}/rotate-parent-invite-code")
+async def rotate_student_parent_invite_code(
+    school_id: int,
+    student_id: int,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """Giáo viên hoặc BGH cấp/đổi lại mã mời phụ huynh cho học sinh."""
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        student = conn.execute(
+            "SELECT id, full_name, student_code FROM students WHERE id=? AND school_id=? AND is_deleted=0",
+            (student_id, school_id)
+        ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy hồ sơ học sinh.")
+
+        new_code = f"PH-{secrets.token_hex(3).upper()}"
+        conn.execute("UPDATE students SET parent_invite_code=?, updated_at=datetime('now','localtime') WHERE id=?", (new_code, student_id))
+        conn.commit()
+
+        return {
+            "status": "success",
+            "message": f"Đã cấp mã mời phụ huynh mới cho {student['full_name']}.",
+            "parent_invite_code": new_code
+        }
+    finally:
+        conn.close()
+

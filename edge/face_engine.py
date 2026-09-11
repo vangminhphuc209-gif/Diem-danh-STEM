@@ -761,7 +761,15 @@ class ThreadedCamera:
     """
 
     def __init__(self, src: Any = 0, width: int = 1280, height: int = 720):
-        self.src = src
+        if isinstance(src, str):
+            clean_src = src.strip().strip('"\'')
+            if clean_src.isdigit():
+                self.src = int(clean_src)
+            else:
+                self.src = clean_src
+        else:
+            self.src = src
+
         self.width = width
         self.height = height
 

@@ -3,10 +3,12 @@ import { useRoleAccess } from '../../hooks/useRoleAccess';
 import { AdminPendingRequests } from '../admin/AdminPendingRequests';
 import { StudentQRCard } from '../student/StudentQRCard';
 import { ParentChildTimeline } from '../parent/ParentChildTimeline';
+import { ClassHub } from '../classes/ClassHub';
+import { HonorBoard } from '../honor/HonorBoard';
 import {
   MessageSquare, Heart, Share2, Calendar, Trash2,
   Loader2, ImagePlus, Megaphone, Send, School,
-  AlertCircle, CheckCircle2, Sparkles
+  AlertCircle, CheckCircle2, Sparkles, Clock
 } from 'lucide-react';
 import { postService } from '../../services/postService';
 
@@ -440,6 +442,30 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
         </div>
       )}
 
+      {/* Pending Review Banner */}
+      {hasSchool && currentUser?.verified_status === 'PENDING_REVIEW' && (
+        <div className="relative overflow-hidden bg-gradient-to-r from-amber-900/30 via-yellow-900/20 to-orange-900/30 border border-yellow-500/30 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-yellow-500/20 border border-yellow-500/30 text-yellow-400 text-[11px] font-bold">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Đang Chờ Ban Giám Hiệu Phê Duyệt</span>
+            </span>
+            <h3 className="text-sm font-bold text-white">Yêu cầu gia nhập trường đang được xử lý</h3>
+            <p className="text-xs text-gray-300 max-w-md leading-relaxed">
+              Mã định danh tự động: <code className="text-yellow-400 font-mono font-semibold">{currentUser?.user_code || currentUser?.student_code || `ID-${currentUser?.id}`}</code>. Sau khi Hiệu trưởng phê duyệt, tài khoản của bạn sẽ được kích hoạt chính thức.
+            </p>
+          </div>
+          {onOpenSearchSchool && (
+            <button
+              onClick={onOpenSearchSchool}
+              className="shrink-0 text-xs text-blue-400 hover:text-blue-300 underline cursor-pointer"
+            >
+              Chọn trường khác
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Role Navigation Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
         {tabs.map((tab) => {
@@ -508,8 +534,18 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
         <ParentChildTimeline currentUser={currentUser} />
       )}
 
+      {/* ── Classes & Discussion Tab — Class Hub ── */}
+      {activeTab === 'classes' && (
+        <ClassHub currentUser={currentUser} />
+      )}
+
+      {/* ── Honor Board Tab ── */}
+      {activeTab === 'honor' && (
+        <HonorBoard currentUser={currentUser} />
+      )}
+
       {/* ── Fallback for other tabs ── */}
-      {!['approvals','feed','attendance_history','child_attendance'].includes(activeTab) && (
+      {!['approvals','feed','attendance_history','child_attendance','classes','honor'].includes(activeTab) && (
         <div className="bg-white/[0.03] border border-white/[0.07] rounded-2xl p-8 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto">
             <Calendar className="w-7 h-7 text-indigo-400" />

@@ -17,7 +17,7 @@ from app.config import (
 )
 from app.database import init_db, cleanup_expired_tokens
 from app.services.cleanup_service import start_cleanup_scheduler, stop_cleanup_scheduler
-from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts
+from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts, honor, parents
 
 # ── Logging ──────────────────────────────────────
 logging.basicConfig(
@@ -95,6 +95,8 @@ app.include_router(compliance.router)
 app.include_router(biometric.router)
 app.include_router(notifications.router)
 app.include_router(posts.router)
+app.include_router(honor.router)
+app.include_router(parents.router)
 
 # ── Uploads (user-generated files only) ──────────
 if UPLOAD_DIR.exists():

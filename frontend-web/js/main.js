@@ -241,7 +241,7 @@ export async function doCreateSchool() {
       } else {
         localStorage.setItem(AUTH_KEY, data.access_token);
         localStorage.setItem(SCHOOL_ID_KEY, data.school_id);
-        toast('🏫 Tạo Server Thành Công!', `Mã mời GVCN: ${data.invite_codes?.teacher || ''} · Đang chuyển vào Dashboard...`, 'success');
+        toast('🏫 Tạo Server Thành Công!', `Mã mời Giáo Viên: ${data.invite_codes?.teacher || ''} · Đang chuyển vào Dashboard...`, 'success');
         setTimeout(() => goToDashboard(data.school_id, schools), 2000);
       }
     } else {

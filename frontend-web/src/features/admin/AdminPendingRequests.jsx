@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Check, X, UserCheck, ShieldAlert } from 'lucide-react';
+import { Check, X, UserCheck, ShieldAlert, Phone, Mail, Clock } from 'lucide-react';
 import { schoolService } from '../../services/schoolService';
 import { Button } from '../../components/common/Button';
 
@@ -25,6 +25,11 @@ export function AdminPendingRequests({ schoolId }) {
   }, [schoolId]);
 
   const handleAction = async (requestId, action) => {
+    const confirmMsg = action === 'approve'
+      ? 'Bạn có chắc chắn muốn phê duyệt thành viên này?'
+      : 'Bạn có chắc chắn muốn từ chối yêu cầu này?';
+    if (!window.confirm(confirmMsg)) return;
+
     try {
       await schoolService.handleRequestAction(requestId, action);
       // Optimistic UI update
@@ -57,18 +62,37 @@ export function AdminPendingRequests({ schoolId }) {
           requests.map((item) => (
             <div
               key={item.id}
-              className="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center justify-between gap-4 transition hover:bg-white/[0.07]"
+              className="bg-white/5 border border-white/10 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition hover:bg-white/[0.07]"
             >
-              <div>
-                <div className="flex items-center gap-2">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h4 className="font-semibold text-white text-sm">{item.user?.fullName}</h4>
                   <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
                     {item.user?.role}
                   </span>
+                  <span className="text-xs text-gray-400 font-mono">(@{item.user?.username})</span>
                 </div>
-                <p className="text-xs text-gray-300 mt-1">
-                  Mã định danh tự động: <code className="text-blue-400 font-mono font-semibold">{item.user?.memberCode}</code>
-                </p>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-gray-300">
+                  <span>Mã định danh: <code className="text-blue-400 font-mono font-semibold">{item.user?.memberCode}</code></span>
+                  {item.user?.phone && (
+                    <span className="flex items-center gap-1">
+                      <Phone className="w-3 h-3 text-gray-400" />
+                      {item.user.phone}
+                    </span>
+                  )}
+                  {item.user?.email && (
+                    <span className="flex items-center gap-1">
+                      <Mail className="w-3 h-3 text-gray-400" />
+                      {item.user.email}
+                    </span>
+                  )}
+                  {item.createdAt && (
+                    <span className="flex items-center gap-1 text-gray-400">
+                      <Clock className="w-3 h-3" />
+                      {new Date(item.createdAt).toLocaleString('vi-VN')}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* 1-Click Approve & 1-Click Reject */}

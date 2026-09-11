@@ -322,6 +322,7 @@ async def school_stats(school_id: int, current: dict = Depends(require_role("HEA
             "total_teachers": total_teachers,
             "total_classes":  total_classes,
             "pending_verifications": pending_verify,
+            "pending_join_requests": pending_verify,
             "pending_disputes":   pending_disputes,
             "pending_leaves":     pending_leaves,
             "today_attendance":   today_attendance,
@@ -448,6 +449,17 @@ async def send_join_request(school_id: int, current: dict = Depends(get_current_
         user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             raise HTTPException(404, "Không tìm thấy tài khoản người dùng.")
+
+        # If already verified in this school
+        if user["school_id"] == school_id and user["verified_status"] == "VERIFIED":
+            return {
+                "status": "success",
+                "success": True,
+                "message": f"Bạn đã là thành viên chính thức của {school['name']}.",
+                "school_id": school_id,
+                "access_token": _make_token(dict(user)),
+                "user": _user_to_profile(dict(user))
+            }
         
         user_role = user["role"] or "STUDENT"
         school_user_code = generate_role_code(conn, school_id, user_role)
@@ -470,10 +482,10 @@ async def send_join_request(school_id: int, current: dict = Depends(get_current_
                 qr_token = f"QR-{school_user_code}-{secrets.token_hex(4).upper()}"
                 conn.execute("""
                     INSERT INTO students (user_id, school_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 100, 1)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 100, 0)
                 """, (user_id, school_id, school_user_code, user["full_name"], user["dob"], user["phone"], qr_token))
             else:
-                conn.execute("UPDATE students SET school_id=?, student_code=? WHERE id=?", (school_id, school_user_code, existing_stu["id"]))
+                conn.execute("UPDATE students SET school_id=?, student_code=?, is_active=0 WHERE id=?", (school_id, school_user_code, existing_stu["id"]))
 
         conn.commit()
 
@@ -483,7 +495,7 @@ async def send_join_request(school_id: int, current: dict = Depends(get_current_
         return {
             "status": "success",
             "success": True,
-            "message": f"Đã gửi yêu cầu gia nhập {school['name']} thành công!",
+            "message": f"Đã gửi yêu cầu gia nhập {school['name']} thành công! Đang chờ Ban Giám Hiệu xét duyệt.",
             "school_id": school_id,
             "access_token": new_token,
             "user": _user_to_profile(updated_user)
@@ -495,7 +507,7 @@ async def send_join_request(school_id: int, current: dict = Depends(get_current_
 @router.get("/{school_id}/requests")
 async def get_school_join_requests(school_id: int, current: dict = Depends(require_role("HEADMASTER", "ADMIN", "INSPECTOR"))):
     """List pending membership requests for school admin approval."""
-    if current.get("role") != "ADMIN" and current.get("school_id") != school_id:
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không có quyền truy cập trường này.")
     
     conn = get_db()
@@ -516,9 +528,12 @@ async def get_school_join_requests(school_id: int, current: dict = Depends(requi
                 "schoolId": school_id,
                 "status": "PENDING",
                 "createdAt": d["created_at"],
+                "verificationMethod": d.get("verification_method") or "JOIN_REQUEST",
+                "verificationNote": d.get("verification_note") or "Chờ xét duyệt gia nhập",
                 "user": {
                     "id": d["id"],
                     "fullName": d["full_name"],
+                    "username": d["username"],
                     "memberCode": d.get("user_code") or d.get("student_code") or f"ID-{d['id']}",
                     "role": d["role"],
                     "phone": d["phone"],
@@ -546,27 +561,76 @@ async def handle_join_request_action(
         if not target:
             raise HTTPException(404, "Không tìm thấy tài khoản cần duyệt.")
         
-        if current.get("role") != "ADMIN" and target["school_id"] != current.get("school_id"):
+        target_dict = dict(target)
+        target_school_id = target_dict.get("school_id")
+
+        if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and target_school_id != current.get("school_id"):
             raise HTTPException(403, "Tài khoản không thuộc thẩm quyền quản trị của trường này.")
         
-        new_status = "VERIFIED" if req.action == "approve" else "REJECTED"
-        note = f"Chấp thuận bởi {current.get('full_name', 'Ban Giám Hiệu')}" if req.action == "approve" else (req.rejectNote or "Ban Giám Hiệu từ chối yêu cầu gia nhập")
+        if req.action == "approve":
+            new_status = "VERIFIED"
+            note = f"Chấp thuận bởi {current.get('full_name', 'Ban Giám Hiệu')}"
 
-        conn.execute("""
-            UPDATE users SET
-                verified_status=?,
-                verification_note=?,
-                verified_at=datetime('now','localtime'),
-                updated_at=datetime('now','localtime')
-            WHERE id=?
-        """, (new_status, note, user_id))
-        conn.commit()
+            conn.execute("""
+                UPDATE users SET
+                    verified_status=?,
+                    status='ACTIVE',
+                    verification_note=?,
+                    verified_at=datetime('now','localtime'),
+                    updated_at=datetime('now','localtime')
+                WHERE id=?
+            """, (new_status, note, user_id))
 
-        return {
-            "success": True,
-            "status": "success",
-            "message": "Đã chấp thuận yêu cầu gia nhập!" if req.action == "approve" else "Đã từ chối yêu cầu gia nhập."
-        }
+            # Active student record if user is student
+            if target_dict.get("role") == "STUDENT" and target_school_id:
+                existing_stu = conn.execute("SELECT id FROM students WHERE user_id=?", (user_id,)).fetchone()
+                if existing_stu:
+                    conn.execute("UPDATE students SET is_active=1, is_deleted=0, school_id=? WHERE id=?", (target_school_id, existing_stu["id"]))
+                else:
+                    code = target_dict.get("student_code") or target_dict.get("user_code") or generate_role_code(conn, target_school_id, "STUDENT")
+                    qr_token = f"QR-{code}-{secrets.token_hex(4).upper()}"
+                    conn.execute("""
+                        INSERT INTO students (user_id, school_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 100, 1)
+                    """, (user_id, target_school_id, code, target_dict["full_name"], target_dict.get("dob"), target_dict.get("phone"), qr_token))
+
+            # Sync parent links if user is parent
+            elif target_dict.get("role") == "PARENT" and target_school_id and target_dict.get("phone"):
+                matched_students = conn.execute("SELECT id FROM students WHERE school_id=? AND parent_phone=?", (target_school_id, target_dict["phone"])).fetchall()
+                for s in matched_students:
+                    conn.execute("""
+                        INSERT OR IGNORE INTO parent_student_links (parent_user_id, student_id, school_id, relation_name, verified_status, verified_at)
+                        VALUES (?, ?, ?, 'Phụ huynh', 'VERIFIED', datetime('now','localtime'))
+                    """, (user_id, s["id"], target_school_id))
+
+            conn.commit()
+            return {
+                "success": True,
+                "status": "success",
+                "message": f"Đã chấp thuận yêu cầu gia nhập của {target_dict['full_name']}!"
+            }
+
+        else: # reject
+            note = req.rejectNote or "Ban Giám Hiệu từ chối yêu cầu gia nhập"
+            conn.execute("""
+                UPDATE users SET
+                    school_id=NULL,
+                    verified_status='UNVERIFIED',
+                    verification_method=NULL,
+                    verification_note=?,
+                    updated_at=datetime('now','localtime')
+                WHERE id=?
+            """, (note, user_id))
+
+            if target_school_id:
+                conn.execute("UPDATE students SET is_active=0, is_deleted=1 WHERE user_id=? AND school_id=?", (user_id, target_school_id))
+
+            conn.commit()
+            return {
+                "success": True,
+                "status": "success",
+                "message": f"Đã từ chối yêu cầu gia nhập của {target_dict['full_name']}."
+            }
     finally:
         conn.close()
 

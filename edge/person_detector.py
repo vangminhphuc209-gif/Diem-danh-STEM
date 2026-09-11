@@ -81,14 +81,16 @@ class PersonDetector:
         self.face_cascade = None
         if use_face_fallback:
             try:
-                self.face_cascade = cv2.CascadeClassifier(FACE_CASCADE_PATH)
-                if self.face_cascade.empty():
-                    print("[PersonDetector] WARN: Không tải được face cascade!")
-                    self.face_cascade = None
-                elif verbose:
-                    print("[PersonDetector] Face cascade đã sẵn sàng (fallback).")
+                import os
+                if os.path.isfile(FACE_CASCADE_PATH):
+                    self.face_cascade = cv2.CascadeClassifier(FACE_CASCADE_PATH)
+                    if self.face_cascade.empty():
+                        self.face_cascade = None
+                    elif verbose:
+                        print("[PersonDetector] Face cascade đã sẵn sàng (fallback).")
             except Exception as e:
-                print(f"[PersonDetector] WARN: {e}")
+                if verbose:
+                    print(f"[PersonDetector] WARN: {e}")
 
     # ──────────────────────────────────────────────────────────────────
     # HÀM PHÁT HIỆN CHÍNH

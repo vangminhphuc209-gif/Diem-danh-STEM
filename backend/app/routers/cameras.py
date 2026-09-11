@@ -22,17 +22,23 @@ log    = logging.getLogger("stem.cameras")
 
 
 class CreateCamera(BaseModel):
-    name:        Optional[str] = None
-    location:    Optional[str] = None
-    stream_type: str = "WEBCAM"   # WEBCAM | RTSP | HTTP_CAM
-    stream_url:  str = "0"        # "0", "1", "rtsp://...", "http://..."
+    name:          Optional[str] = None
+    location:      Optional[str] = None
+    stream_type:   str = "WEBCAM"   # WEBCAM | RTSP | HTTP_CAM
+    stream_url:    str = "0"        # "0", "1", "rtsp://...", "http://..."
+    uniform_check: bool = True      # Bật/tắt nhận diện đồng phục
 
 
 class UpdateCamera(BaseModel):
-    name:        Optional[str] = None
-    location:    Optional[str] = None
-    stream_type: Optional[str] = None   # WEBCAM | RTSP | HTTP_CAM
-    stream_url:  Optional[str] = None   # "0", "1", "rtsp://...", "http://..."
+    name:          Optional[str] = None
+    location:      Optional[str] = None
+    stream_type:   Optional[str] = None   # WEBCAM | RTSP | HTTP_CAM
+    stream_url:    Optional[str] = None   # "0", "1", "rtsp://...", "http://..."
+    uniform_check: Optional[bool] = None  # Bật/tắt nhận diện đồng phục
+
+
+class ToggleUniformRequest(BaseModel):
+    enabled: Optional[bool] = None
 
 
 class CameraPing(BaseModel):
@@ -51,23 +57,25 @@ def sync_camera_to_edge_conf(school_id: int, camera_id: int, cam_data: dict) -> 
         edge_data_dir.mkdir(parents=True, exist_ok=True)
         conf_path = edge_data_dir / "camera.conf"
 
-        stream_val = cam_data.get("stream_url", "0")
-        cam_name = cam_data.get("name", f"Camera {camera_id}")
-        location = cam_data.get("location", "Cổng")
-        stream_type = cam_data.get("stream_type", "WEBCAM")
-        secret_key = cam_data.get("secret_key", "")
+        stream_val = str(cam_data.get("stream_url", "0")).strip().strip('"\'')
+        cam_name = str(cam_data.get("name", f"Camera {camera_id}")).strip().strip('"\'')
+        location = str(cam_data.get("location", "Cổng")).strip().strip('"\'')
+        stream_type = str(cam_data.get("stream_type", "WEBCAM")).strip().strip('"\'')
+        secret_key = str(cam_data.get("secret_key", "")).strip().strip('"\'')
+        u_check = bool(cam_data.get("uniform_check", 1))
 
         content = f"""# Cấu hình trạm Camera AI Cổng Trường (EduSAMS Edge)
 # Tự động đồng bộ từ Web Dashboard khi Lưu
 [camera]
-school_id   = {school_id}
-camera_id   = {camera_id}
-camera_name = "{cam_name}"
-location    = "{location}"
-stream_type = "{stream_type}"
-stream_url  = "{stream_val}"
-secret_key  = "{secret_key}"
-server_url  = "http://localhost:8000"
+school_id     = {school_id}
+camera_id     = {camera_id}
+camera_name   = {cam_name}
+location      = {location}
+stream_type   = {stream_type}
+stream_url    = {stream_val}
+secret_key    = {secret_key}
+server_url    = http://localhost:8000
+uniform_check = {'true' if u_check else 'false'}
 """
         with open(conf_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -91,7 +99,7 @@ async def list_cameras(school_id: int, current: dict = Depends(require_role("HEA
     conn = get_db()
     try:
         rows = conn.execute(
-            """SELECT id, camera_num, name, location, stream_type, stream_url, status, last_ping_at, created_at 
+            """SELECT id, camera_num, name, location, stream_type, stream_url, uniform_check, status, last_ping_at, created_at 
                FROM camera_stations WHERE school_id=? ORDER BY camera_num ASC, id ASC""",
             (school_id,)
         ).fetchall()
@@ -113,12 +121,13 @@ async def create_camera(school_id: int, req: CreateCamera, current: dict = Depen
         location = req.location.strip() if req.location and req.location.strip() else f"Cổng {camera_num}"
         stream_type = req.stream_type.upper() if req.stream_type else "WEBCAM"
         stream_url = req.stream_url.strip() if req.stream_url else "0"
+        u_check = 1 if req.uniform_check else 0
 
         secret_key = secrets.token_urlsafe(24)
         conn.execute(
-            """INSERT INTO camera_stations (school_id, camera_num, name, location, stream_type, stream_url, secret_key, status)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (school_id, camera_num, name, location, stream_type, stream_url, secret_key, "OFFLINE")
+            """INSERT INTO camera_stations (school_id, camera_num, name, location, stream_type, stream_url, secret_key, status, uniform_check)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (school_id, camera_num, name, location, stream_type, stream_url, secret_key, "OFFLINE", u_check)
         )
         conn.commit()
         camera_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -128,11 +137,11 @@ async def create_camera(school_id: int, req: CreateCamera, current: dict = Depen
 [camera]
 school_id   = {school_id}
 camera_id   = {camera_id}
-camera_name = "{name}"
-secret_key  = "{secret_key}"
-stream_type = "{stream_type}"
-stream_url  = "{stream_url}"
-server_url  = "http://localhost:8000"
+camera_name = {name}
+secret_key  = {secret_key}
+stream_type = {stream_type}
+stream_url  = {stream_url}
+server_url  = http://localhost:8000
 """
 
         # 2. Config Python cho edge/config.py (chạy trên Raspberry Pi hoặc Laptop/PC)
@@ -184,26 +193,29 @@ async def get_edge_config(school_id: int, camera_id: int, current: dict = Depend
         c = dict(row)
         stream_val = c.get("stream_url", "0")
         
+        u_bool = bool(c.get("uniform_check", 1))
         pi_conf = f"""# Cấu hình Raspberry Pi (/etc/stem_camera.conf)
 [camera]
-school_id   = {school_id}
-camera_id   = {c['id']}
-camera_name = "{c['name']}"
-secret_key  = "{c['secret_key']}"
-stream_type = "{c.get('stream_type','WEBCAM')}"
-stream_url  = "{stream_val}"
-server_url  = "http://localhost:8000"
+school_id     = {school_id}
+camera_id     = {c['id']}
+camera_name   = {c['name']}
+secret_key    = {c['secret_key']}
+stream_type   = {c.get('stream_type','WEBCAM')}
+stream_url    = {stream_val}
+server_url    = http://localhost:8000
+uniform_check = {'true' if u_bool else 'false'}
 """
 
         edge_cfg_code = f"""# Cấu hình nạp vào edge/config.py (Chạy trên Raspberry Pi hoặc Laptop):
-SCHOOL_ID       = {school_id}
-CAMERA_ID       = {c['id']}
-CAMERA_NAME     = "{c['name']}"
-CAMERA_LOCATION = "{c.get('location','')}"
-STREAM_TYPE     = "{c.get('stream_type','WEBCAM')}"
-CAMERA_INDEX    = {f'"{stream_val}"' if not stream_val.isdigit() else int(stream_val)}
-CAMERA_SECRET   = "{c['secret_key']}"
-SERVER_API_URL  = "http://localhost:8000"
+SCHOOL_ID            = {school_id}
+CAMERA_ID            = {c['id']}
+CAMERA_NAME          = "{c['name']}"
+CAMERA_LOCATION      = "{c.get('location','')}"
+STREAM_TYPE          = "{c.get('stream_type','WEBCAM')}"
+CAMERA_INDEX         = {f'"{stream_val}"' if not stream_val.isdigit() else int(stream_val)}
+CAMERA_SECRET        = "{c['secret_key']}"
+SERVER_API_URL       = "http://localhost:8000"
+UNIFORM_CHECK_ENABLE = {u_bool}
 """
         return {
             "status": "success",
@@ -223,7 +235,7 @@ async def update_camera(
     req: UpdateCamera,
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
-    """Cập nhật cấu hình camera (Tên, Vị trí, Loại luồng, RTSP URL) từ Web Dashboard."""
+    """Cập nhật cấu hình camera (Tên, Vị trí, Loại luồng, RTSP URL, Bật/Tắt đồng phục) từ Web Dashboard."""
     _check_scope(school_id, current)
     conn = get_db()
     try:
@@ -245,6 +257,9 @@ async def update_camera(
         if req.stream_url is not None:
             updates.append("stream_url=?")
             params.append(req.stream_url.strip())
+        if req.uniform_check is not None:
+            updates.append("uniform_check=?")
+            params.append(1 if req.uniform_check else 0)
 
         if updates:
             params.extend([camera_id, school_id])
@@ -252,7 +267,7 @@ async def update_camera(
             conn.commit()
 
         updated = conn.execute("SELECT * FROM camera_stations WHERE id=?", (camera_id,)).fetchone()
-        log.info(f"[CAMERA] Cập nhật camera #{camera_id}: stream_url={updated['stream_url']}, stream_type={updated['stream_type']}")
+        log.info(f"[CAMERA] Cập nhật camera #{camera_id}: stream_url={updated['stream_url']}, stream_type={updated['stream_type']}, uniform_check={updated['uniform_check']}")
         
         # Tự động đồng bộ file cấu hình cho trạm camera AI cục bộ
         sync_camera_to_edge_conf(school_id, camera_id, dict(updated))
@@ -260,6 +275,43 @@ async def update_camera(
         return {
             "status": "success",
             "message": f"Đã cập nhật cấu hình trạm camera '{updated['name']}' thành công! Trạm camera cục bộ đã nhận cấu hình.",
+            "camera": dict(updated)
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/{camera_id}/toggle-uniform")
+async def toggle_camera_uniform(
+    school_id: int,
+    camera_id: int,
+    req: Optional[ToggleUniformRequest] = None,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Bật/tắt nhanh tính năng nhận diện trang phục cho trạm camera này."""
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        cam = conn.execute("SELECT * FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
+        if not cam:
+            raise HTTPException(404, "Không tìm thấy trạm camera.")
+
+        current_val = bool(cam["uniform_check"]) if cam["uniform_check"] is not None else True
+        new_val = not current_val if (req is None or req.enabled is None) else bool(req.enabled)
+
+        conn.execute("UPDATE camera_stations SET uniform_check=? WHERE id=? AND school_id=?", (1 if new_val else 0, camera_id, school_id))
+        conn.commit()
+
+        updated = conn.execute("SELECT * FROM camera_stations WHERE id=?", (camera_id,)).fetchone()
+        sync_camera_to_edge_conf(school_id, camera_id, dict(updated))
+
+        state_str = "BẬT" if new_val else "TẮT"
+        log.info(f"[CAMERA] {state_str} nhận diện trang phục cho camera #{camera_id} ({updated['name']})")
+
+        return {
+            "status": "success",
+            "uniform_check": new_val,
+            "message": f"Đã {state_str} nhận diện trang phục cho '{updated['name']}'!",
             "camera": dict(updated)
         }
     finally:

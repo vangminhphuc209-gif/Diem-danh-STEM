@@ -299,14 +299,27 @@ async def login(req: LoginRequest, request: Request):
     try:
         username_lower = req.username_or_phone.strip().lower()
 
-        # ── Platform Admin login (tra cứu database, không hardcode password) ──
+        # ── Platform Admin login (tra cứu database, hỗ trợ đồng bộ từ .env) ──
         if username_lower in ("admin", "admin@stemapp.vn"):
             admin = conn.execute(
                 "SELECT * FROM platform_admins WHERE (email=? OR email=?) AND is_active=1",
                 ("admin@stemapp.vn", req.username_or_phone.strip())
             ).fetchone()
 
-            if not admin or not verify_password(req.password, admin["salt"], admin["password_hash"]):
+            from app.config import PLATFORM_ADMIN_PASSWORD
+            is_valid = False
+            if admin and verify_password(req.password, admin["salt"], admin["password_hash"]):
+                is_valid = True
+            elif PLATFORM_ADMIN_PASSWORD and req.password == PLATFORM_ADMIN_PASSWORD:
+                is_valid = True
+                new_salt = generate_salt()
+                new_hash = hash_password(PLATFORM_ADMIN_PASSWORD, new_salt)
+                conn.execute("UPDATE platform_admins SET password_hash=?, salt=? WHERE email='admin@stemapp.vn'", (new_hash, new_salt))
+                conn.execute("UPDATE users SET password_hash=?, salt=? WHERE username='admin'", (new_hash, new_salt))
+                conn.commit()
+                admin = conn.execute("SELECT * FROM platform_admins WHERE email='admin@stemapp.vn'").fetchone()
+
+            if not is_valid:
                 raise HTTPException(401, "Tài khoản hoặc mật khẩu Quản Trị Viên không đúng.")
 
             # Look up corresponding admin user in users table (or create if missing)
@@ -417,32 +430,56 @@ async def me(current: dict = Depends(get_current_user)):
 
     conn = get_db()
     try:
-        row = conn.execute(
-            "SELECT * FROM users WHERE id=? AND school_id=?",
-            (current["user_id"], current["school_id"])
-        ).fetchone()
+        if current.get("school_id"):
+            row = conn.execute(
+                "SELECT * FROM users WHERE id=? AND school_id=?",
+                (current["user_id"], current["school_id"])
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM users WHERE id=?",
+                (current["user_id"],)
+            ).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy tài khoản.")
         user_dict = _user_to_profile(dict(row))
+        user_school_id = user_dict.get("school_id")
 
-        if user_dict.get("role") == "PARENT":
-            children_rows = conn.execute("""
-                SELECT s.id, s.student_code, s.full_name, s.current_points, s.qr_token, c.name as class_name
-                FROM students s
-                LEFT JOIN classes c ON s.class_id = c.id
-                WHERE s.id IN (SELECT student_id FROM parent_student_links WHERE parent_user_id=?)
-                   OR (s.parent_phone IS NOT NULL AND s.parent_phone=? AND s.school_id=?)
-            """, (current["user_id"], user_dict.get("phone"), current["school_id"])).fetchall()
-            user_dict["children"] = [dict(ch) for ch in children_rows]
-        elif user_dict.get("role") == "STUDENT":
-            stu_row = conn.execute("""
-                SELECT s.id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, c.name as class_name
-                FROM students s
-                LEFT JOIN classes c ON s.class_id = c.id
-                WHERE s.user_id=? AND s.school_id=?
-            """, (current["user_id"], current["school_id"])).fetchone()
-            if stu_row:
-                user_dict["student_profile"] = dict(stu_row)
+        if user_school_id:
+            if user_dict.get("role") == "PARENT":
+                children_rows = conn.execute("""
+                    SELECT s.id, s.student_code, s.full_name, s.current_points, s.qr_token, c.name as class_name
+                    FROM students s
+                    LEFT JOIN classes c ON s.class_id = c.id
+                    WHERE s.id IN (SELECT student_id FROM parent_student_links WHERE parent_user_id=?)
+                       OR (s.parent_phone IS NOT NULL AND s.parent_phone=? AND s.school_id=?)
+                """, (current["user_id"], user_dict.get("phone"), user_school_id)).fetchall()
+                user_dict["children"] = [dict(ch) for ch in children_rows]
+            elif user_dict.get("role") == "STUDENT":
+                stu_row = conn.execute("""
+                    SELECT s.id, s.class_id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, c.name as class_name
+                    FROM students s
+                    LEFT JOIN classes c ON s.class_id = c.id
+                    WHERE s.user_id=? AND s.school_id=?
+                """, (current["user_id"], user_school_id)).fetchone()
+                if stu_row:
+                    user_dict["student_profile"] = dict(stu_row)
+            elif user_dict.get("role") == "TEACHER":
+                hr_class = conn.execute("""
+                    SELECT id, name, grade_level FROM classes
+                    WHERE school_id=? AND homeroom_teacher_id=? AND is_active=1
+                    LIMIT 1
+                """, (user_school_id, current["user_id"])).fetchone()
+                if hr_class:
+                    user_dict["is_homeroom_teacher"] = True
+                    user_dict["homeroom_class_id"] = hr_class["id"]
+                    user_dict["homeroom_class_name"] = hr_class["name"]
+                    user_dict["class_name"] = hr_class["name"]
+                else:
+                    user_dict["is_homeroom_teacher"] = False
+                    user_dict["homeroom_class_id"] = None
+                    user_dict["homeroom_class_name"] = None
+                    user_dict["class_name"] = None
 
         return {"status": "success", "user": user_dict}
     finally:
@@ -606,16 +643,72 @@ async def approve_verification(req: ApproveVerification, current: dict = Depends
             target = conn.execute("SELECT * FROM users WHERE id=? AND school_id=?", (req.user_id, current["school_id"])).fetchone()
         if not target:
             raise HTTPException(404, "Không tìm thấy tài khoản.")
-        conn.execute("""
-            UPDATE users SET
-                verified_status=?,
-                verification_note=?,
-                verified_at=datetime('now','localtime')
-            WHERE id=?
-        """, (req.status, req.note or f"Duyệt bởi {current['full_name']}", req.user_id))
-        conn.commit()
-        label = "Tích Xanh" if req.status == "VERIFIED" else "Từ Chối"
-        return {"status": "success", "message": f"Đã cập nhật: {label} cho {target['full_name']}"}
+
+        target_dict = dict(target)
+        target_school_id = target_dict.get("school_id")
+        note = req.note or (f"Duyệt bởi {current.get('full_name', 'BGH')}" if req.status == "VERIFIED" else "Ban Giám Hiệu từ chối duyệt")
+
+        if req.status == "VERIFIED":
+            conn.execute("""
+                UPDATE users SET
+                    verified_status='VERIFIED',
+                    status='ACTIVE',
+                    verification_note=?,
+                    verified_at=datetime('now','localtime'),
+                    updated_at=datetime('now','localtime')
+                WHERE id=?
+            """, (note, req.user_id))
+
+            # Active student record if user is student
+            if target_dict.get("role") == "STUDENT" and target_school_id:
+                existing_stu = conn.execute("SELECT id FROM students WHERE user_id=?", (req.user_id,)).fetchone()
+                if existing_stu:
+                    conn.execute("UPDATE students SET is_active=1, is_deleted=0, school_id=? WHERE id=?", (target_school_id, existing_stu["id"]))
+                else:
+                    code = target_dict.get("student_code") or target_dict.get("user_code") or generate_role_code(conn, target_school_id, "STUDENT")
+                    qr_token = f"QR-{code}-{secrets.token_hex(4).upper()}"
+                    conn.execute("""
+                        INSERT INTO students (user_id, school_id, student_code, full_name, dob, parent_phone, qr_token, current_points, is_active)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 100, 1)
+                    """, (req.user_id, target_school_id, code, target_dict["full_name"], target_dict.get("dob"), target_dict.get("phone"), qr_token))
+
+            # Sync parent links if user is parent
+            elif target_dict.get("role") == "PARENT" and target_school_id and target_dict.get("phone"):
+                matched_students = conn.execute("SELECT id FROM students WHERE school_id=? AND parent_phone=?", (target_school_id, target_dict["phone"])).fetchall()
+                for s in matched_students:
+                    conn.execute("""
+                        INSERT OR IGNORE INTO parent_student_links (parent_user_id, student_id, school_id, relation_name, verified_status, verified_at)
+                        VALUES (?, ?, ?, 'Phụ huynh', 'VERIFIED', datetime('now','localtime'))
+                    """, (req.user_id, s["id"], target_school_id))
+
+            conn.commit()
+            return {"status": "success", "message": f"Đã phê duyệt thành công cho {target_dict['full_name']}"}
+
+        else: # REJECTED
+            if target_dict.get("verification_method") == "JOIN_REQUEST":
+                # Free candidate from school so they can re-apply
+                conn.execute("""
+                    UPDATE users SET
+                        school_id=NULL,
+                        verified_status='UNVERIFIED',
+                        verification_method=NULL,
+                        verification_note=?,
+                        updated_at=datetime('now','localtime')
+                    WHERE id=?
+                """, (note, req.user_id))
+                if target_school_id:
+                    conn.execute("UPDATE students SET is_active=0, is_deleted=1 WHERE user_id=? AND school_id=?", (req.user_id, target_school_id))
+            else:
+                conn.execute("""
+                    UPDATE users SET
+                        verified_status='REJECTED',
+                        verification_note=?,
+                        updated_at=datetime('now','localtime')
+                    WHERE id=?
+                """, (note, req.user_id))
+
+            conn.commit()
+            return {"status": "success", "message": f"Đã từ chối xét duyệt cho {target_dict['full_name']}"}
     finally:
         conn.close()
 

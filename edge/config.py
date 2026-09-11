@@ -166,15 +166,28 @@ if os.path.isfile(_conf_file):
 
 _cam_sec = _pi_cfg["camera"] if "camera" in _pi_cfg else {}
 
-SCHOOL_ID       = int(os.environ.get("STEM_SCHOOL_ID", _cam_sec.get("school_id", "9")))
-CAMERA_ID       = int(os.environ.get("STEM_CAMERA_ID", _cam_sec.get("camera_id", "1019")))
-CAMERA_NAME     = os.environ.get("STEM_CAMERA_NAME", _cam_sec.get("camera_name", "Camera 1"))
-CAMERA_LOCATION = os.environ.get("STEM_CAMERA_LOCATION", _cam_sec.get("location", "Cổng 1"))
-STREAM_TYPE     = os.environ.get("STEM_STREAM_TYPE", _cam_sec.get("stream_type", "WEBCAM"))
-_raw_stream_url = os.environ.get("STEM_STREAM_URL", _cam_sec.get("stream_url", "0"))
+def _clean_val(v, default=""):
+    val = v if v is not None else default
+    val = str(val).strip()
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        val = val[1:-1].strip()
+    return val
+
+SCHOOL_ID       = int(_clean_val(os.environ.get("STEM_SCHOOL_ID", _cam_sec.get("school_id", "9")), "9"))
+CAMERA_ID       = int(_clean_val(os.environ.get("STEM_CAMERA_ID", _cam_sec.get("camera_id", "1019")), "1019"))
+CAMERA_NAME     = _clean_val(os.environ.get("STEM_CAMERA_NAME", _cam_sec.get("camera_name", "Camera 1")), "Camera 1")
+CAMERA_LOCATION = _clean_val(os.environ.get("STEM_CAMERA_LOCATION", _cam_sec.get("location", "Cổng 1")), "Cổng 1")
+STREAM_TYPE     = _clean_val(os.environ.get("STEM_STREAM_TYPE", _cam_sec.get("stream_type", "WEBCAM")), "WEBCAM")
+_raw_stream_url = _clean_val(os.environ.get("STEM_STREAM_URL", _cam_sec.get("stream_url", "0")), "0")
 CAMERA_INDEX    = int(_raw_stream_url) if _raw_stream_url.isdigit() else _raw_stream_url
-CAMERA_SECRET   = os.environ.get("STEM_CAMERA_SECRET", _cam_sec.get("secret_key", "FAvv-yv5qZH8WXkoqSSGy5-GwrMyYW-J"))
-SERVER_API_URL  = os.environ.get("STEM_SERVER_URL", _cam_sec.get("server_url", "http://localhost:8000")).rstrip("/")
+CAMERA_SECRET   = _clean_val(os.environ.get("STEM_CAMERA_SECRET", _cam_sec.get("secret_key", "FAvv-yv5qZH8WXkoqSSGy5-GwrMyYW-J")))
+SERVER_API_URL  = _clean_val(os.environ.get("STEM_SERVER_URL", _cam_sec.get("server_url", "http://localhost:8000")), "http://localhost:8000").rstrip("/")
+
+_env_uniform = os.environ.get("STEM_UNIFORM_CHECK")
+if _env_uniform is not None:
+    UNIFORM_CHECK_ENABLE = _clean_val(_env_uniform).lower() in ("true", "1", "yes")
+elif "uniform_check" in _cam_sec:
+    UNIFORM_CHECK_ENABLE = _clean_val(_cam_sec.get("uniform_check", "true")).lower() in ("true", "1", "yes")
 
 if not CAMERA_SECRET:
     print("[CẢNH BÁO BẢO MẬT] Chưa cấu hình CAMERA_SECRET cho trạm camera này.")

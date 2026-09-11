@@ -115,10 +115,18 @@ async def list_attendance(
             sql += " AND a.student_id=?"
             params.append(student_id)
 
-        # TEACHER scope: only own class
+        # TEACHER scope: nếu là GVCN và không chỉ định class_id -> ưu tiên lớp chủ nhiệm
         if current["role"] == "TEACHER":
-            sql += " AND c.homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?)"
-            params += [school_id, current["username"]]
+            teacher_uid = current.get("user_id") or current.get("id")
+            hr_row = conn.execute("""
+                SELECT id FROM classes
+                WHERE school_id=? AND is_active=1
+                  AND (homeroom_teacher_id=? OR homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
+                LIMIT 1
+            """, (school_id, teacher_uid, school_id, current["username"])).fetchone()
+            if hr_row and not class_id:
+                sql += " AND s.class_id=?"
+                params.append(hr_row["id"])
 
         sql += " ORDER BY a.timestamp DESC LIMIT ?"
         params.append(limit)

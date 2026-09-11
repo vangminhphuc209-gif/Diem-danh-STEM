@@ -41,7 +41,20 @@ async def platform_login(req: PlatformLogin):
             (req.username_or_email.strip(), "admin@stemapp.vn" if req.username_or_email.strip().lower() == "admin" else req.username_or_email.strip())
         ).fetchone()
 
-        if not admin or not verify_password(req.password, admin["salt"], admin["password_hash"]):
+        from app.config import PLATFORM_ADMIN_PASSWORD
+        is_valid = False
+        if admin and verify_password(req.password, admin["salt"], admin["password_hash"]):
+            is_valid = True
+        elif PLATFORM_ADMIN_PASSWORD and req.password == PLATFORM_ADMIN_PASSWORD:
+            is_valid = True
+            new_salt = generate_salt()
+            new_hash = hash_password(PLATFORM_ADMIN_PASSWORD, new_salt)
+            conn.execute("UPDATE platform_admins SET password_hash=?, salt=? WHERE email='admin@stemapp.vn'", (new_hash, new_salt))
+            conn.execute("UPDATE users SET password_hash=?, salt=? WHERE username='admin'", (new_hash, new_salt))
+            conn.commit()
+            admin = conn.execute("SELECT * FROM platform_admins WHERE email='admin@stemapp.vn'").fetchone()
+
+        if not is_valid:
             log.warning(f"[Platform] Đăng nhập thất bại cho: {req.username_or_email!r}")
             raise HTTPException(401, "Tài khoản hoặc mật khẩu Quản Trị Viên không đúng.")
 

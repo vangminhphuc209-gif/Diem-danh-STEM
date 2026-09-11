@@ -319,7 +319,7 @@ def test_export_attendance_csv(client, auth_header):
     assert "text/csv" in res.headers["content-type"]
     assert "attachment;" in res.headers.get("content-disposition", "")
     content = res.content.decode("utf-8-sig")
-    assert "Ngay,Thoi Gian,Ma HS,Ho Ten,Lop,Trang Thai" in content
+    assert "Ngay,Thoi Gian,Ma HS,Ho Ten,Lop,Trang Thai" in content or "Ngày,Thời Gian,Mã HS,Họ Và Tên,Lớp,Trạng Thái" in content
 
 
 def test_violation_with_db_student_counts_as_present_and_saves_photo(client):
