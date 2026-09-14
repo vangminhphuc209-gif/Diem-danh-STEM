@@ -112,8 +112,8 @@ class ServerBridge:
             time.sleep(current_delay)
 
 
-    def sync_attendance(self, student_code: str, status="ON_TIME", uniform_status="OK", spoof_status="REAL", check_type="FACE_AI", confidence_score: float = 0.95, proof_image_url=None, proof_image_base64=None, violation_reason=None):
-        """Push real-time attendance log to school server with real confidence score and violation snapshots."""
+    def sync_attendance(self, student_code: str, status="ON_TIME", uniform_status="OK", spoof_status="REAL", check_type="FACE_AI", confidence_score: float = 0.95, proof_image_url=None, proof_image_base64=None, violation_reason=None, direction="IN"):
+        """Push real-time attendance log to school server with direction, confidence score and violation snapshots."""
         if not self.secret_key or not self.school_id:
             return
 
@@ -123,6 +123,7 @@ class ServerBridge:
                 "station_secret_key": self.secret_key,
                 "student_code":       student_code,
                 "timestamp":          datetime.now().isoformat(),
+                "direction":          direction,
                 "check_type":         check_type,
                 "status":             status,
                 "uniform_status":     uniform_status,
@@ -138,7 +139,7 @@ class ServerBridge:
                 req.add_header("Content-Type", "application/json")
                 with urllib.request.urlopen(req, timeout=4) as resp:
                     if resp.status == 200:
-                        print(f"  [SERVER BRIDGE] ⚡ Đã đồng bộ điểm danh {student_code} lên Web Dashboard ({status}).")
+                        print(f"  [SERVER BRIDGE] ⚡ Đã đồng bộ điểm danh {student_code} [{direction}] lên Web Dashboard ({status}).")
             except Exception as e:
                 print(f"  [SERVER BRIDGE] ⚠️ Không thể gửi điểm danh lên Server: {e}")
 

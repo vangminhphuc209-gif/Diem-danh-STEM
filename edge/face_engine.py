@@ -46,7 +46,7 @@ except ImportError:
     FACE_CACHE_PATH = os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
     YUNET_SCORE_THRESHOLD = 0.65
     YUNET_NMS_THRESHOLD = 0.3
-    SFACE_COSINE_THRESHOLD = 0.50
+    SFACE_COSINE_THRESHOLD = 0.42
     FACE_TOP2_MARGIN = 0.05
     FACE_TOLERANCE = 0.45
     MIN_FACE_SIZE = 50
@@ -129,42 +129,104 @@ class FaceEngine:
     # KHOI TAO MO HINH
     # -------------------------------------------------------------------------
     def _init_models(self):
-        """Khoi tao YuNet va SFace thong qua OpenCV DNN."""
+        """Khoi tao YuNet va SFace thong qua OpenCV DNN voi ho tro GPU NVIDIA CUDA."""
         # 1. Kiem tra & Tai file weights
         yunet_ok = ensure_model_file(YUNET_MODEL, YUNET_URLS, expected_min_bytes=100_000)
         sface_ok = ensure_model_file(SFACE_MODEL, SFACE_URLS, expected_min_bytes=1_000_000)
 
-        # 2. Khoi tao YuNet Face Detector
+        # 2. Xac dinh Backend va Target (Tu dong phat hien GPU)
+        backend_id = cv2.dnn.DNN_BACKEND_OPENCV
+        target_id = cv2.dnn.DNN_TARGET_CPU
+        gpu_detected = False
+        gpu_name = "CPU"
+
+        try:
+            import torch
+            if torch.cuda.is_available():
+                gpu_name = torch.cuda.get_device_name(0)
+                gpu_detected = True
+        except Exception:
+            pass
+
+        if not gpu_detected:
+            try:
+                if hasattr(cv2, "cuda") and cv2.cuda.getCudaEnabledDeviceCount() > 0:
+                    gpu_detected = True
+                    gpu_name = "NVIDIA CUDA Device"
+            except Exception:
+                pass
+
+        # 3. Khoi tao YuNet Face Detector (Thu GPU truoc, fallback CPU)
         if yunet_ok and hasattr(cv2, "FaceDetectorYN"):
-            try:
-                self.detector = cv2.FaceDetectorYN.create(
-                    model=YUNET_MODEL,
-                    config="",
-                    input_size=self._input_size,
-                    score_threshold=float(YUNET_SCORE_THRESHOLD),
-                    nms_threshold=float(YUNET_NMS_THRESHOLD),
-                    top_k=5000
-                )
-                self.has_yunet = True
-                print("[FACE] Khoi tao thanh cong OpenCV DNN YuNet Face Detector.")
-            except Exception as e:
-                print(f"[WARN] Khong the nap YuNet ONNX: {e}")
-                self.has_yunet = False
+            # Thu voi CUDA neu he thong co GPU
+            if gpu_detected and hasattr(cv2.dnn, "DNN_BACKEND_CUDA") and hasattr(cv2.dnn, "DNN_TARGET_CUDA"):
+                try:
+                    self.detector = cv2.FaceDetectorYN.create(
+                        model=YUNET_MODEL,
+                        config="",
+                        input_size=self._input_size,
+                        score_threshold=float(YUNET_SCORE_THRESHOLD),
+                        nms_threshold=float(YUNET_NMS_THRESHOLD),
+                        top_k=5000,
+                        backend_id=cv2.dnn.DNN_BACKEND_CUDA,
+                        target_id=cv2.dnn.DNN_TARGET_CUDA
+                    )
+                    self.has_yunet = True
+                    backend_id = cv2.dnn.DNN_BACKEND_CUDA
+                    target_id = cv2.dnn.DNN_TARGET_CUDA
+                    print(f"🔥 [FACE GPU] Da kich hoat tang toc GPU ({gpu_name}) cho YuNet Face Detector!")
+                except Exception as e:
+                    print(f"ℹ️ [FACE] OpenCV DNN CUDA backend khong san sang ({e}). Chuyen sang che do CPU.")
+                    self.detector = None
 
-        # 3. Khoi tao SFace Face Recognizer
+            if self.detector is None:
+                try:
+                    self.detector = cv2.FaceDetectorYN.create(
+                        model=YUNET_MODEL,
+                        config="",
+                        input_size=self._input_size,
+                        score_threshold=float(YUNET_SCORE_THRESHOLD),
+                        nms_threshold=float(YUNET_NMS_THRESHOLD),
+                        top_k=5000,
+                        backend_id=cv2.dnn.DNN_BACKEND_OPENCV,
+                        target_id=cv2.dnn.DNN_TARGET_CPU
+                    )
+                    self.has_yunet = True
+                    print("[FACE] Khoi tao thanh cong OpenCV DNN YuNet Face Detector (CPU).")
+                except Exception as e:
+                    print(f"[WARN] Khong the nap YuNet ONNX: {e}")
+                    self.has_yunet = False
+
+        # 4. Khoi tao SFace Face Recognizer
         if sface_ok and hasattr(cv2, "FaceRecognizerSF"):
-            try:
-                self.recognizer = cv2.FaceRecognizerSF.create(
-                    model=SFACE_MODEL,
-                    config=""
-                )
-                self.has_sface = True
-                print("[FACE] Khoi tao thanh cong OpenCV DNN SFace Feature Extractor.")
-            except Exception as e:
-                print(f"[WARN] Khong the nap SFace ONNX: {e}")
-                self.has_sface = False
+            if gpu_detected and backend_id == cv2.dnn.DNN_BACKEND_CUDA:
+                try:
+                    self.recognizer = cv2.FaceRecognizerSF.create(
+                        model=SFACE_MODEL,
+                        config="",
+                        backend_id=cv2.dnn.DNN_BACKEND_CUDA,
+                        target_id=cv2.dnn.DNN_TARGET_CUDA
+                    )
+                    self.has_sface = True
+                    print(f"🔥 [FACE GPU] Da kich hoat tang toc GPU ({gpu_name}) cho SFace Feature Extractor!")
+                except Exception:
+                    self.recognizer = None
 
-        # 4. Fallback Haar Cascade neu YuNet khong kha dung
+            if self.recognizer is None:
+                try:
+                    self.recognizer = cv2.FaceRecognizerSF.create(
+                        model=SFACE_MODEL,
+                        config="",
+                        backend_id=cv2.dnn.DNN_BACKEND_OPENCV,
+                        target_id=cv2.dnn.DNN_TARGET_CPU
+                    )
+                    self.has_sface = True
+                    print("[FACE] Khoi tao thanh cong OpenCV DNN SFace Feature Extractor (CPU).")
+                except Exception as e:
+                    print(f"[WARN] Khong the nap SFace ONNX: {e}")
+                    self.has_sface = False
+
+        # 5. Fallback Haar Cascade neu YuNet khong kha dung
         if not self.has_yunet:
             cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
             self.face_cascade = cv2.CascadeClassifier(cascade_path)
@@ -203,31 +265,63 @@ class FaceEngine:
             return
 
         # Neu cache khong hop le -> Tien hanh trinh xu ly anh goc
+        # Nhom cac file anh theo tung hoc sinh
+        student_files: Dict[str, List[str]] = {}
+        for fname in files:
+            path = os.path.join(FACE_DB_PATH, fname)
+            if os.path.getsize(path) < 1000:
+                continue
+            stem, _ = os.path.splitext(fname)
+            ma_hs = re.sub(r"_(left|right|tilt|center|\d+)$", "", stem, flags=re.IGNORECASE).strip().upper()
+            if self.students and ma_hs not in self.students:
+                continue  # Bo qua hoc sinh khong thuoc danh sach truong hien tai
+            student_files.setdefault(ma_hs, []).append(fname)
+
         count = 0
         failed = []
         new_ids = []
         new_encs = []
 
-        print(f"[FACE] Dang trich xuat dac trung {len(files)} anh hoc sinh...")
-        for fname in files:
-            stem, ext = os.path.splitext(fname)
-            # Multi-Template Matching: Gom cac anh goc phu (_left, _right, _tilt, _1...) ve ma hoc sinh goc
-            ma_hs = re.sub(r"_(left|right|tilt|center|\d+)$", "", stem, flags=re.IGNORECASE).strip().upper()
-            path = os.path.join(FACE_DB_PATH, fname)
-            if os.path.getsize(path) < 1000:
-                continue
-            img = cv2.imread(path)
-            if img is None:
-                failed.append(fname)
-                continue
+        total_students = len(student_files)
+        print(f"[FACE] Dang trich xuat dac trung sinh trac hoc da goc (3D FaceID) cho {total_students} hoc sinh...")
 
-            enc = self._extract_feature_from_image(img)
-            if enc is not None:
+        for ma_hs, stu_fnames in student_files.items():
+            stu_encs: List[np.ndarray] = []
+            for fname in stu_fnames:
+                path = os.path.join(FACE_DB_PATH, fname)
+                img = cv2.imread(path)
+                if img is None:
+                    failed.append(fname)
+                    continue
+
+                # 1. Trich xuat vector tu anh goc (Center, Left, Right, Tilt...)
+                enc = self._extract_feature_from_image(img)
+                if enc is not None:
+                    stu_encs.append(enc)
+                    count += 1
+                else:
+                    failed.append(fname)
+
+                # 2. Doi voi cac goc nghieng (left/right/tilt), tao them anh lat ngang doi xung (Horizontal Flip)
+                # Ky thuat nay bo sung goc nhin doi xung tu nhien cua khuon mat (Pose Symmetry)
+                is_side_pose = any(k in fname.lower() for k in ("left", "right", "tilt"))
+                if is_side_pose and img is not None:
+                    flipped_img = cv2.flip(img, 1)
+                    flip_enc = self._extract_feature_from_image(flipped_img)
+                    if flip_enc is not None:
+                        stu_encs.append(flip_enc)
+
+            # 3. Ky thuat Dung Hop Dac Trung Da Goc: Tao Vector Trung Tam Chuan Hoa (Normalized Centroid Embedding)
+            # Vector nay la tam hinh hoc (geodesic centroid) tren mat cau dac trung cua toan bo cac goc khuon mat,
+            # giup nhan dien cuc ky on dinh khi hoc sinh nghieng dau o cac goc trung gian (10 - 25 do)
+            if len(stu_encs) >= 2:
+                centroid = np.mean(stu_encs, axis=0)
+                centroid = centroid / (np.linalg.norm(centroid) + 1e-6)
+                stu_encs.append(centroid)
+
+            for e in stu_encs:
                 new_ids.append(ma_hs)
-                new_encs.append(enc)
-                count += 1
-            else:
-                failed.append(fname)
+                new_encs.append(e)
 
         with self._lock:
             self.known_ids = new_ids
@@ -237,7 +331,7 @@ class FaceEngine:
             else:
                 self.known_encs_matrix = None
 
-        print(f"[FACE] Da nap va trich xuat thanh cong {count} khuon mat tu {FACE_DB_PATH}")
+        print(f"[FACE] Da nap va dung hop thanh cong {len(new_encs)} vectors da goc ({total_students} hoc sinh)")
         if failed:
             print(f"[FACE] Khong trich xuat duoc mat trong: {', '.join(failed)}")
 
@@ -297,6 +391,14 @@ class FaceEngine:
                     cached_ids = list(data["ids"])
                     cached_encs = [vec for vec in data["encodings"]]
                     self._last_sig = current_sig
+                    if self.students:
+                        filtered_ids = []
+                        filtered_encs = []
+                        for sid, enc in zip(cached_ids, cached_encs):
+                            if sid in self.students:
+                                filtered_ids.append(sid)
+                                filtered_encs.append(enc)
+                        return filtered_ids, filtered_encs
                     return cached_ids, cached_encs
         except Exception:
             pass
@@ -446,29 +548,51 @@ class FaceEngine:
                 }
 
                 if matrix_snap is not None and len(ids_snap) > 0:
-                    # Tính Cosine Similarity toàn bộ database bằng ma trận dot-product (< 0.1ms)
+                    # 1. Tinh Cosine Similarity toan bo templates bang ma tran dot-product (< 0.1ms)
                     sims = np.dot(matrix_snap, norm_feat)
 
-                    # Gom điểm tương đồng cao nhất cho từng học sinh (Multi-Angle Grouping)
-                    student_best_sims = {}
+                    # 2. Thu thap diem tuong dong cua tat ca cac goc theo tung hoc sinh
+                    student_scores_map: Dict[str, List[float]] = {}
                     for idx, sid in enumerate(ids_snap):
+                        # Chi so khop hoc sinh thuoc truong hien tai
+                        if self.students and sid not in self.students:
+                            continue
                         s_val = float(sims[idx])
-                        if sid not in student_best_sims or s_val > student_best_sims[sid]:
-                            student_best_sims[sid] = s_val
+                        if sid not in student_scores_map:
+                            student_scores_map[sid] = []
+                        student_scores_map[sid].append(s_val)
 
-                    # Sắp xếp các ứng viên theo độ tương đồng giảm dần
+                    # 3. Ky thuat Dung Hop Diem Da Goc (Multi-Angle Fusion Scoring):
+                    # - Lay diem so goc khop cao nhat (top 1)
+                    # - Neu goc thu 2 cung dat tuong dong tot (> 0.38), cong huong nhe dong thuan da goc
+                    student_best_sims = {}
+                    for sid, s_list in student_scores_map.items():
+                        s_list.sort(reverse=True)
+                        top_angle_sim = s_list[0]
+                        if len(s_list) > 1 and s_list[1] > 0.38:
+                            boost = 0.05 * (s_list[1] - 0.35)
+                            student_best_sims[sid] = min(1.0, top_angle_sim + boost)
+                        else:
+                            student_best_sims[sid] = top_angle_sim
+
+                    # Sap xep cac ung vien theo do tuong dong giam dan
                     sorted_matches = sorted(student_best_sims.items(), key=lambda x: x[1], reverse=True)
                     if sorted_matches:
                         top_sid, top_sim = sorted_matches[0]
+                        runner_up_sid = sorted_matches[1][0] if len(sorted_matches) > 1 else None
                         runner_up_sim = sorted_matches[1][1] if len(sorted_matches) > 1 else -1.0
                         margin = top_sim - runner_up_sim if runner_up_sim > -1.0 else 1.0
 
-                        # Tiêu chuẩn nhận diện chính xác chống người lạ:
-                        # 1. Điểm cosine top 1 phải đạt ngưỡng an toàn (>= SFACE_COSINE_THRESHOLD: 0.50)
-                        # 2. Nếu có học sinh thứ 2 cũng đạt điểm tương đối cao (>= 0.45), độ chênh lệch margin phải >= FACE_TOP2_MARGIN
-                        is_confident = (top_sim >= SFACE_COSINE_THRESHOLD)
-                        if is_confident and runner_up_sim >= 0.45 and margin < FACE_TOP2_MARGIN:
-                            is_confident = False  # Mơ hồ giữa 2 người -> Từ chối để bảo mật
+                        # Tieu chuan nhan dien:
+                        # 1. Diem cosine top 1 phai dat nguong an toan (>= SFACE_COSINE_THRESHOLD: 0.42)
+                        # 2. Xu ly truong hop luong lu (ambiguity):
+                        #    - Neu top_sim >= 0.58 (khop ro rang): chi tu choi neu 2 hoc sinh gan nhu y het (margin < 0.02)
+                        #    - Neu top_sim < 0.58 va ban thu 2 cung cao (>= 0.40): yeu cau margin >= FACE_TOP2_MARGIN (0.05)
+                        is_confident = (top_sim >= float(SFACE_COSINE_THRESHOLD))
+                        if is_confident and runner_up_sim >= 0.40:
+                            req_margin = float(FACE_TOP2_MARGIN) if top_sim < 0.58 else 0.02
+                            if margin < req_margin:
+                                is_confident = False  # Tranh nhan nham giua 2 hoc sinh
 
                         if is_confident:
                             name = self.students.get(top_sid, top_sid)
@@ -476,7 +600,7 @@ class FaceEngine:
                                 "student_id": top_sid,
                                 "name": name,
                                 "confidence": round(top_sim, 2),
-                                "status": "ok"  # Đã xác nhận danh tính học sinh chính xác
+                                "status": "ok"  # Da xac nhan danh tinh hoc sinh chinh xac
                             })
 
                 results.append(result)
@@ -509,18 +633,26 @@ class FaceEngine:
                 }
 
                 if encs_snap:
-                    dists = face_recognition.face_distance(encs_snap, enc)
-                    best_idx = int(np.argmin(dists))
-                    best_dist = float(dists[best_idx])
-                    conf = max(0.0, 1.0 - best_dist)
-                    if best_dist <= FACE_TOLERANCE:
-                        sid = ids_snap[best_idx]
-                        result.update({
-                            "student_id": sid,
-                            "name": self.students.get(sid, sid),
-                            "confidence": round(conf, 2),
-                            "status": "ok"
-                        })
+                    # Loc theo danh sach hoc sinh truong hien tai
+                    valid_indices = [
+                        i for i, s in enumerate(ids_snap)
+                        if not self.students or s in self.students
+                    ]
+                    if valid_indices:
+                        sub_encs = [encs_snap[i] for i in valid_indices]
+                        dists = face_recognition.face_distance(sub_encs, enc)
+                        min_sub_idx = int(np.argmin(dists))
+                        best_idx = valid_indices[min_sub_idx]
+                        best_dist = float(dists[min_sub_idx])
+                        conf = max(0.0, 1.0 - best_dist)
+                        if best_dist <= FACE_TOLERANCE:
+                            sid = ids_snap[best_idx]
+                            result.update({
+                                "student_id": sid,
+                                "name": self.students.get(sid, sid),
+                                "confidence": round(conf, 2),
+                                "status": "ok"
+                            })
                 results.append(result)
             return results
         except Exception:
@@ -773,8 +905,17 @@ class ThreadedCamera:
         self.width = width
         self.height = height
 
+        if isinstance(self.src, str) and not str(self.src).isdigit():
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;4000000|max_delay;500000"
+
         self.cap = cv2.VideoCapture(self.src)
         if isinstance(self.src, int):
+            # Khóa định dạng phần cứng MJPG và 30 FPS để tránh bị Linux V4L2 USB giới hạn băng thông YUYV (15-20 FPS)
+            try:
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            except Exception:
+                pass
+            self.cap.set(cv2.CAP_PROP_FPS, 30)
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -782,6 +923,9 @@ class ThreadedCamera:
         self.grabbed, self.frame = self.cap.read()
         self.stopped = False
         self._lock = threading.Lock()
+        self._condition = threading.Condition(self._lock)
+        self.frame_id = 1 if self.grabbed else 0
+        self._last_read_id = 0
         self.fps = 0.0
 
         self.thread = threading.Thread(target=self._update, daemon=True)
@@ -790,20 +934,42 @@ class ThreadedCamera:
     def _update(self):
         fps_counter = 0
         fps_timer = time.time()
+        last_reconnect = time.time()
 
         while not self.stopped:
             if not self.cap.isOpened():
-                time.sleep(0.1)
+                if time.time() - last_reconnect >= 3.0:
+                    last_reconnect = time.time()
+                    try:
+                        self.cap.open(self.src)
+                    except Exception:
+                        pass
+                time.sleep(0.2)
                 continue
 
             grabbed, frame = self.cap.read()
             if not grabbed:
-                time.sleep(0.01)
+                # Nếu mất kết nối luồng RTSP (string source), thử kết nối lại sau 3s
+                if isinstance(self.src, str) and not self.src.isdigit() and (time.time() - last_reconnect >= 3.0):
+                    last_reconnect = time.time()
+                    try:
+                        self.cap.release()
+                        self.cap.open(self.src)
+                    except Exception:
+                        pass
+                time.sleep(0.02)
                 continue
 
-            with self._lock:
+            # Tối ưu siêu tốc: Tự động scale luồng phân giải cao (1080p RTSP) về chuẩn 720p (1280x720)
+            # bằng INTER_LINEAR (< 0.5ms) giúp các module AI/Drawing/Streaming chạy siêu mượt 30 FPS
+            if frame is not None and frame.shape[1] > 1280:
+                frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_LINEAR)
+
+            with self._condition:
                 self.grabbed = grabbed
                 self.frame = frame
+                self.frame_id += 1
+                self._condition.notify_all()
 
             fps_counter += 1
             if time.time() - fps_timer >= 1.0:
@@ -811,10 +977,18 @@ class ThreadedCamera:
                 fps_counter = 0
                 fps_timer = time.time()
 
-    def read(self) -> Tuple[bool, Optional[np.ndarray]]:
-        with self._lock:
+    def read(self, wait_new: bool = True, timeout: float = 0.04) -> Tuple[bool, Optional[np.ndarray]]:
+        """
+        Đọc frame mới nhất.
+        Nếu wait_new=True, tiến trình sẽ chờ frame mới thực sự từ camera (tối đa timeout giây)
+        thay vì lặp vô ích gây cháy CPU khi nguồn camera phát FPS thấp (ví dụ RTSP 10-15 FPS).
+        """
+        with self._condition:
+            if wait_new and self.frame is not None and self.frame_id == self._last_read_id:
+                self._condition.wait(timeout=timeout)
             if self.frame is None:
                 return False, None
+            self._last_read_id = self.frame_id
             return self.grabbed, self.frame.copy()
 
     def isOpened(self) -> bool:
@@ -822,6 +996,8 @@ class ThreadedCamera:
 
     def stop(self):
         self.stopped = True
+        with self._condition:
+            self._condition.notify_all()
         if self.thread.is_alive():
             self.thread.join(timeout=1.0)
         self.cap.release()

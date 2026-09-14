@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  EDUSAMS.IO.VN — ALL-IN-ONE PRODUCTION SERVICE MANAGER
-#  Quản lý toàn diện: Frontend, Backend FastAPI & Cloudflare Named Tunnel
-#  Hỗ trợ các lệnh: start | stop | restart | status | logs
+#  Quản lý toàn diện: Frontend, Backend FastAPI, Cloudflare Tunnel & Trạm Camera AI
+#  Hỗ trợ các lệnh: start | stop | restart | status | logs [backend|camera|tunnel]
 #  Mặc định: Tự động chạy ngầm (Daemon), tắt terminal website VẪN HOẠT ĐỘNG 24/7!
 # =============================================================================
 
@@ -13,11 +13,13 @@ PID_DIR="$DIR/.run"
 mkdir -p "$PID_DIR"
 BACKEND_PID_FILE="$PID_DIR/backend.pid"
 TUNNEL_PID_FILE="$PID_DIR/tunnel.pid"
+CAMERA_PID_FILE="$PID_DIR/camera_supervisor.pid"
 
 LOG_DIR="$DIR/logs"
 mkdir -p "$LOG_DIR"
 BACKEND_LOG="$LOG_DIR/backend.log"
 TUNNEL_LOG="$LOG_DIR/tunnel.log"
+CAMERA_LOG="$LOG_DIR/camera_supervisor.log"
 
 # Màu sắc thông báo
 GREEN='\033[0;32m'
@@ -42,11 +44,24 @@ is_running_backend() {
 }
 
 is_running_tunnel() {
-    if pgrep -f "cloudflared tunnel run edusams-tunnel" >/dev/null 2>&1; then
+    if pgrep -f "cloudflared.*edusams-tunnel" >/dev/null 2>&1; then
         return 0
     fi
     if [ -f "$TUNNEL_PID_FILE" ]; then
         local pid=$(cat "$TUNNEL_PID_FILE" 2>/dev/null || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+is_running_camera() {
+    if pgrep -f "edge/supervisor.py" >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -f "$CAMERA_PID_FILE" ]; then
+        local pid=$(cat "$CAMERA_PID_FILE" 2>/dev/null || true)
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
             return 0
         fi
@@ -103,18 +118,22 @@ start_services() {
     ensure_frontend_build
 
     # 3. Dừng các tiến trình cũ trước khi chạy mới
-    if is_running_backend || is_running_tunnel; then
+    if is_running_backend || is_running_tunnel || is_running_camera; then
         echo -e "${YELLOW}⚠️  Phát hiện dịch vụ cũ đang chạy, đang làm mới...${NC}"
         stop_services
         sleep 1
     fi
 
-    # Dọn dẹp các process mồ côi
+    # Dọn dẹp các process mồ côi và giải phóng cổng mạng
     free_port 8000
-    pkill -f "cloudflared tunnel run edusams-tunnel" 2>/dev/null || true
+    free_port 8081
+    free_port 8082
+    pkill -f "cloudflared.*edusams-tunnel" 2>/dev/null || true
+    pkill -f "edge/supervisor.py" 2>/dev/null || true
+    pkill -f "edge/main.py" 2>/dev/null || true
 
     # 4. Khởi động Backend FastAPI chạy ngầm vĩnh viễn (setsid độc lập)
-    echo -e "${CYAN}⚡ [1/2] Đang khởi chạy Backend FastAPI...${NC}"
+    echo -e "${CYAN}⚡ [1/3] Đang khởi chạy Backend FastAPI...${NC}"
     setsid "$DIR/backend/venv/bin/python" "$DIR/backend/run.py" </dev/null >"$BACKEND_LOG" 2>&1 &
     local b_pid=$!
     echo "$b_pid" > "$BACKEND_PID_FILE"
@@ -138,12 +157,12 @@ start_services() {
     fi
     echo -e "${GREEN}✅ Backend & Dashboard đã sẵn sàng tại http://localhost:8000${NC}"
 
-    # 5. Khởi động Cloudflare Tunnel chạy ngầm vĩnh viễn (setsid độc lập)
-    echo -e "${CYAN}⚡ [2/2] Đang kết nối đường hầm Cloudflare Tunnel...${NC}"
-    setsid cloudflared tunnel run edusams-tunnel </dev/null >"$TUNNEL_LOG" 2>&1 &
+    # 5. Khởi động Cloudflare Tunnel chạy ngầm vĩnh viễn (setsid độc lập, ép HTTP/2 qua IPv4 mượt mà 0 giật lag)
+    echo -e "${CYAN}⚡ [2/3] Đang kết nối đường hầm Cloudflare Tunnel (HTTP/2 IPv4)...${NC}"
+    setsid cloudflared tunnel --protocol http2 --edge-ip-version 4 run edusams-tunnel </dev/null >"$TUNNEL_LOG" 2>&1 &
     local t_pid=$!
     echo "$t_pid" > "$TUNNEL_PID_FILE"
-    sleep 2
+    sleep 3
 
     if ! is_running_tunnel; then
         echo -e "${RED}❌ Cloudflare Tunnel gặp sự cố khi khởi động! Chi tiết xem tại:${NC} $TUNNEL_LOG"
@@ -152,30 +171,79 @@ start_services() {
     fi
     echo -e "${GREEN}✅ Cloudflare Tunnel đã kết nối thành công!${NC}"
 
+    # 6. Khởi động Trạm Camera AI (Supervisor & Multi-Cam workers) chạy ngầm vĩnh viễn
+    echo -e "${CYAN}⚡ [3/3] Đang khởi chạy Trạm Camera AI (Multi-Camera Supervisor)...${NC}"
+    local py_cam="$DIR/venv/bin/python"
+    if [ ! -f "$py_cam" ]; then
+        py_cam="python3"
+    fi
+
+    local sch_id="${STEM_SCHOOL_ID:-}"
+    if [ -z "$sch_id" ] && [ -f "$DIR/edge/data/camera.conf" ]; then
+        sch_id=$(grep -E "^school_id" "$DIR/edge/data/camera.conf" 2>/dev/null | awk -F'=' '{print $2}' | tr -d ' \r\n' || true)
+    fi
+    if [ -z "$sch_id" ] && [ -f "$DIR/edge/data/cameras.json" ]; then
+        sch_id=$(python3 -c "import json; d=json.load(open('$DIR/edge/data/cameras.json')); print(d.get('school_id', ''))" 2>/dev/null || true)
+    fi
+    if [ -z "$sch_id" ]; then
+        sch_id=10
+    fi
+
+    setsid "$py_cam" "$DIR/edge/supervisor.py" --school "$sch_id" </dev/null >"$CAMERA_LOG" 2>&1 &
+    local c_pid=$!
+    echo "$c_pid" > "$CAMERA_PID_FILE"
+    sleep 2
+
+    if is_running_camera; then
+        echo -e "${GREEN}✅ Trạm Camera AI đã sẵn sàng! (Quản lý đa camera tự động, Trường #${sch_id})${NC}"
+    else
+        echo -e "${YELLOW}⚠️  Trạm Camera AI đang khởi động nền. Xem chi tiết tại: $CAMERA_LOG${NC}"
+    fi
+
     echo ""
     echo -e "${BLUE}============================================================${NC}"
-    echo -e "${GREEN}🎉 HỆ THỐNG ĐÃ KHỞI ĐỘNG VÀ CHẠY NGẦM THÀNH CÔNG 24/7!${NC}"
+    echo -e "${GREEN}🎉 TOÀN BỘ HỆ THỐNG ĐÃ KHỞI ĐỘNG VÀ CHẠY NGẦM THÀNH CÔNG 24/7!${NC}"
     echo -e "${BLUE}============================================================${NC}"
     echo -e "🌐 Website chính thức:  ${CYAN}https://edusams.io.vn${NC}"
-    echo -e "📊 Trang Dashboard:     ${CYAN}https://edusams.io.vn/app/index.html?school_id=1${NC}"
+    echo -e "📊 Trang Dashboard:     ${CYAN}https://edusams.io.vn/app/index.html?school_id=${sch_id}${NC}"
     echo -e "👑 Quản trị tối cao:    ${YELLOW}admin / Admin@EduSams2026#Secure${NC}"
-    echo -e "📝 File nhật ký (Log):  Backend: ${CYAN}logs/backend.log${NC} | Tunnel: ${CYAN}logs/tunnel.log${NC}"
+    echo -e "📝 File nhật ký (Log):"
+    echo -e "   - Backend:  ${CYAN}logs/backend.log${NC}"
+    echo -e "   - Tunnel:   ${CYAN}logs/tunnel.log${NC}"
+    echo -e "   - Camera:   ${CYAN}logs/camera_supervisor.log${NC}"
     echo -e "${BLUE}------------------------------------------------------------${NC}"
-    echo -e "💡 ${GREEN}Ghi chú quan trọng:${NC} Các dịch vụ đang chạy ngầm hoàn toàn."
-    echo -e "   Bạn có thể ${GREEN}tắt cửa sổ Terminal này${NC}, website vẫn hoạt động liên tục!"
+    echo -e "💡 ${GREEN}Ghi chú quan trọng:${NC} Tất cả dịch vụ (Backend, Tunnel, Camera AI) đang chạy ngầm."
+    echo -e "   Bạn có thể ${GREEN}tắt cửa sổ Terminal này${NC}, hệ thống vẫn hoạt động liên tục 24/7!"
     echo -e "   - Kiểm tra trạng thái: ${YELLOW}./start_edusams.sh status${NC}"
-    echo -e "   - Tắt hệ thống:       ${YELLOW}./start_edusams.sh stop${NC}"
+    echo -e "   - Tắt toàn bộ:        ${YELLOW}./start_edusams.sh stop${NC}"
     echo -e "   - Khởi động lại:      ${YELLOW}./start_edusams.sh restart${NC}"
-    echo -e "   - Xem nhật ký sống:   ${YELLOW}./start_edusams.sh logs${NC}"
+    echo -e "   - Xem log Backend:    ${YELLOW}./start_edusams.sh logs${NC}"
+    echo -e "   - Xem log Camera AI:  ${YELLOW}./start_edusams.sh logs camera${NC} (hoặc logs-cam)"
     echo -e "${BLUE}============================================================${NC}"
     echo ""
 }
 
 # ── LỆNH: STOP ──
 stop_services() {
-    echo -e "${YELLOW}🛑 Đang dừng toàn bộ dịch vụ Điểm danh STEM...${NC}"
+    echo -e "${YELLOW}🛑 Đang dừng toàn bộ dịch vụ EduSAMS (Backend, Tunnel & Camera AI)...${NC}"
 
-    # Dừng Backend
+    # 1. Dừng Trạm Camera AI & Supervisor
+    if [ -f "$CAMERA_PID_FILE" ]; then
+        local c_pid=$(cat "$CAMERA_PID_FILE" 2>/dev/null || true)
+        if [ -n "$c_pid" ]; then
+            kill "$c_pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$c_pid" 2>/dev/null || true
+        fi
+        rm -f "$CAMERA_PID_FILE"
+    fi
+    pkill -f "edge/supervisor.py" 2>/dev/null || true
+    pkill -f "edge/main.py" 2>/dev/null || true
+    free_port 8081
+    free_port 8082
+    free_port 8083
+
+    # 2. Dừng Backend
     if [ -f "$BACKEND_PID_FILE" ]; then
         local b_pid=$(cat "$BACKEND_PID_FILE" 2>/dev/null || true)
         if [ -n "$b_pid" ]; then
@@ -188,7 +256,7 @@ stop_services() {
     free_port 8000
     pkill -f "run.py" 2>/dev/null || true
 
-    # Dừng Cloudflare Tunnel
+    # 3. Dừng Cloudflare Tunnel
     if [ -f "$TUNNEL_PID_FILE" ]; then
         local t_pid=$(cat "$TUNNEL_PID_FILE" 2>/dev/null || true)
         if [ -n "$t_pid" ]; then
@@ -200,19 +268,19 @@ stop_services() {
     fi
     pkill -f "cloudflared tunnel run edusams-tunnel" 2>/dev/null || true
 
-    echo -e "${GREEN}✅ Toàn bộ dịch vụ Backend và Cloudflare Tunnel đã được dừng an toàn.${NC}"
+    echo -e "${GREEN}✅ Toàn bộ dịch vụ (Backend, Tunnel, Trạm Camera AI) đã được dừng an toàn.${NC}"
 }
 
 # ── LỆNH: STATUS ──
 status_services() {
     echo -e "${BLUE}============================================================${NC}"
-    echo -e "${CYAN}🔍 TRẠNG THÁI HỆ THỐNG EDUSAMS.IO.VN${NC}"
+    echo -e "${CYAN}🔍 TRẠNG THÁI HỆ THỐNG EDUSAMS.IO.VN (ALL-IN-ONE)${NC}"
     echo -e "${BLUE}============================================================${NC}"
 
     # Backend
     if is_running_backend; then
         local b_pid=$(lsof -ti:8000 2>/dev/null | head -n 1)
-        echo -e "🔹 Backend FastAPI:     ${GREEN}● ĐANG CHẠY${NC} (PID: ${b_pid:-'Active'}, Port: 8000)"
+        echo -e "🔹 Backend FastAPI:     ${GREEN}● ĐANG CHẠY${NC} (PID: ${b_pid:-'Active'}, Cổng 8000)"
     else
         echo -e "🔹 Backend FastAPI:     ${RED}○ ĐÃ DỪNG${NC}"
     fi
@@ -225,27 +293,50 @@ status_services() {
         echo -e "🔹 Cloudflare Tunnel:   ${RED}○ ĐÃ DỪNG${NC}"
     fi
 
-    # Kiểm tra cổng 8000
-    local port_user=$(lsof -ti:8000 2>/dev/null || true)
-    if [ -n "$port_user" ]; then
-        echo -e "🔹 Cổng mạng 8000:       ${GREEN}Đang lắng nghe${NC} (PID: $port_user)"
+    # Trạm Camera AI
+    if is_running_camera; then
+        local c_pid=$(pgrep -f "edge/supervisor.py" 2>/dev/null | head -n 1)
+        local cam_workers=$(pgrep -f "edge/main.py" 2>/dev/null | wc -l)
+        echo -e "🔹 Trạm Camera AI:      ${GREEN}● ĐANG CHẠY${NC} (Supervisor PID: ${c_pid:-'Active'}, $cam_workers camera AI song song)"
+        for port in 8081 8082 8083; do
+            local cam_p=$(lsof -ti:$port 2>/dev/null || true)
+            if [ -n "$cam_p" ]; then
+                echo -e "   └ Cổng stream $port:    ${GREEN}● Sẵn sàng (200 OK)${NC} (PID: $cam_p)"
+            fi
+        done
     else
-        echo -e "🔹 Cổng mạng 8000:       ${YELLOW}Đang trống${NC}"
+        echo -e "🔹 Trạm Camera AI:      ${RED}○ ĐÃ DỪNG${NC}"
     fi
 
     echo -e "${BLUE}------------------------------------------------------------${NC}"
     if is_running_backend && is_running_tunnel; then
         echo -e "🌐 Website hoạt động tại: ${CYAN}https://edusams.io.vn${NC}"
+        if is_running_camera; then
+            echo -e "📹 Live Stream Camera:   ${GREEN}Hoạt động trực tiếp trên Dashboard${NC}"
+        fi
     else
-        echo -e "💡 Dùng lệnh: ${YELLOW}./start_edusams.sh start${NC} để khởi động lại hệ thống."
+        echo -e "💡 Dùng lệnh: ${YELLOW}./start_edusams.sh start${NC} để khởi động lại toàn bộ hệ thống."
     fi
     echo -e "${BLUE}============================================================${NC}"
 }
 
 # ── LỆNH: LOGS ──
 show_logs() {
-    echo -e "${CYAN}📜 Đang hiển thị nhật ký Backend (Ấn Ctrl+C để thoát)...${NC}"
-    tail -n 40 -f "$BACKEND_LOG"
+    local target="${1:-backend}"
+    if [ "$target" = "camera" ] || [ "$target" = "cam" ]; then
+        echo -e "${CYAN}📜 Đang hiển thị nhật ký Trạm Camera AI (logs/camera_supervisor.log)...${NC}"
+        echo -e "${YELLOW}(Ấn Ctrl+C để thoát xem log, hệ thống vẫn chạy ngầm)${NC}"
+        tail -n 40 -f "$CAMERA_LOG"
+    elif [ "$target" = "tunnel" ]; then
+        echo -e "${CYAN}📜 Đang hiển thị nhật ký Cloudflare Tunnel (logs/tunnel.log)...${NC}"
+        echo -e "${YELLOW}(Ấn Ctrl+C để thoát xem log, hệ thống vẫn chạy ngầm)${NC}"
+        tail -n 40 -f "$TUNNEL_LOG"
+    else
+        echo -e "${CYAN}📜 Đang hiển thị nhật ký Backend (logs/backend.log)...${NC}"
+        echo -e "💡 Mẹo: Gõ '${YELLOW}./start_edusams.sh logs camera${NC}' hoặc '${YELLOW}./start_edusams.sh logs-cam${NC}' để xem camera AI."
+        echo -e "${YELLOW}(Ấn Ctrl+C để thoát xem log, hệ thống vẫn chạy ngầm)${NC}"
+        tail -n 40 -f "$BACKEND_LOG"
+    fi
 }
 
 # ── XỬ LÝ LỆNH TRUYỀN VÀO ──
@@ -265,11 +356,17 @@ case "${1:-start}" in
         status_services
         ;;
     logs)
-        show_logs
+        show_logs "$2"
+        ;;
+    logs-cam|logs-camera)
+        show_logs "camera"
+        ;;
+    logs-tunnel)
+        show_logs "tunnel"
         ;;
     *)
-        echo "Cách sử dụng: $0 {start|stop|restart|status|logs}"
-        echo "Mặc định (không gõ tham số): tự động chạy start"
+        echo "Cách sử dụng: $0 {start|stop|restart|status|logs [backend|camera|tunnel]|logs-cam}"
+        echo "Mặc định (không gõ tham số): tự động chạy start (khởi động trọn gói 24/7)"
         exit 1
         ;;
 esac

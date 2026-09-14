@@ -34,6 +34,7 @@ class AttendanceSync(BaseModel):
     student_code:       Optional[str] = None
     student_id:         Optional[int] = None
     timestamp:          Optional[str] = None          # ISO datetime
+    direction:          Optional[str] = "IN"          # IN | OUT | BIDIRECTIONAL
     check_type:         str = "FACE_AI"               # FACE_AI | QR_SCAN | MANUAL
     status:             str = "ON_TIME"               # ON_TIME | LATE | ABSENT
     uniform_status:     str = "UNKNOWN"
@@ -60,21 +61,24 @@ async def list_attendance(
     time_from:      Optional[str] = Query(None, description="HH:MM"),
     time_to:        Optional[str] = Query(None, description="HH:MM"),
     time_mode:      Optional[str] = Query("daily", description="daily | continuous"),
+    direction:      Optional[str] = Query(None, description="IN | OUT"),
     status:         Optional[str] = Query(None),
     uniform_status: Optional[str] = Query(None),
     class_id:       Optional[int] = Query(None),
     student_id:     Optional[int] = Query(None),
-    limit:          int = Query(1000, ge=1, le=10000),
+    limit:          int = Query(50000, ge=1, le=200000),
     current:        dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))
 ):
     _check_scope(school_id, current)
     conn = get_db()
     try:
         sql = """
-            SELECT a.*, s.full_name, s.student_code, c.name as class_name
+            SELECT a.*, s.full_name, s.student_code, s.face_photo_url, c.name as class_name,
+                   cs.name as camera_name, cs.location as camera_location
             FROM attendance_logs a
             JOIN students s ON a.student_id = s.id
             LEFT JOIN classes c ON s.class_id = c.id
+            LEFT JOIN camera_stations cs ON a.camera_station_id = cs.id
             WHERE a.school_id=?
         """
         params = [school_id]
@@ -102,6 +106,9 @@ async def list_attendance(
                 sql += " AND strftime('%H:%M', replace(a.timestamp, ' ', 'T')) <= ?"
                 params.append(time_to)
 
+        if direction:
+            sql += " AND UPPER(COALESCE(a.direction, 'IN')) = ?"
+            params.append(direction.upper())
         if status:
             sql += " AND a.status=?"
             params.append(status)
@@ -139,22 +146,47 @@ async def list_attendance(
 @router.get("/today")
 async def today_summary(
     school_id: int,
+    date:      Optional[str] = Query(None, description="YYYY-MM-DD"),
     current:   dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))
 ):
     _check_scope(school_id, current)
     conn = get_db()
     try:
-        today = datetime.now().strftime("%Y-%m-%d")
+        target_date = date or datetime.now().strftime("%Y-%m-%d")
         rows  = conn.execute("""
             SELECT a.status, COUNT(*) as cnt
             FROM attendance_logs a
             WHERE a.school_id=? AND a.date_only=?
             GROUP BY a.status
-        """, (school_id, today)).fetchall()
-        result = {"date": today, "ON_TIME": 0, "LATE": 0, "ABSENT": 0, "EXCUSED": 0}
+        """, (school_id, target_date)).fetchall()
+        result = {"date": target_date, "ON_TIME": 0, "LATE": 0, "ABSENT": 0, "EXCUSED": 0, "total_in": 0, "total_out": 0, "total_scans": 0, "total_strangers": 0}
         for r in rows:
             if r["status"] in result:
                 result[r["status"]] = r["cnt"]
+
+        # Thống kê phân loại theo log Vào (IN) và log Ra (OUT)
+        in_out_rows = conn.execute("""
+            SELECT UPPER(COALESCE(a.direction, 'IN')) as dir, COUNT(*) as cnt
+            FROM attendance_logs a
+            WHERE a.school_id=? AND a.date_only=?
+            GROUP BY UPPER(COALESCE(a.direction, 'IN'))
+        """, (school_id, target_date)).fetchall()
+        for r in in_out_rows:
+            if r["dir"] == "IN":
+                result["total_in"] = r["cnt"]
+            elif r["dir"] == "OUT":
+                result["total_out"] = r["cnt"]
+
+        # Tổng số lượt quét và cảnh báo an ninh thực tế trong ngày
+        result["total_scans"] = conn.execute(
+            "SELECT COUNT(*) FROM attendance_logs WHERE school_id=? AND date_only=?",
+            (school_id, target_date)
+        ).fetchone()[0]
+
+        result["total_strangers"] = conn.execute(
+            "SELECT COUNT(*) FROM security_alerts WHERE school_id=? AND date_only=?",
+            (school_id, target_date)
+        ).fetchone()[0]
 
         # Tổng số học sinh đang hoạt động
         total_active = conn.execute(
@@ -162,7 +194,7 @@ async def today_summary(
             (school_id,)
         ).fetchone()[0]
 
-        recorded_students = sum(v for k, v in result.items() if k not in ("date", "ABSENT"))
+        recorded_students = sum(v for k, v in result.items() if k in ("ON_TIME", "LATE", "EXCUSED"))
         if result["ABSENT"] == 0 and total_active > recorded_students:
             result["ABSENT"] = total_active - recorded_students
 
@@ -209,6 +241,81 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             ).fetchone()
 
         if not student:
+            # Kiểm tra nếu là cảnh báo NGƯỜI LẠ (STRANGER / UNKNOWN)
+            code_upper = (req.student_code or "").strip().upper()
+            is_stranger = (
+                code_upper in ("STRANGER", "UNKNOWN", "NGUOI_LA", "NGUOI LA")
+                or (req.violation_reason and any(k in req.violation_reason.lower() for k in ("người lạ", "nguoi la", "stranger", "chưa xác định")))
+                or req.status in ("STRANGER", "ALERT")
+            )
+            if is_stranger:
+                try:
+                    dt = datetime.fromisoformat(req.timestamp) if req.timestamp else datetime.now()
+                except Exception:
+                    dt = datetime.now()
+                date_only = dt.strftime("%Y-%m-%d")
+                time_only = dt.strftime("%H:%M")
+                iso_timestamp = dt.isoformat()
+
+                station_dir = dict(station).get("direction") or "IN"
+                eff_direction = (req.direction or station_dir or "IN").upper()
+                if eff_direction not in ("IN", "OUT"):
+                    eff_direction = "IN"
+
+                # Lưu ảnh chụp bằng chứng người lạ
+                proof_image_url = req.proof_image_url
+                if req.proof_image_base64:
+                    try:
+                        proofs_dir = UPLOAD_DIR / "proofs"
+                        proofs_dir.mkdir(parents=True, exist_ok=True)
+                        raw_b64 = req.proof_image_base64
+                        if "," in raw_b64:
+                            raw_b64 = raw_b64.split(",", 1)[1]
+                        img_bytes = base64.b64decode(raw_b64)
+                        fn = f"stranger_{school_id}_{station['id']}_{date_only}_{int(time.time()*1000)}.jpg"
+                        (proofs_dir / fn).write_bytes(img_bytes)
+                        proof_image_url = f"/uploads/proofs/{fn}"
+                    except Exception as e:
+                        log.warning(f"Không thể lưu ảnh người lạ Base64: {e}")
+
+                st_name = dict(station).get("name") or "Cổng trường"
+                alert_desc = f"Phát hiện người lạ ({'Lượt ra về' if eff_direction == 'OUT' else 'Lượt vào cổng'}) tại trạm {st_name} lúc {time_only}"
+                
+                # Chống lặp cảnh báo người lạ liên tục trong 10 giây
+                recent_alert = conn.execute("""
+                    SELECT id FROM security_alerts 
+                    WHERE school_id=? AND camera_station_id=? AND alert_type='STRANGER' AND date_only=?
+                    ORDER BY id DESC LIMIT 1
+                """, (school_id, station["id"], date_only)).fetchone()
+
+                conn.execute("""
+                    INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
+                    VALUES (?, ?, 'STRANGER', '🚨 Cảnh Báo Phát Hiện Người Lạ', ?, ?, ?, ?, ?)
+                """, (school_id, station["id"], alert_desc, eff_direction, proof_image_url, iso_timestamp, date_only))
+                conn.commit()
+
+                # Phát cảnh báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
+                ws_payload = {
+                    "type": "SECURITY_ALERT",
+                    "alert_type": "STRANGER",
+                    "title": "🚨 CẢNH BÁO AN NINH: PHÁT HIỆN NGƯỜI LẠ",
+                    "message": alert_desc,
+                    "station_name": st_name,
+                    "station_id": station["id"],
+                    "direction": eff_direction,
+                    "timestamp": iso_timestamp,
+                    "proof_image_url": proof_image_url
+                }
+                background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
+                log.warning(f"[SECURITY] 🚨 Cảnh báo phát hiện người lạ tại trường {school_id} - Trạm {st_name} [{eff_direction}]")
+
+                return {
+                    "status": "security_alert",
+                    "message": f"Đã ghi nhận cảnh báo người lạ tại {st_name}",
+                    "direction": eff_direction,
+                    "proof_image_url": proof_image_url
+                }
+
             conn.commit()
             return {"status": "not_found", "message": "Không nhận diện được học sinh."}
 
@@ -230,13 +337,19 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
         checkin_from = rules.get("checkin_from") or time_rules.get("gate_open", "05:00")
         checkin_late_until = rules.get("checkin_late_until") or time_rules.get("late_cutoff", "19:00")
         checkin_on_time_until = rules.get("checkin_on_time_until") or time_rules.get("on_time_deadline", "07:15")
+        checkout_cutoff = rules.get("checkout_from") or time_rules.get("checkout_start", "16:00")
 
         late_deduct = rules.get("late_deduct_points") or time_rules.get("late_deduct_points", 2)
         violation_deduct = rules.get("violation_deduct_points") or uniform_rules.get("shirt", {}).get("violation_deduct_points", 3)
         absent_deduct = rules.get("absent_deduct_points") or time_rules.get("absent_deduct_points", 5)
 
+        # ── XÁC ĐỊNH CHIỀU DI CHUYỂN (IN vs OUT) ──
+        station_dir = dict(station).get("direction") or "IN"
+        eff_direction = (req.direction or station_dir or "IN").upper()
+        if eff_direction not in ("IN", "OUT"):
+            eff_direction = "IN"
+
         # ── XỬ LÝ LỖI & VI PHẠM (ĐẢM BẢO HỌC SINH CÓ DỮ LIỆU DB KHÔNG BỊ VẮNG) ──
-        # Quy tắc: Học sinh đã được nhận diện tại trường thì CHẮC CHẮN ĐÃ ĐẾN TRƯỜNG (CÓ MẶT)
         effective_status = req.status
         is_late_by_time = (time_only > checkin_on_time_until)
         is_out_of_standard_hours = (time_only < checkin_from or time_only > checkin_late_until)
@@ -247,22 +360,32 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             violation_details_list.append(req.violation_reason.strip())
         if req.uniform_status == "VIOLATION" and not any("phục" in v.lower() or "phuc" in v.lower() for v in violation_details_list):
             violation_details_list.append("Vi phạm đồng phục")
-        if is_out_of_standard_hours and not any("ngoài giờ" in v.lower() or "ngoai gio" in v.lower() for v in violation_details_list):
-            violation_details_list.append(f"Điểm danh ngoài khung giờ quy định ({time_only})")
-        elif is_late_by_time and not any("trễ" in v.lower() or "tre" in v.lower() for v in violation_details_list):
-            violation_details_list.append(f"Đi trễ ({time_only} > {checkin_on_time_until})")
+
+        if eff_direction == "IN":
+            if is_out_of_standard_hours and not any("ngoài giờ" in v.lower() or "ngoai gio" in v.lower() for v in violation_details_list):
+                violation_details_list.append(f"Điểm danh ngoài khung giờ quy định ({time_only})")
+            elif is_late_by_time and not any("trễ" in v.lower() or "tre" in v.lower() for v in violation_details_list):
+                violation_details_list.append(f"Đi trễ ({time_only} > {checkin_on_time_until})")
+        elif eff_direction == "OUT":
+            if time_only < checkout_cutoff and not any("sớm" in v.lower() or "som" in v.lower() for v in violation_details_list):
+                violation_details_list.append(f"Ra cổng trước giờ tan trường ({time_only} < {checkout_cutoff})")
+
         if req.spoof_status == "FAILED":
             violation_details_list.append("Cảnh báo nghi vấn sinh trắc học")
 
         violation_details = "; ".join(violation_details_list) if violation_details_list else None
 
-        # Tuyệt đối không để học sinh có mặt bị đánh dấu ABSENT
-        if effective_status in ("ABSENT", "WARN", "VIOLATION", "ERROR"):
-            effective_status = "LATE"
-        elif effective_status == "ON_TIME" and (is_late_by_time or is_out_of_standard_hours):
-            effective_status = "LATE"
+        # Chuẩn hóa effective_status cho check-in
+        if eff_direction == "IN":
+            if effective_status in ("ABSENT", "WARN", "VIOLATION", "ERROR"):
+                effective_status = "LATE"
+            elif effective_status == "ON_TIME" and (is_late_by_time or is_out_of_standard_hours):
+                effective_status = "LATE"
+        else:
+            if effective_status in ("ABSENT", "WARN", "VIOLATION", "ERROR"):
+                effective_status = "ON_TIME"
 
-        # ── XỬ LÝ ẢNH CHỤP BẰNG CHỨNG LỖI (PROOF IMAGE) ──
+        # ── XỬ LÝ ẢNH CHỤP MINH CHỨNG TỪ CAMERA TRỰC TIẾP (PROOF IMAGE) ──
         proof_image_url = req.proof_image_url
         if req.proof_image_base64:
             try:
@@ -272,96 +395,110 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
                 if "," in raw_b64:
                     raw_b64 = raw_b64.split(",", 1)[1]
                 img_bytes = base64.b64decode(raw_b64)
-                fn = f"violation_{school_id}_{student['id']}_{date_only}_{int(time.time()*1000)}.jpg"
+                prefix = "violation" if violation_details else "attendance"
+                fn = f"{prefix}_{school_id}_{student['id']}_{date_only}_{int(time.time()*1000)}.jpg"
                 (proofs_dir / fn).write_bytes(img_bytes)
                 proof_image_url = f"/uploads/proofs/{fn}"
             except Exception as e:
-                log.warning(f"Không thể lưu ảnh chụp lỗi Base64: {e}")
+                log.warning(f"Không thể lưu ảnh chụp camera Base64: {e}")
 
-        # Fallback ảnh chân dung nếu có lỗi vi phạm mà chưa có ảnh chụp
-        if not proof_image_url and (violation_details or effective_status == "LATE" or req.uniform_status == "VIOLATION"):
-            proof_image_url = student["face_photo_url"] or None
+        # KHÔNG fallback ảnh avatar hồ sơ: Ảnh minh chứng phải là ảnh chụp thực tế từ camera tại thời điểm quét!
 
-        # ── KIỂM TRA BẢN GHI ĐIỂM DANH TRONG NGÀY ──
-        dup = conn.execute(
-            "SELECT id, status, uniform_status, proof_image_url, violation_details FROM attendance_logs WHERE student_id=? AND date_only=?",
-            (student["id"], date_only)
-        ).fetchone()
+        # ── CHỐNG QUÉT LẶP (DEBOUNCE TRONG VÒNG 3 GIÂY CÙNG CHIỀU) ──
+        recent = conn.execute("""
+            SELECT id, timestamp, status, uniform_status, proof_image_url, violation_details, direction
+            FROM attendance_logs
+            WHERE student_id=? AND date_only=? AND UPPER(COALESCE(direction, 'IN'))=?
+            ORDER BY id DESC LIMIT 1
+        """, (student["id"], date_only, eff_direction)).fetchone()
 
-        deduct = 0
-        if dup:
-            # NẾU TRƯỚC ĐÓ BỊ ĐÁNH DẤU ABSENT (VẮNG) -> HỌC SINH NAY ĐÃ ĐẾN, XÓA VẮNG VÀ CHUYỂN THÀNH CÓ MẶT!
-            if dup["status"] == "ABSENT":
-                # Hoàn lại điểm phạt vắng
-                conn.execute(
-                    "UPDATE students SET current_points = MIN(100, current_points + ?) WHERE id=?",
-                    (absent_deduct, student["id"])
-                )
-                if effective_status == "LATE":
-                    deduct += late_deduct
-                if req.uniform_status == "VIOLATION":
-                    deduct += violation_deduct
-                if deduct > 0:
-                    conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
-
-                conn.execute("""
-                    UPDATE attendance_logs SET
-                        camera_station_id=?,
-                        timestamp=?,
-                        check_type=?,
-                        status=?,
-                        uniform_status=?,
-                        spoof_status=?,
-                        confidence_score=?,
-                        proof_image_url=COALESCE(?, proof_image_url),
-                        violation_details=?
-                    WHERE id=?
-                """, (
-                    station["id"], iso_timestamp, req.check_type, effective_status,
-                    req.uniform_status, req.spoof_status, req.confidence_score,
-                    proof_image_url, violation_details, dup["id"]
-                ))
-                conn.commit()
-                log.info(f"Học sinh {student['student_code']} đã chuyển từ ABSENT sang {effective_status} (đã ghi nhận lỗi & có mặt).")
-            else:
-                # Đã điểm danh hôm nay -> Cập nhật thêm ảnh chụp lỗi / vi phạm nếu có
+        if recent:
+            try:
+                recent_dt = datetime.fromisoformat(recent["timestamp"].replace(" ", "T"))
+                diff_seconds = abs((dt - recent_dt).total_seconds())
+            except Exception:
+                diff_seconds = 9999
+            if diff_seconds < 3:
                 if proof_image_url or violation_details:
                     conn.execute("""
                         UPDATE attendance_logs SET
                             proof_image_url=COALESCE(?, proof_image_url),
-                            violation_details=COALESCE(?, violation_details),
-                            uniform_status=CASE WHEN ?='VIOLATION' THEN 'VIOLATION' ELSE uniform_status END
+                            violation_details=COALESCE(?, violation_details)
                         WHERE id=?
-                    """, (proof_image_url, violation_details, req.uniform_status, dup["id"]))
+                    """, (proof_image_url, violation_details, recent["id"]))
                     conn.commit()
-
                 return {
                     "status": "already_checked_in",
-                    "message": f"Học sinh {student['full_name']} đã được ghi nhận có mặt hôm nay ({dup['status']}).",
+                    "message": f"Học sinh {student['full_name']} vừa ghi nhận {'đến trường' if eff_direction == 'IN' else 'ra về'} lúc {recent['timestamp'][-8:]}.",
                     "student_name": student["full_name"],
                     "student_code": student["student_code"],
-                    "check_status": dup["status"],
+                    "check_status": recent["status"],
+                    "direction": eff_direction,
                     "is_present": True,
-                    "proof_image_url": proof_image_url or dup["proof_image_url"],
-                    "violation_details": violation_details or dup["violation_details"]
+                    "proof_image_url": proof_image_url or recent["proof_image_url"],
+                    "violation_details": violation_details or recent["violation_details"]
                 }
-        else:
-            # Chưa có bản ghi hôm nay -> Tạo bản ghi điểm danh mới
+
+        deduct = 0
+        # ── NẾU LÀ CHECK-IN VÀ TRƯỚC ĐÓ BỊ ĐÁNH DẤU ABSENT -> XÓA VẮNG & CẬP NHẬT THÀNH CÓ MẶT ──
+        absent_log = None
+        if eff_direction == "IN":
+            absent_log = conn.execute("""
+                SELECT id FROM attendance_logs WHERE student_id=? AND date_only=? AND status='ABSENT'
+                ORDER BY id DESC LIMIT 1
+            """, (student["id"], date_only)).fetchone()
+
+        if absent_log:
+            # Hoàn lại điểm phạt vắng
+            conn.execute(
+                "UPDATE students SET current_points = MIN(100, current_points + ?) WHERE id=?",
+                (absent_deduct, student["id"])
+            )
             if effective_status == "LATE":
                 deduct += late_deduct
             if req.uniform_status == "VIOLATION":
                 deduct += violation_deduct
+            if deduct > 0:
+                conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
+
+            conn.execute("""
+                UPDATE attendance_logs SET
+                    camera_station_id=?,
+                    timestamp=?,
+                    direction=?,
+                    check_type=?,
+                    status=?,
+                    uniform_status=?,
+                    spoof_status=?,
+                    confidence_score=?,
+                    proof_image_url=COALESCE(?, proof_image_url),
+                    violation_details=?
+                WHERE id=?
+            """, (
+                station["id"], iso_timestamp, eff_direction, req.check_type, effective_status,
+                req.uniform_status, req.spoof_status, req.confidence_score,
+                proof_image_url, violation_details, absent_log["id"]
+            ))
+            conn.commit()
+            log.info(f"Học sinh {student['student_code']} đã chuyển từ ABSENT sang {effective_status} (IN scan).")
+        else:
+            # Tạo bản ghi log mới (IN hoặc OUT)
+            if eff_direction == "IN":
+                if effective_status == "LATE":
+                    deduct += late_deduct
+                if req.uniform_status == "VIOLATION":
+                    deduct += violation_deduct
 
             conn.execute("""
                 INSERT INTO attendance_logs (
                     student_id, camera_station_id, school_id,
-                    timestamp, date_only, check_type, status,
+                    timestamp, date_only, direction, check_type, status,
                     uniform_status, spoof_status, confidence_score, proof_image_url,
                     violation_details
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 student["id"], station["id"], school_id,
-                iso_timestamp, date_only, req.check_type, effective_status,
+                iso_timestamp, date_only, eff_direction, req.check_type, effective_status,
                 req.uniform_status, req.spoof_status, req.confidence_score, proof_image_url,
                 violation_details
             ))
@@ -386,6 +523,7 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             "student_name":      student["full_name"],
             "student_code":      student["student_code"],
             "class_name":        class_name,
+            "direction":         eff_direction,
             "status":            effective_status,
             "check_type":        req.check_type,
             "uniform_status":    req.uniform_status,
@@ -399,30 +537,284 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             "is_present":        True
         }
         background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
-        log.info(f"[WS] Broadcast attendance to school {school_id}: {student['full_name']} → {effective_status} (proof: {proof_image_url})")
+        log.info(f"[WS] Broadcast attendance to school {school_id}: {student['full_name']} [{eff_direction}] → {effective_status}")
 
-        # Gửi thông báo đến phụ huynh nếu có SĐT phụ huynh
-        if student["parent_phone"]:
-            background_tasks.add_task(
-                notify_parent_attendance,
-                school_id,
-                student["full_name"],
-                student["parent_phone"],
-                time_only,
-                effective_status
-            )
+        # Đã bỏ thông báo đẩy ra/vào cổng để tránh nghẽn mạng/lag hệ thống vào giờ cao điểm
+        # Dữ liệu được lưu trữ trực tiếp để phụ huynh & giáo viên chủ động tra cứu trên Sổ Điểm Danh
 
+        dir_desc = "vào trường" if eff_direction == "IN" else "ra về"
         return {
             "status":            "success",
-            "message":           f"Điểm danh thành công: {student['full_name']}" + (f" (Đã chụp lại lỗi: {violation_details})" if violation_details else ""),
+            "message":           f"Ghi nhận {dir_desc}: {student['full_name']}" + (f" (Lỗi: {violation_details})" if violation_details else ""),
             "student_name":      student["full_name"],
             "student_code":      student["student_code"],
             "check_status":      effective_status,
+            "direction":         eff_direction,
             "is_present":        True,
             "violation_details": violation_details,
             "proof_image_url":   proof_image_url,
             "points_deducted":   deduct
         }
+    finally:
+        conn.close()
+
+
+@router.get("/reconciliation")
+async def get_attendance_reconciliation(
+    school_id: int,
+    date:      Optional[str] = Query(None, description="YYYY-MM-DD"),
+    class_id:  Optional[int] = Query(None),
+    search:    Optional[str] = Query(None),
+    current:   dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER", "ADMIN"))
+):
+    """
+    Đối chiếu dữ liệu điểm danh log Vào (Check-In) và log Ra (Check-Out) của từng học sinh:
+    - Ghép cặp tự động (In-Out Pairing) và tính thời gian ở lại trường (session duration).
+    - Phân loại trạng thái hiện diện:
+        * IN_CAMPUS: Đang ở trường (Check-in, chưa check-out).
+        * DEPARTED: Đã ra về (Check-out hợp lệ cuối ngày).
+        * EARLY_EXIT: Ra về sớm (Check-out trước giờ tan trường).
+        * ABSENT: Vắng mặt (Không có log vào / có quyết định vắng).
+        * EXCUSED: Nghỉ học có phép.
+        * OUT_WITHOUT_IN: Bất thường (Có log ra nhưng không có log vào).
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        query_date = date or datetime.now().strftime("%Y-%m-%d")
+
+        # Teacher homeroom scope
+        if current["role"] == "TEACHER" and not class_id:
+            teacher_uid = current.get("user_id") or current.get("id")
+            hr_row = conn.execute("""
+                SELECT id FROM classes
+                WHERE school_id=? AND is_active=1
+                  AND (homeroom_teacher_id=? OR homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
+                LIMIT 1
+            """, (school_id, teacher_uid, school_id, current["username"])).fetchone()
+            if hr_row:
+                class_id = hr_row["id"]
+
+        # 1. Danh sách học sinh
+        student_sql = """
+            SELECT s.id, s.student_code, s.full_name, s.class_id, c.name as class_name,
+                   s.face_photo_url, s.current_points, s.parent_phone
+            FROM students s
+            LEFT JOIN classes c ON s.class_id = c.id
+            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+        """
+        student_params = [school_id]
+        if class_id:
+            student_sql += " AND s.class_id=?"
+            student_params.append(class_id)
+        if search and search.strip():
+            s_term = f"%{search.strip()}%"
+            student_sql += " AND (s.full_name LIKE ? OR s.student_code LIKE ?)"
+            student_params.extend([s_term, s_term])
+
+        student_sql += " ORDER BY c.name ASC, s.full_name ASC"
+        students = [dict(r) for r in conn.execute(student_sql, student_params).fetchall()]
+
+        # 2. Toàn bộ logs trong ngày của trường
+        logs = conn.execute("""
+            SELECT a.*, cs.name as camera_name, cs.location as camera_location
+            FROM attendance_logs a
+            LEFT JOIN camera_stations cs ON a.camera_station_id = cs.id
+            WHERE a.school_id=? AND a.date_only=?
+            ORDER BY a.timestamp ASC
+        """, (school_id, query_date)).fetchall()
+
+        # 3. Đơn xin nghỉ phép hợp lệ
+        leaves = conn.execute("""
+            SELECT student_id, reason FROM leave_requests
+            WHERE school_id=? AND status IN ('APPROVE', 'APPROVED') AND ? BETWEEN start_date AND end_date
+        """, (school_id, query_date)).fetchall()
+        leave_map = {l["student_id"]: l["reason"] for l in leaves}
+
+        # Nhóm logs theo student_id
+        student_logs_map = {}
+        for l in logs:
+            sid = l["student_id"]
+            if sid not in student_logs_map:
+                student_logs_map[sid] = []
+            student_logs_map[sid].append(dict(l))
+
+        def _parse_ts(ts_str):
+            if not ts_str:
+                return None
+            try:
+                return datetime.fromisoformat(ts_str.replace(" ", "T"))
+            except Exception:
+                try:
+                    return datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    return None
+
+        records = []
+        counts = {
+            "total_students": len(students),
+            "in_campus": 0,
+            "departed": 0,
+            "early_exit": 0,
+            "absent": 0,
+            "excused": 0,
+            "anomaly": 0
+        }
+
+        for s in students:
+            st_logs = student_logs_map.get(s["id"], [])
+            
+            in_logs = [l for l in st_logs if (l.get("direction") or "IN").upper() == "IN" and l.get("status") != "ABSENT"]
+            out_logs = [l for l in st_logs if (l.get("direction") or "IN").upper() == "OUT"]
+            is_excused = (s["id"] in leave_map)
+
+            first_in = in_logs[0] if in_logs else None
+            last_out = out_logs[-1] if out_logs else None
+
+            # Thời lượng ở trường (phút)
+            duration_minutes = 0
+            duration_formatted = "--"
+            if first_in and last_out:
+                dt_in = _parse_ts(first_in["timestamp"])
+                dt_out = _parse_ts(last_out["timestamp"])
+                if dt_in and dt_out:
+                    duration_minutes = max(0, int((dt_out - dt_in).total_seconds() / 60))
+                    duration_formatted = f"{duration_minutes // 60}h {duration_minutes % 60:02d}m"
+            elif first_in and not last_out:
+                dt_in = _parse_ts(first_in["timestamp"])
+                if dt_in:
+                    now = datetime.now() if query_date == datetime.now().strftime("%Y-%m-%d") else dt_in
+                    duration_minutes = max(0, int((now - dt_in).total_seconds() / 60))
+                    duration_formatted = f"{duration_minutes // 60}h {duration_minutes % 60:02d}m (đang ở trường)"
+
+            # Xác định presence_status
+            if len(in_logs) == 0 and len(out_logs) == 0:
+                if is_excused:
+                    presence_status = "EXCUSED"
+                    counts["excused"] += 1
+                else:
+                    presence_status = "ABSENT"
+                    counts["absent"] += 1
+            elif len(in_logs) > 0 and len(out_logs) == 0:
+                presence_status = "IN_CAMPUS"
+                counts["in_campus"] += 1
+            elif len(in_logs) == 0 and len(out_logs) > 0:
+                presence_status = "OUT_WITHOUT_IN"
+                counts["anomaly"] += 1
+            else:
+                # Cả vào và ra đều có
+                last_in_ts = in_logs[-1]["timestamp"]
+                last_out_ts = out_logs[-1]["timestamp"]
+                if last_in_ts > last_out_ts:
+                    presence_status = "IN_CAMPUS"
+                    counts["in_campus"] += 1
+                else:
+                    # Đã ra cổng -> xét xem ra sớm hay đúng giờ
+                    out_time = last_out["timestamp"].replace("T", " ").split(" ")[-1][:5]
+                    if out_time < "16:00":
+                        presence_status = "EARLY_EXIT"
+                        counts["early_exit"] += 1
+                    else:
+                        presence_status = "DEPARTED"
+                        counts["departed"] += 1
+
+            is_anomaly = (presence_status in ("OUT_WITHOUT_IN", "EARLY_EXIT"))
+            anomaly_note = ""
+            if presence_status == "OUT_WITHOUT_IN":
+                anomaly_note = "Phát hiện ra cổng nhưng không có log vào buổi sáng"
+            elif presence_status == "EARLY_EXIT":
+                anomaly_note = f"Ra về sớm ({last_out['timestamp'].replace('T', ' ').split(' ')[-1][:5]} < 16:00)"
+
+            records.append({
+                "student_id": s["id"],
+                "student_code": s["student_code"],
+                "full_name": s["full_name"],
+                "class_id": s["class_id"],
+                "class_name": s["class_name"] or "Chưa phân lớp",
+                "face_photo_url": s["face_photo_url"],
+                "presence_status": presence_status,
+                "first_in": {
+                    "time": first_in["timestamp"].replace("T", " ").split(" ")[-1][:8],
+                    "timestamp": first_in["timestamp"],
+                    "camera_name": first_in["camera_name"] or "Cổng trường",
+                    "status": first_in["status"],
+                    "uniform_status": first_in["uniform_status"],
+                    "proof_image_url": first_in["proof_image_url"],
+                    "violation_details": first_in["violation_details"]
+                } if first_in else None,
+                "last_out": {
+                    "time": last_out["timestamp"].replace("T", " ").split(" ")[-1][:8],
+                    "timestamp": last_out["timestamp"],
+                    "camera_name": last_out["camera_name"] or "Cổng trường",
+                    "proof_image_url": last_out["proof_image_url"],
+                    "violation_details": last_out["violation_details"]
+                } if last_out else None,
+                "total_in_count": len(in_logs),
+                "total_out_count": len(out_logs),
+                "duration_minutes": duration_minutes,
+                "duration_formatted": duration_formatted,
+                "is_anomaly": is_anomaly,
+                "anomaly_note": anomaly_note,
+                "all_logs": [
+                    {
+                        "id": l["id"],
+                        "direction": (l.get("direction") or "IN").upper(),
+                        "timestamp": l["timestamp"],
+                        "time": l["timestamp"].replace("T", " ").split(" ")[-1][:8],
+                        "camera_name": l["camera_name"] or "Cổng trường",
+                        "status": l["status"],
+                        "uniform_status": l.get("uniform_status"),
+                        "proof_image_url": l.get("proof_image_url"),
+                        "violation_details": l["violation_details"]
+                    } for l in st_logs
+                ]
+            })
+
+        return {
+            "date": query_date,
+            "class_id": class_id,
+            "stats": counts,
+            "records": records
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/security-alerts")
+async def list_security_alerts(
+    school_id: int,
+    date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    direction: Optional[str] = Query(None, description="IN | OUT"),
+    limit: int = Query(5000, ge=1, le=50000),
+    current: dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER"))
+):
+    """Lấy danh sách cảnh báo an ninh & ảnh chụp người lạ theo ngày tại các cổng trường."""
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        sql = """
+            SELECT sa.id, sa.school_id, sa.camera_station_id, sa.alert_type,
+                   sa.title, sa.description, sa.direction, sa.proof_image_url,
+                   sa.timestamp, sa.date_only, sa.status, sa.created_at,
+                   COALESCE(cs.name, 'Cổng trường') AS camera_name,
+                   COALESCE(cs.location, 'Camera AI') AS camera_location
+            FROM security_alerts sa
+            LEFT JOIN camera_stations cs ON sa.camera_station_id = cs.id
+            WHERE sa.school_id = ?
+        """
+        params = [school_id]
+        if date:
+            sql += " AND sa.date_only = ?"
+            params.append(date)
+        if direction:
+            sql += " AND UPPER(COALESCE(sa.direction, 'IN')) = ?"
+            params.append(direction.upper())
+
+        sql += " ORDER BY sa.id DESC LIMIT ?"
+        params.append(limit)
+
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 

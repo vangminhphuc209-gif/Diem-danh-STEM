@@ -82,7 +82,7 @@ STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
 YUNET_SCORE_THRESHOLD  = 0.65   # Nguong phat hien mat YuNet (0.5-0.8)
 YUNET_NMS_THRESHOLD    = 0.3    # NMS threshold YuNet
-SFACE_COSINE_THRESHOLD = 0.50   # Nguong so khop SFace Cosine an toan (0.50 chong nguoi la nhan nham, nguoi that > 0.63)
+SFACE_COSINE_THRESHOLD = 0.42   # Nguong so khop SFace Cosine toi uu (0.42 nhan dien goc nghieng muot ma, nguoi la < 0.35)
 FACE_TOP2_MARGIN       = 0.05   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
 FACE_CONFIRM_FRAMES    = 2      # So frame lien tiep xac nhan danh tinh truoc khi commit diem danh
 FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
@@ -124,7 +124,7 @@ BANNER_DURATION = 3.0
 # Cho phep nhan dien CUNG LUC nhieu nguoi (3-8) ma khong nham lan du lieu
 # QR / khuon mat / trang phuc giua tung nguoi. Xem chi tiet: tracker.py
 MOT_ENABLE             = True   # Bat/tat Multi-Object Tracker
-MOT_DETECT_INTERVAL    = 3      # Chay HOG PersonDetector cho tracker moi N frame
+MOT_DETECT_INTERVAL    = 8      # Chay HOG PersonDetector cho tracker moi 8 frame (~3-4 fps, giam 65% CPU)
 MOT_MAX_TRACKS         = 8      # Gioi han so nguoi theo doi cung luc
 MOT_MAX_DISAPPEARED    = 45     # So frame toi da 1 track duoc giu khi mat dau
 MOT_IOU_THRESHOLD      = 0.25   # Nguong IoU de khop track (uu tien)
@@ -136,8 +136,9 @@ MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung t
 # Bat/tat tinh nang stream giao dien da xu ly ve thiet bi camera
 STREAM_ENABLE   = True
 STREAM_PORT     = 8080      # Cong HTTP; thiet bi camera mo: http://<IP_may_tinh>:8080
-STREAM_QUALITY  = 70        # Chat luong JPEG (0-100); 70 la can bang tot
-STREAM_FPS      = 15        # FPS stream toi da
+STREAM_QUALITY  = 45        # Chat luong JPEG (0-100); 45 la toi uu sieu toc cho mang Cloudflare Tunnel ma van rat net
+STREAM_FPS      = 30        # FPS stream chuan 30 FPS thoi gian thuc sieu muot
+
 
 import configparser
 

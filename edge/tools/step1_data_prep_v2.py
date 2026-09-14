@@ -44,9 +44,16 @@ from datetime import datetime
 # CẤU HÌNH
 # ──────────────────────────────────────────────────────────────────────
 BASE_DIR       = Path(__file__).parent
-SOURCE_DIR     = BASE_DIR / "data" / "uniform_picdemo"
-OUTPUT_DIR     = BASE_DIR / "data" / "uniform_dataset_v2"
-REPORT_PATH    = BASE_DIR / "data" / "prep_v2_report.json"
+_CANDIDATES = [
+    BASE_DIR.parents[1] / "backend" / "data",
+    BASE_DIR.parent / "data",
+    BASE_DIR / "data",
+    BASE_DIR.parents[1] / "data",
+]
+DATA_DIR       = next((d for d in _CANDIDATES if (d / "uniform_picdemo").exists()), BASE_DIR / "data")
+SOURCE_DIR     = DATA_DIR / "uniform_picdemo"
+OUTPUT_DIR     = DATA_DIR / "uniform_dataset_v2"
+REPORT_PATH    = DATA_DIR / "prep_v2_report.json"
 
 TRAIN_RATIO    = 0.80
 SUPPORTED_EXT  = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}

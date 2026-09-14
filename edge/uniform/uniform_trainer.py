@@ -26,10 +26,17 @@ from pathlib import Path
 
 # ==================== CẤU HÌNH ====================
 BASE_DIR        = Path(__file__).parent
-DATASET_DIR     = BASE_DIR / "data" / "uniform_dataset_v2"   # Dataset mới 2 nhãn
-MODEL_H5_PATH   = BASE_DIR / "data" / "uniform_model_v2.h5"
-MODEL_TFLITE    = BASE_DIR / "data" / "uniform_model_v2.tflite"
-LABELS_PATH     = BASE_DIR / "data" / "uniform_labels_v2.json"
+_CANDIDATES = [
+    BASE_DIR.parents[1] / "backend" / "data",
+    BASE_DIR.parent / "data",
+    BASE_DIR / "data",
+    BASE_DIR.parents[1] / "data",
+]
+DATA_DIR        = next((d for d in _CANDIDATES if (d / "uniform_dataset_v2").exists()), BASE_DIR / "data")
+DATASET_DIR     = DATA_DIR / "uniform_dataset_v2"   # Dataset mới 2 nhãn
+MODEL_H5_PATH   = DATA_DIR / "uniform_model_v2.h5"
+MODEL_TFLITE    = DATA_DIR / "uniform_model_v2.tflite"
+LABELS_PATH     = DATA_DIR / "uniform_labels_v2.json"
 
 IMAGE_SIZE      = (224, 224)
 BATCH_SIZE      = 16   # Giảm xuống 16 nếu RAM máy tính thấp

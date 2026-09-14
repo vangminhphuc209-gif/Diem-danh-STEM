@@ -75,41 +75,38 @@ async def get_notifications(current: dict = Depends(get_current_user)):
                     "createdAt": now_str
                 })
 
-        # 3. Student / Parent alerts
-        elif role in ("STUDENT", "PARENT") and school_id:
-            recent_logs = []
-            if role == "STUDENT":
-                stu = conn.execute("SELECT id FROM students WHERE user_id=? AND school_id=?", (user_id, school_id)).fetchone()
-                if stu:
-                    recent_logs = conn.execute("""
-                        SELECT timestamp, status FROM attendance_logs
-                        WHERE student_id=? AND school_id=?
-                        ORDER BY timestamp DESC LIMIT 3
-                    """, (stu["id"], school_id)).fetchall()
-            elif role == "PARENT":
-                recent_logs = conn.execute("""
-                    SELECT a.timestamp, a.status, s.full_name
-                    FROM attendance_logs a
-                    JOIN students s ON a.student_id = s.id
-                    WHERE a.school_id=? AND s.id IN (
-                        SELECT student_id FROM parent_student_links WHERE parent_user_id=?
-                    )
-                    ORDER BY a.timestamp DESC LIMIT 3
-                """, (school_id, user_id)).fetchall()
+        # 3. Cảnh Báo An Ninh Cổng Trường (Phát Hiện Người Lạ)
+        if school_id and role in ("HEADMASTER", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR", "TEACHER"):
+            try:
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                strangers = conn.execute("""
+                    SELECT sa.id, sa.title, sa.description, sa.direction, sa.proof_image_url, sa.timestamp,
+                           COALESCE(cs.name, 'Cổng trường') as station_name
+                    FROM security_alerts sa
+                    LEFT JOIN camera_stations cs ON sa.camera_station_id = cs.id
+                    WHERE sa.school_id=? AND sa.alert_type='STRANGER' AND sa.date_only=?
+                    ORDER BY sa.id DESC LIMIT 8
+                """, (school_id, today_str)).fetchall()
 
-            for idx, r in enumerate(recent_logs, start=10):
-                d = dict(r)
-                st_label = "Đúng giờ ✅" if d.get("status") == "ON_TIME" else ("Đi trễ ⚠️" if d.get("status") == "LATE" else d.get("status"))
-                time_str = d.get("timestamp", "").replace("T", " ")[:16]
-                child_name = f" ({d['full_name']})" if "full_name" in d else ""
-                notifications.append({
-                    "id": idx,
-                    "title": f"Ghi nhận điểm danh{child_name}",
-                    "content": f"Hệ thống Camera AI ghi nhận lúc {time_str}: Trạng thái {st_label}.",
-                    "category": "ATTENDANCE",
-                    "isRead": False,
-                    "createdAt": time_str
-                })
+                for s in strangers:
+                    s_dict = dict(s)
+                    dir_tag = "Lượt Ra Về" if s_dict.get("direction") == "OUT" else "Lượt Vào Cổng"
+                    time_part = s_dict.get("timestamp", "").replace("T", " ")[:16]
+                    notifications.append({
+                        "id": f"sec_{s_dict['id']}",
+                        "title": "🚨 Cảnh Báo An Ninh: Phát Hiện Người Lạ",
+                        "content": f"{time_part} — Tại {s_dict['station_name']} ({dir_tag}): {s_dict['description']}",
+                        "category": "SECURITY",
+                        "proof_image_url": s_dict.get("proof_image_url"),
+                        "isRead": False,
+                        "createdAt": time_part
+                    })
+            except Exception as _e:
+                log.warning(f"Lỗi truy vấn security_alerts: {_e}")
+
+        # 4. Student / Parent notifications (Đơn xin nghỉ phép, khiếu nại - không spam thông báo ra vào cổng)
+        elif role in ("STUDENT", "PARENT") and school_id:
+            pass
 
         return {"status": "success", "data": notifications}
     finally:

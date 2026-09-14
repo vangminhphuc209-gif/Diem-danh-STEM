@@ -25,6 +25,13 @@ class CreateClass(BaseModel):
     academic_year:          str = "2025-2026"
 
 
+class UpdateClass(BaseModel):
+    name:                   Optional[str] = None
+    grade_level:            Optional[int] = None
+    homeroom_teacher_id:    Optional[int] = None
+    academic_year:          Optional[str] = None
+
+
 class RollCallItem(BaseModel):
     student_id:     int
     status:         str  # ON_TIME | LATE | EXCUSED | ABSENT
@@ -357,6 +364,141 @@ async def assign_homeroom_teacher(
             "class_id": class_id,
             "teacher_id": target_teacher_id,
             "teacher_name": teacher_name
+        }
+    finally:
+        conn.close()
+
+
+@router.put("/{class_id}")
+@router.post("/{class_id}/update")
+async def update_class(
+    school_id: int,
+    class_id: int,
+    req: UpdateClass,
+    current: dict = Depends(require_role("HEADMASTER"))
+):
+    """
+    Chỉnh sửa thông tin lớp học: Đổi tên lớp, đổi khối, cập nhật bổ nhiệm GVCN, đổi năm học.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        cls = conn.execute("""
+            SELECT id, name, grade_level, homeroom_teacher_id, academic_year
+            FROM classes WHERE id=? AND school_id=? AND is_active=1
+        """, (class_id, school_id)).fetchone()
+        if not cls:
+            raise HTTPException(404, "Không tìm thấy lớp học.")
+
+        old_name = cls["name"]
+        old_teacher_id = cls["homeroom_teacher_id"]
+
+        new_name = req.name.strip() if req.name is not None and req.name.strip() else old_name
+        new_grade = req.grade_level if req.grade_level is not None else cls["grade_level"]
+        new_year = req.academic_year.strip() if req.academic_year is not None and req.academic_year.strip() else cls["academic_year"]
+
+        # Kiểm tra trùng tên lớp khác trong cùng trường
+        if new_name != old_name:
+            dup = conn.execute("""
+                SELECT id FROM classes WHERE school_id=? AND name=? AND id!=? AND is_active=1
+            """, (school_id, new_name, class_id)).fetchone()
+            if dup:
+                raise HTTPException(400, f"Đã tồn tại lớp '{new_name}' trong trường.")
+
+        # Xử lý GVCN nếu có truyền vào (có thể là None/0 để gỡ bỏ, hoặc int để đổi)
+        new_teacher_id = old_teacher_id
+        teacher_name = None
+
+        if hasattr(req, 'homeroom_teacher_id') and req.homeroom_teacher_id is not None:
+            if req.homeroom_teacher_id > 0:
+                t = conn.execute("""
+                    SELECT id, full_name, username, role FROM users
+                    WHERE id=? AND school_id=? AND role='TEACHER'
+                """, (req.homeroom_teacher_id, school_id)).fetchone()
+                if not t:
+                    raise HTTPException(400, "Giáo viên không hợp lệ hoặc không thuộc trường này.")
+                new_teacher_id = t["id"]
+                teacher_name = t["full_name"]
+
+                # Gỡ giáo viên này khỏi lớp khác nếu đang chủ nhiệm
+                conn.execute("""
+                    UPDATE classes SET homeroom_teacher_id=NULL
+                    WHERE school_id=? AND homeroom_teacher_id=? AND id!=?
+                """, (school_id, new_teacher_id, class_id))
+
+                # Gán class_name cho giáo viên mới
+                conn.execute("UPDATE users SET class_name=? WHERE id=?", (new_name, new_teacher_id))
+            else:
+                new_teacher_id = None
+
+            # Nếu có giáo viên cũ và bị thay đổi, gỡ class_name
+            if old_teacher_id and old_teacher_id != new_teacher_id:
+                conn.execute("UPDATE users SET class_name=NULL WHERE id=? AND class_name=?", (old_teacher_id, old_name))
+        else:
+            # Nếu giữ nguyên GVCN cũ nhưng đổi tên lớp, cập nhật class_name cho GVCN cũ
+            if new_name != old_name and old_teacher_id:
+                conn.execute("UPDATE users SET class_name=? WHERE id=?", (new_name, old_teacher_id))
+
+        conn.execute("""
+            UPDATE classes
+            SET name=?, grade_level=?, homeroom_teacher_id=?, academic_year=?
+            WHERE id=? AND school_id=?
+        """, (new_name, new_grade, new_teacher_id, new_year, class_id, school_id))
+        conn.commit()
+
+        return {
+            "status": "success",
+            "message": f"Đã cập nhật thông tin lớp {new_name} thành công.",
+            "class": {
+                "id": class_id,
+                "name": new_name,
+                "grade_level": new_grade,
+                "homeroom_teacher_id": new_teacher_id,
+                "teacher_name": teacher_name,
+                "academic_year": new_year
+            }
+        }
+    finally:
+        conn.close()
+
+
+@router.delete("/{class_id}")
+@router.post("/{class_id}/delete")
+async def delete_class(
+    school_id: int,
+    class_id: int,
+    current: dict = Depends(require_role("HEADMASTER"))
+):
+    """
+    Xóa lớp học (chỉ cho phép khi không còn học sinh hoặc gỡ học sinh trước).
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        cls = conn.execute("""
+            SELECT id, name, homeroom_teacher_id FROM classes WHERE id=? AND school_id=? AND is_active=1
+        """, (class_id, school_id)).fetchone()
+        if not cls:
+            raise HTTPException(404, "Không tìm thấy lớp học.")
+
+        student_count = conn.execute("""
+            SELECT COUNT(*) FROM students WHERE class_id=? AND school_id=? AND is_active=1
+        """, (class_id, school_id)).fetchone()[0]
+
+        if student_count > 0:
+            raise HTTPException(400, f"Lớp {cls['name']} hiện đang có {student_count} học sinh. Vui lòng chuyển hoặc xóa học sinh trước khi xóa lớp.")
+
+        if cls["homeroom_teacher_id"]:
+            conn.execute("UPDATE users SET class_name=NULL WHERE id=?", (cls["homeroom_teacher_id"],))
+
+        conn.execute("""
+            UPDATE classes SET is_active=0, homeroom_teacher_id=NULL WHERE id=? AND school_id=?
+        """, (class_id, school_id))
+        conn.commit()
+
+        return {
+            "status": "success",
+            "message": f"Đã xóa lớp {cls['name']} thành công."
         }
     finally:
         conn.close()

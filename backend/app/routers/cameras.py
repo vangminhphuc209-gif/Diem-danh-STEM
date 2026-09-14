@@ -1,25 +1,36 @@
 """
 app/routers/cameras.py — Camera station & RTSP / Webcam management (ADMIN / HEADMASTER)
-GET    /api/v1/s/{school_id}/cameras
-POST   /api/v1/s/{school_id}/cameras
-DELETE /api/v1/s/{school_id}/cameras/{id}
-GET    /api/v1/s/{school_id}/cameras/{id}/edge-config
-POST   /api/v1/s/{school_id}/cameras/{id}/ping  — Edge heartbeat
+Đã được module hóa sạch sẽ:
+- Dịch vụ quản trị DB & Đồng bộ Edge : app.services.camera_service.CameraService
+- Dịch vụ Streaming & WebSocket Relay: app.services.camera_stream_service.CameraStreamService
 """
-import secrets, logging
-from fastapi import APIRouter, HTTPException, Depends, Query, Header
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from typing import Optional
-import httpx
+import logging
+import sys
+from pathlib import Path
+from typing import Optional, List, Dict, Any
 
-from app.database import get_db
-from app.core.deps import get_current_user, require_role
+_PROJ_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+if str(_PROJ_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJ_ROOT))
+
+from fastapi import APIRouter, HTTPException, Depends, Query, Header, WebSocket
+from fastapi.responses import StreamingResponse, Response
+from pydantic import BaseModel
+
+from app.core.deps import require_role
 from app.core.security import decode_access_token
+from app.services.camera_service import CameraService
+from app.services.camera_stream_service import CameraStreamService
+
+# Export lại các hàm tiện ích để tương thích ngược hoàn toàn
+sync_camera_to_edge_conf = CameraService.sync_camera_to_edge_conf
+sync_all_cameras_to_edge_conf = CameraService.sync_all_cameras_to_edge_conf
 
 router = APIRouter(prefix="/api/v1/s/{school_id}/cameras", tags=["Cameras"])
-log    = logging.getLogger("stem.cameras")
+log = logging.getLogger("stem.cameras")
 
+
+# ─── Pydantic DTO Schemas ────────────────────────────────────────────────────
 
 class CreateCamera(BaseModel):
     name:          Optional[str] = None
@@ -27,14 +38,16 @@ class CreateCamera(BaseModel):
     stream_type:   str = "WEBCAM"   # WEBCAM | RTSP | HTTP_CAM
     stream_url:    str = "0"        # "0", "1", "rtsp://...", "http://..."
     uniform_check: bool = True      # Bật/tắt nhận diện đồng phục
+    direction:     str = "IN"       # IN | OUT | BIDIRECTIONAL
 
 
 class UpdateCamera(BaseModel):
     name:          Optional[str] = None
     location:      Optional[str] = None
-    stream_type:   Optional[str] = None   # WEBCAM | RTSP | HTTP_CAM
-    stream_url:    Optional[str] = None   # "0", "1", "rtsp://...", "http://..."
-    uniform_check: Optional[bool] = None  # Bật/tắt nhận diện đồng phục
+    stream_type:   Optional[str] = None
+    stream_url:    Optional[str] = None
+    uniform_check: Optional[bool] = None
+    direction:     Optional[str] = None
 
 
 class ToggleUniformRequest(BaseModel):
@@ -45,187 +58,46 @@ class CameraPing(BaseModel):
     secret_key: Optional[str] = None
 
 
-
-def sync_camera_to_edge_conf(school_id: int, camera_id: int, cam_data: dict) -> bool:
-    """
-    Tự động đồng bộ cấu hình trạm camera mới nhất vào file edge/data/camera.conf.
-    Giúp trạm camera AI cục bộ nhận cấu hình ngay lập tức khi Admin bấm Save trên Web.
-    """
-    try:
-        from pathlib import Path
-        edge_data_dir = Path(__file__).resolve().parent.parent.parent.parent / "edge" / "data"
-        edge_data_dir.mkdir(parents=True, exist_ok=True)
-        conf_path = edge_data_dir / "camera.conf"
-
-        stream_val = str(cam_data.get("stream_url", "0")).strip().strip('"\'')
-        cam_name = str(cam_data.get("name", f"Camera {camera_id}")).strip().strip('"\'')
-        location = str(cam_data.get("location", "Cổng")).strip().strip('"\'')
-        stream_type = str(cam_data.get("stream_type", "WEBCAM")).strip().strip('"\'')
-        secret_key = str(cam_data.get("secret_key", "")).strip().strip('"\'')
-        u_check = bool(cam_data.get("uniform_check", 1))
-
-        content = f"""# Cấu hình trạm Camera AI Cổng Trường (EduSAMS Edge)
-# Tự động đồng bộ từ Web Dashboard khi Lưu
-[camera]
-school_id     = {school_id}
-camera_id     = {camera_id}
-camera_name   = {cam_name}
-location      = {location}
-stream_type   = {stream_type}
-stream_url    = {stream_val}
-secret_key    = {secret_key}
-server_url    = http://localhost:8000
-uniform_check = {'true' if u_check else 'false'}
-"""
-        with open(conf_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        log.info(f"[CAMERA] Đã tự động đồng bộ cấu hình vào {conf_path} (Trạm #{camera_id})")
-        return True
-    except Exception as ex:
-        log.warning(f"[CAMERA] Không thể ghi file cấu hình edge/data/camera.conf: {ex}")
-        return False
+class TestConnectionRequest(BaseModel):
+    stream_url: Optional[str] = None
 
 
 def _check_scope(school_id: int, current: dict):
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
         return
     if current.get("school_id") != school_id:
-        raise HTTPException(403, "Không thuộc trường này.")
+        raise HTTPException(403, "Không thuộc quyền quản lý của trường này.")
 
+
+# ─── 1. Quản lý CRUD Trạm Camera ─────────────────────────────────────────────
 
 @router.get("")
-async def list_cameras(school_id: int, current: dict = Depends(require_role("HEADMASTER", "INSPECTOR", "ADMIN"))):
+async def list_cameras(
+    school_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "INSPECTOR", "ADMIN"))
+):
+    """Lấy danh sách tất cả các trạm camera của trường."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        rows = conn.execute(
-            """SELECT id, camera_num, name, location, stream_type, stream_url, uniform_check, status, last_ping_at, created_at 
-               FROM camera_stations WHERE school_id=? ORDER BY camera_num ASC, id ASC""",
-            (school_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    return CameraService.list_cameras(school_id)
 
 
 @router.post("")
-async def create_camera(school_id: int, req: CreateCamera, current: dict = Depends(require_role("HEADMASTER", "ADMIN"))):
+async def create_camera(
+    school_id: int,
+    req: CreateCamera,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Thêm trạm camera mới và tự động sinh cấu hình."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        # Calculate next camera number atomically using MAX (H-1)
-        cur_max = conn.execute("SELECT COALESCE(MAX(camera_num), 0) FROM camera_stations WHERE school_id=?", (school_id,)).fetchone()[0]
-        camera_num = cur_max + 1
-        
-        name = req.name.strip() if req.name and req.name.strip() else f"Camera {camera_num}"
-        location = req.location.strip() if req.location and req.location.strip() else f"Cổng {camera_num}"
-        stream_type = req.stream_type.upper() if req.stream_type else "WEBCAM"
-        stream_url = req.stream_url.strip() if req.stream_url else "0"
-        u_check = 1 if req.uniform_check else 0
-
-        secret_key = secrets.token_urlsafe(24)
-        conn.execute(
-            """INSERT INTO camera_stations (school_id, camera_num, name, location, stream_type, stream_url, secret_key, status, uniform_check)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (school_id, camera_num, name, location, stream_type, stream_url, secret_key, "OFFLINE", u_check)
-        )
-        conn.commit()
-        camera_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-
-        # 1. Config INI cho Raspberry Pi (/etc/stem_camera.conf)
-        pi_conf = f"""# Cấu hình Raspberry Pi (/etc/stem_camera.conf)
-[camera]
-school_id   = {school_id}
-camera_id   = {camera_id}
-camera_name = {name}
-secret_key  = {secret_key}
-stream_type = {stream_type}
-stream_url  = {stream_url}
-server_url  = http://localhost:8000
-"""
-
-        # 2. Config Python cho edge/config.py (chạy trên Raspberry Pi hoặc Laptop/PC)
-        edge_cfg_code = f"""# Cấu hình nạp vào edge/config.py (Chạy trên Raspberry Pi hoặc Laptop):
-SCHOOL_ID       = {school_id}
-CAMERA_ID       = {camera_id}
-CAMERA_NAME     = "{name}"
-CAMERA_LOCATION = "{location}"
-STREAM_TYPE     = "{stream_type}"
-# Nếu dùng Webcam / USB Cam trên Pi/Laptop: 0 hoặc 1 | Nếu RTSP: "rtsp://..."
-CAMERA_INDEX    = {f'"{stream_url}"' if not stream_url.isdigit() else int(stream_url)}
-CAMERA_SECRET   = "{secret_key}"
-SERVER_API_URL  = "http://localhost:8000"
-"""
-
-        sync_camera_to_edge_conf(school_id, camera_id, {
-            "name": name,
-            "location": location,
-            "stream_type": stream_type,
-            "stream_url": stream_url,
-            "secret_key": secret_key
-        })
-
-        return {
-            "status": "success",
-            "message": f"Đã khởi tạo thành công '{name}' ({stream_type})!",
-            "camera_id": camera_id,
-            "camera_num": camera_num,
-            "name": name,
-            "location": location,
-            "stream_type": stream_type,
-            "stream_url": stream_url,
-            "secret_key": secret_key,
-            "raspberry_pi_conf": pi_conf,
-            "edge_config_snippet": edge_cfg_code
-        }
-    finally:
-        conn.close()
-
-
-@router.get("/{camera_id}/edge-config")
-async def get_edge_config(school_id: int, camera_id: int, current: dict = Depends(require_role("HEADMASTER", "ADMIN"))):
-    _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        row = conn.execute("SELECT * FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
-        if not row:
-            raise HTTPException(404, "Không tìm thấy camera.")
-        c = dict(row)
-        stream_val = c.get("stream_url", "0")
-        
-        u_bool = bool(c.get("uniform_check", 1))
-        pi_conf = f"""# Cấu hình Raspberry Pi (/etc/stem_camera.conf)
-[camera]
-school_id     = {school_id}
-camera_id     = {c['id']}
-camera_name   = {c['name']}
-secret_key    = {c['secret_key']}
-stream_type   = {c.get('stream_type','WEBCAM')}
-stream_url    = {stream_val}
-server_url    = http://localhost:8000
-uniform_check = {'true' if u_bool else 'false'}
-"""
-
-        edge_cfg_code = f"""# Cấu hình nạp vào edge/config.py (Chạy trên Raspberry Pi hoặc Laptop):
-SCHOOL_ID            = {school_id}
-CAMERA_ID            = {c['id']}
-CAMERA_NAME          = "{c['name']}"
-CAMERA_LOCATION      = "{c.get('location','')}"
-STREAM_TYPE          = "{c.get('stream_type','WEBCAM')}"
-CAMERA_INDEX         = {f'"{stream_val}"' if not stream_val.isdigit() else int(stream_val)}
-CAMERA_SECRET        = "{c['secret_key']}"
-SERVER_API_URL       = "http://localhost:8000"
-UNIFORM_CHECK_ENABLE = {u_bool}
-"""
-        return {
-            "status": "success",
-            "camera": c,
-            "secret_key": c["secret_key"],
-            "raspberry_pi_conf": pi_conf,
-            "edge_config_snippet": edge_cfg_code
-        }
-    finally:
-        conn.close()
+    return CameraService.create_camera(
+        school_id=school_id,
+        name=req.name,
+        location=req.location,
+        stream_type=req.stream_type,
+        stream_url=req.stream_url,
+        uniform_check=req.uniform_check,
+        direction=req.direction
+    )
 
 
 @router.put("/{camera_id}")
@@ -235,206 +107,141 @@ async def update_camera(
     req: UpdateCamera,
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
-    """Cập nhật cấu hình camera (Tên, Vị trí, Loại luồng, RTSP URL, Bật/Tắt đồng phục) từ Web Dashboard."""
+    """Cập nhật thông tin cấu hình trạm camera."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        cam = conn.execute("SELECT * FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
-        if not cam:
-            raise HTTPException(404, "Không tìm thấy trạm camera.")
+    return CameraService.update_camera(school_id, camera_id, req.dict())
 
-        updates = []
-        params = []
-        if req.name is not None:
-            updates.append("name=?")
-            params.append(req.name.strip())
-        if req.location is not None:
-            updates.append("location=?")
-            params.append(req.location.strip())
-        if req.stream_type is not None:
-            updates.append("stream_type=?")
-            params.append(req.stream_type.upper())
-        if req.stream_url is not None:
-            updates.append("stream_url=?")
-            params.append(req.stream_url.strip())
-        if req.uniform_check is not None:
-            updates.append("uniform_check=?")
-            params.append(1 if req.uniform_check else 0)
 
-        if updates:
-            params.extend([camera_id, school_id])
-            conn.execute(f"UPDATE camera_stations SET {', '.join(updates)} WHERE id=? AND school_id=?", params)
-            conn.commit()
-
-        updated = conn.execute("SELECT * FROM camera_stations WHERE id=?", (camera_id,)).fetchone()
-        log.info(f"[CAMERA] Cập nhật camera #{camera_id}: stream_url={updated['stream_url']}, stream_type={updated['stream_type']}, uniform_check={updated['uniform_check']}")
-        
-        # Tự động đồng bộ file cấu hình cho trạm camera AI cục bộ
-        sync_camera_to_edge_conf(school_id, camera_id, dict(updated))
-
-        return {
-            "status": "success",
-            "message": f"Đã cập nhật cấu hình trạm camera '{updated['name']}' thành công! Trạm camera cục bộ đã nhận cấu hình.",
-            "camera": dict(updated)
-        }
-    finally:
-        conn.close()
+@router.delete("/{camera_id}")
+async def delete_camera(
+    school_id: int,
+    camera_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """
+    Xóa trạm camera an toàn:
+    Tự động gỡ liên kết trong attendance_logs để chống lỗi Foreign Key Constraint
+    và giữ nguyên 100% dữ liệu điểm danh của học sinh.
+    """
+    _check_scope(school_id, current)
+    return CameraService.delete_camera(school_id, camera_id)
 
 
 @router.post("/{camera_id}/toggle-uniform")
-async def toggle_camera_uniform(
+async def toggle_uniform_check(
     school_id: int,
     camera_id: int,
     req: Optional[ToggleUniformRequest] = None,
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
-    """Bật/tắt nhanh tính năng nhận diện trang phục cho trạm camera này."""
+    """Bật/tắt tính năng kiểm tra đồng phục cho trạm camera."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        cam = conn.execute("SELECT * FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
-        if not cam:
-            raise HTTPException(404, "Không tìm thấy trạm camera.")
-
-        current_val = bool(cam["uniform_check"]) if cam["uniform_check"] is not None else True
-        new_val = not current_val if (req is None or req.enabled is None) else bool(req.enabled)
-
-        conn.execute("UPDATE camera_stations SET uniform_check=? WHERE id=? AND school_id=?", (1 if new_val else 0, camera_id, school_id))
-        conn.commit()
-
-        updated = conn.execute("SELECT * FROM camera_stations WHERE id=?", (camera_id,)).fetchone()
-        sync_camera_to_edge_conf(school_id, camera_id, dict(updated))
-
-        state_str = "BẬT" if new_val else "TẮT"
-        log.info(f"[CAMERA] {state_str} nhận diện trang phục cho camera #{camera_id} ({updated['name']})")
-
-        return {
-            "status": "success",
-            "uniform_check": new_val,
-            "message": f"Đã {state_str} nhận diện trang phục cho '{updated['name']}'!",
-            "camera": dict(updated)
-        }
-    finally:
-        conn.close()
+    enabled = req.enabled if req else None
+    return CameraService.toggle_uniform_check(school_id, camera_id, enabled)
 
 
-@router.post("/{camera_id}/apply-local")
-async def apply_camera_to_local(
+# ─── 2. Cấu hình & Đồng bộ Edge Client ────────────────────────────────────────
+
+@router.get("/{camera_id}/edge-config")
+async def get_edge_config(
     school_id: int,
     camera_id: int,
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
-    """Áp dụng cấu hình trạm camera này trực tiếp vào trạm Camera AI cục bộ (edge/data/camera.conf)."""
+    """Lấy đoạn mã cấu hình Python và INI cho máy trạm Raspberry Pi / Laptop."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        row = conn.execute("SELECT * FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
-        if not row:
-            raise HTTPException(404, "Không tìm thấy trạm camera.")
-        cam = dict(row)
-        ok = sync_camera_to_edge_conf(school_id, camera_id, cam)
-        if not ok:
-            raise HTTPException(500, "Không thể ghi cấu hình vào edge/data/camera.conf")
-        return {
-            "status": "success",
-            "message": f"Đã áp dụng cấu hình '{cam['name']}' vào trạm Camera AI cục bộ thành công! Trạm camera sẽ tự động đồng bộ học sinh và luồng hình ảnh.",
-            "camera": cam
-        }
-    finally:
-        conn.close()
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy camera.")
+
+    stream_val = cam["stream_url"]
+    cam_index_val = f'"{stream_val}"' if not str(stream_val).isdigit() else int(stream_val)
+    pi_conf = f"""[camera]
+school_id   = {school_id}
+camera_id   = {camera_id}
+camera_name = {cam['name']}
+secret_key  = {cam['secret_key']}
+stream_type = {cam['stream_type']}
+stream_url  = {stream_val}
+server_url  = http://localhost:8000
+"""
+    edge_code = f"""SCHOOL_ID       = {school_id}
+CAMERA_ID       = {camera_id}
+CAMERA_NAME     = "{cam['name']}"
+CAMERA_LOCATION = "{cam['location'] or 'Cổng'}"
+STREAM_TYPE     = "{cam['stream_type']}"
+CAMERA_INDEX    = {cam_index_val}
+CAMERA_SECRET   = "{cam['secret_key']}"
+SERVER_API_URL  = "http://localhost:8000"
+"""
+    return {
+        "status": "success",
+        "camera_id": camera_id,
+        "raspberry_pi_conf": pi_conf,
+        "edge_config_snippet": edge_code,
+        "camera": cam
+    }
 
 
-@router.delete("/{camera_id}")
-async def delete_camera(school_id: int, camera_id: int, current: dict = Depends(require_role("HEADMASTER", "ADMIN"))):
+@router.post("/{camera_id}/apply-local")
+async def apply_local_camera(
+    school_id: int,
+    camera_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Lập tức đồng bộ cấu hình camera này vào file cục bộ edge/data/camera.conf."""
     _check_scope(school_id, current)
-    conn = get_db()
-    try:
-        row = conn.execute("SELECT id FROM camera_stations WHERE id=? AND school_id=?", (camera_id, school_id)).fetchone()
-        if not row:
-            raise HTTPException(404, "Không tìm thấy trạm camera.")
-        conn.execute("DELETE FROM camera_stations WHERE id=?", (camera_id,))
-        conn.commit()
-        return {"status": "success", "message": "Đã xóa trạm camera."}
-    finally:
-        conn.close()
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy camera.")
+
+    ok = CameraService.sync_camera_to_edge_conf(school_id, camera_id, cam)
+    CameraService.sync_all_cameras_to_edge_conf(school_id)
+    if not ok:
+        raise HTTPException(500, "Không thể ghi cấu hình vào edge/data/camera.conf.")
+
+    return {
+        "status": "success",
+        "message": f"Đã áp dụng trạm '{cam['name']}' vào hệ thống camera cục bộ!",
+        "camera": cam
+    }
 
 
 @router.get("/{camera_id}/runtime-config")
-async def get_camera_runtime_config(
+async def get_runtime_config(
     school_id: int,
     camera_id: int,
     secret_key: Optional[str] = Query(None)
 ):
-    """
-    Zero-Touch Cloud Config Sync:
-    Trạm Camera AI (Raspberry Pi/Laptop) tự động lấy URL luồng RTSP và cấu hình mới nhất
-    từ máy chủ web khi bật lên hoặc khi admin sửa trên web, không cần cấu hình thủ công.
-    """
+    """Trạm camera Edge đọc cấu hình runtime động khi khởi động."""
     if not secret_key:
-        raise HTTPException(400, "Thiếu secret_key của trạm camera.")
+        raise HTTPException(400, "Thiếu secret_key.")
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy trạm camera.")
+    if cam["secret_key"] != secret_key:
+        raise HTTPException(403, "Secret key không hợp lệ.")
 
-    conn = get_db()
-    try:
-        cam = conn.execute(
-            "SELECT id, camera_num, name, location, stream_type, stream_url, status FROM camera_stations WHERE id=? AND school_id=? AND secret_key=?",
-            (camera_id, school_id, secret_key.strip())
-        ).fetchone()
-        if not cam:
-            raise HTTPException(403, "Secret key hoặc ID trạm camera không hợp lệ.")
-
-        return {
-            "status": "success",
-            "camera_id": cam["id"],
-            "camera_num": cam["camera_num"],
-            "name": cam["name"],
-            "location": cam["location"],
-            "stream_type": cam["stream_type"],
-            "stream_url": cam["stream_url"],
-            "status": cam["status"]
-        }
-    finally:
-        conn.close()
+    return {
+        "status": "success",
+        "school_id": school_id,
+        "camera_id": camera_id,
+        "camera_name": cam["name"],
+        "stream_type": cam["stream_type"],
+        "stream_url": cam["stream_url"],
+        "uniform_check": bool(cam.get("uniform_check", 1))
+    }
 
 
 @router.post("/{camera_id}/ping")
 async def camera_ping(
     school_id: int,
     camera_id: int,
-    req: Optional[CameraPing] = None,
-    secret_key: Optional[str] = None
+    req: Optional[CameraPing] = None
 ):
-    """
-    Heartbeat from Laptop Edge or Raspberry Pi.
-    Secret key được truyền an toàn trong JSON body (H-3). Hỗ trợ fallback query param cho legacy clients.
-    Trả về cấu hình luồng mới nhất để trạm AI tự động chuyển đổi luồng khi admin sửa trên web.
-    """
-    key = (req.secret_key if req and req.secret_key else None) or secret_key
-    if not key:
-        raise HTTPException(400, "Thiếu secret_key của trạm camera.")
-
-    conn = get_db()
-    try:
-        row = conn.execute(
-            "SELECT id, name, stream_type, stream_url FROM camera_stations WHERE id=? AND school_id=? AND secret_key=?",
-            (camera_id, school_id, key)
-        ).fetchone()
-        if not row:
-            raise HTTPException(403, "Secret key không hợp lệ.")
-        conn.execute(
-            "UPDATE camera_stations SET status='ONLINE', last_ping_at=datetime('now','localtime') WHERE id=?",
-            (camera_id,)
-        )
-        conn.commit()
-        return {
-            "status": "ok",
-            "message": "Ping received.",
-            "stream_url": row["stream_url"],
-            "stream_type": row["stream_type"],
-            "camera_name": row["name"]
-        }
-    finally:
-        conn.close()
-
+    """Nhận nhịp tim (Heartbeat) định kỳ từ trạm camera Edge."""
+    s_key = req.secret_key if req else None
+    return CameraService.ping_camera(school_id, camera_id, s_key)
 
 
 @router.get("/{camera_id}/students")
@@ -443,33 +250,169 @@ async def camera_get_students(
     camera_id: int,
     secret_key: Optional[str] = Query(None)
 ):
-    """
-    Edge Camera Station Roster Sync:
-    Cho phép trạm camera (Raspberry Pi/Laptop) đồng bộ danh sách học sinh từ Cloud Server
-    bằng secret_key mà không cần thông qua Google Sheets.
-    """
-    if not secret_key:
-        raise HTTPException(400, "Thiếu secret_key của trạm camera.")
+    """Đồng bộ danh bạ học sinh về máy trạm Edge."""
+    return CameraService.get_students_for_camera(school_id, camera_id, secret_key or "")
 
-    conn = get_db()
+
+# ─── 2.1. Tự Động Xuất Bản Tailscale HTTPS ──────────────────────────────────
+
+@router.get("/tailscale-status")
+async def get_tailscale_status(
+    school_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", "INSPECTOR"))
+):
+    """Lấy trạng thái kết nối daemon Tailscale và cấu hình Funnel HTTPS."""
+    _check_scope(school_id, current)
+    from app.services.tailscale_service import TailscaleService
+    return TailscaleService.get_status()
+
+
+@router.post("/{camera_id}/publish-tailscale")
+async def publish_camera_tailscale(
+    school_id: int,
+    camera_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Kích hoạt và xuất bản luồng camera sang link HTTPS Tailscale Funnel."""
+    _check_scope(school_id, current)
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy camera.")
+    from app.services.tailscale_service import TailscaleService
+    return TailscaleService.auto_publish_camera(school_id, camera_id, stream_url=cam.get("stream_url"))
+
+
+@router.post("/tailscale/enable-funnel")
+async def enable_tailscale_funnel(
+    school_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Kích hoạt Tailscale Funnel trên cổng 8000 để mở HTTPS toàn cầu."""
+    _check_scope(school_id, current)
+    from app.services.tailscale_service import TailscaleService
+    return TailscaleService.ensure_funnel(port=8000)
+
+
+# ─── 3. Quét Mạng & Tự Động Sửa IP Camera ────────────────────────────────────
+
+@router.post("/discover")
+async def discover_lan_cameras(
+    school_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Quét toàn bộ mạng LAN tìm camera IP (RTSP/ONVIF)."""
+    _check_scope(school_id, current)
     try:
-        station = conn.execute(
-            "SELECT id FROM camera_stations WHERE id=? AND school_id=? AND secret_key=?",
-            (camera_id, school_id, secret_key)
-        ).fetchone()
-        if not station:
-            raise HTTPException(403, "Secret key không hợp lệ.")
+        from edge.net_discovery import discover_cameras, get_local_network_info
+        return {
+            "status": "success",
+            "local_network": get_local_network_info(),
+            "cameras": discover_cameras(timeout_per_ip=0.8),
+        }
+    except Exception as e:
+        log.error(f"[CAM DISCOVERY] Lỗi: {e}")
+        raise HTTPException(500, f"Lỗi khi quét mạng LAN: {str(e)}")
 
-        rows = conn.execute("""
-            SELECT s.id, s.student_code, s.full_name, s.qr_token, s.face_photo_url, c.name as class_name
-            FROM students s
-            LEFT JOIN classes c ON s.class_id = c.id
-            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
-            ORDER BY s.student_code ASC
-        """, (school_id,)).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+
+@router.post("/{camera_id}/test-connection")
+async def test_camera_connection(
+    school_id: int,
+    camera_id: int,
+    req: Optional[TestConnectionRequest] = None,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Kiểm tra chẩn đoán kết nối tức thì tới camera."""
+    _check_scope(school_id, current)
+    target_url = None
+    if req and req.stream_url and req.stream_url.strip():
+        target_url = req.stream_url.strip()
+    else:
+        cam = CameraService.get_camera_by_id(school_id, camera_id)
+        if not cam:
+            raise HTTPException(404, "Không tìm thấy camera.")
+        if cam["stream_type"] == "WEBCAM":
+            return {
+                "status": "success",
+                "message": "Webcam cắm cổng USB cục bộ, hoạt động trực tiếp qua phần cứng máy tính.",
+                "is_webcam": True
+            }
+        target_url = cam["stream_url"]
+
+    try:
+        from edge.net_discovery import check_camera_connection
+        return check_camera_connection(target_url)
+    except Exception as e:
+        raise HTTPException(500, f"Lỗi kiểm tra kết nối: {str(e)}")
+
+
+@router.post("/{camera_id}/auto-fix-ip")
+async def auto_fix_camera_ip(
+    school_id: int,
+    camera_id: int,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+):
+    """Tự động sửa IP camera khi đổi modem Wi-Fi."""
+    _check_scope(school_id, current)
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy camera.")
+    old_url = cam["stream_url"]
+    if cam["stream_type"] != "RTSP" or not str(old_url).startswith("rtsp://"):
+        raise HTTPException(400, "Chỉ áp dụng cho Camera luồng RTSP.")
+
+    from edge.net_discovery import discover_cameras, parse_rtsp_url, check_camera_connection
+    parsed = parse_rtsp_url(old_url)
+    old_ip = parsed["host"]
+
+    curr_test = check_camera_connection(old_url)
+    if curr_test.get("status") == "success":
+        return {
+            "status": "success",
+            "message": f"Camera (IP {old_ip}) đang kết nối rất tốt, không cần sửa đổi.",
+            "camera": cam,
+            "test": curr_test
+        }
+
+    discovered = discover_cameras(timeout_per_ip=0.8)
+    if not discovered:
+        raise HTTPException(404, "Không tìm thấy Camera RTSP nào trong mạng LAN hiện tại.")
+
+    new_ip = discovered[0]["ip"]
+    user_part = f"{parsed['user']}:{parsed['password']}@" if parsed["user"] else ""
+    port_part = f":{parsed['port']}" if parsed["port"] != 554 else ":554"
+    path_part = parsed["path"] if parsed["path"] else "/Streaming/Channels/101"
+    new_url = f"rtsp://{user_part}{new_ip}{port_part}{path_part}"
+
+    CameraService.update_camera(school_id, camera_id, {"stream_url": new_url})
+    new_test = check_camera_connection(new_url)
+
+    return {
+        "status": "success",
+        "message": f"Đã tự động đổi IP camera từ {old_ip} sang {new_ip} thành công!",
+        "old_ip": old_ip,
+        "new_ip": new_ip,
+        "new_url": new_url,
+        "test": new_test
+    }
+
+
+# ─── 4. Video Streaming, Snapshot & WebSocket Live ───────────────────────────
+
+def _authorize_viewer(token: Optional[str], authorization: str, school_id: int):
+    jwt_token = token
+    if not jwt_token and authorization.startswith("Bearer "):
+        jwt_token = authorization.removeprefix("Bearer ").strip()
+
+    claims = decode_access_token(jwt_token) if jwt_token else None
+    if not claims:
+        raise HTTPException(401, "Vui lòng đăng nhập để xem camera.")
+
+    role = claims.get("role", "")
+    allowed = ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR", "TEACHER")
+    if role not in allowed:
+        raise HTTPException(403, "Không có quyền xem trực tiếp camera.")
+    if role not in ("ADMIN", "PLATFORM_ADMIN") and claims.get("school_id") != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
 
 
 @router.get("/{camera_id}/live-stream")
@@ -479,73 +422,22 @@ async def camera_live_stream(
     token: Optional[str] = Query(None),
     authorization: str = Header(default=""),
 ):
-    """
-    Proxy an toàn luồng video MJPEG từ Trạm Camera AI (edge/main.py trên cổng 8080)
-    sang luồng HTTPS của hệ thống Web, tránh hoàn toàn lỗi Mixed Content và cho phép
-    xem video trực tiếp trên cả điện thoại, máy tính bảng từ xa.
-    """
-    jwt_token = token
-    if not jwt_token and authorization.startswith("Bearer "):
-        jwt_token = authorization.removeprefix("Bearer ").strip()
+    """Proxy an toàn luồng MJPEG sang giao thức HTTPS của Web."""
+    _authorize_viewer(token, authorization, school_id)
+    target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
 
-    claims = decode_access_token(jwt_token) if jwt_token else None
-    if not claims:
-        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để xem luồng camera.")
-
-    role = claims.get("role", "")
-    allowed = ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR", "TEACHER")
-    if role not in allowed:
-        raise HTTPException(status_code=403, detail="Bạn không có quyền xem trực tiếp camera.")
-    if role not in ("ADMIN", "PLATFORM_ADMIN") and claims.get("school_id") != school_id:
-        raise HTTPException(status_code=403, detail="Không thuộc trường này.")
-
-    conn = get_db()
-    try:
-        cam = conn.execute(
-            "SELECT stream_type, stream_url FROM camera_stations WHERE id=? AND school_id=?",
-            (camera_id, school_id)
-        ).fetchone()
-        if not cam:
-            cam = conn.execute(
-                "SELECT stream_type, stream_url FROM camera_stations WHERE school_id=? LIMIT 1",
-                (school_id,)
-            ).fetchone()
-    finally:
-        conn.close()
-
-    # Determine stream source URL
-    stream_url = "http://127.0.0.1:8080/stream"
-    if cam:
-        st_url = str(cam["stream_url"] or "").strip()
-        if st_url.startswith("http://") or st_url.startswith("https://"):
-            stream_url = st_url
-
-    # Probe if target stream server is alive
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as probe_client:
-            probe_res = await probe_client.get("http://127.0.0.1:8080/")
-            if probe_res.status_code not in (200, 301, 302):
-                raise HTTPException(status_code=503, detail="Trạm camera AI chưa sẵn sàng.")
-    except (httpx.ConnectError, httpx.TimeoutException):
-        raise HTTPException(status_code=503, detail="Chưa kết nối được trạm camera AI tại cổng 8080. Vui lòng đảm bảo edge/main.py đang chạy.")
-
-    async def stream_generator():
-        client = httpx.AsyncClient(timeout=None)
-        try:
-            async with client.stream("GET", stream_url) as resp:
-                if resp.status_code == 200:
-                    async for chunk in resp.aiter_raw():
-                        yield chunk
-        except Exception as e:
-            log.info(f"Client closed live stream: {e}")
-        finally:
-            await client.aclose()
+    is_ready = await CameraStreamService.probe_camera_port(target_port)
+    if not is_ready:
+        raise HTTPException(
+            503,
+            f"Trạm camera AI #{camera_id} (Cổng {target_port}) đang khởi động hoặc chưa sẵn sàng."
+        )
 
     return StreamingResponse(
-        stream_generator(),
+        CameraStreamService.mjpeg_stream_generator(target_port),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
-            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
             "Pragma": "no-cache",
             "Expires": "0",
             "X-Accel-Buffering": "no",
@@ -553,3 +445,33 @@ async def camera_live_stream(
         }
     )
 
+
+@router.get("/{camera_id}/snapshot")
+async def camera_snapshot(
+    school_id: int,
+    camera_id: int,
+    token: Optional[str] = Query(None),
+    authorization: str = Header(default=""),
+):
+    """Xuất 1 frame ảnh JPEG snapshot tức thời từ camera."""
+    _authorize_viewer(token, authorization, school_id)
+    target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
+    img_bytes = await CameraStreamService.fetch_camera_snapshot(target_port)
+    return Response(
+        content=img_bytes,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+            "Access-Control-Allow-Origin": "*",
+        }
+    )
+
+
+@router.websocket("/{camera_id}/live-ws")
+async def camera_live_ws(
+    websocket: WebSocket,
+    school_id: int,
+    camera_id: int
+):
+    """Truyền phát video qua WebSocket cho thiết bị mạng yếu."""
+    await CameraStreamService.proxy_camera_websocket(websocket, school_id, camera_id)

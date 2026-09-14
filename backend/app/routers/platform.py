@@ -168,27 +168,48 @@ async def platform_delete_school(school_id: int, current: dict = Depends(require
         
         school_name = school["name"]
         
-        # Disable FK momentarily and delete in proper dependency order
+        # Disable foreign keys temporarily and delete in proper dependency order
         conn.execute("PRAGMA foreign_keys=OFF")
+        
+        # 1. Social & Community
+        conn.execute("DELETE FROM post_comments WHERE school_id=? OR post_id IN (SELECT id FROM posts WHERE school_id=?)", (school_id, school_id))
+        conn.execute("DELETE FROM post_likes WHERE post_id IN (SELECT id FROM posts WHERE school_id=?)", (school_id,))
+        conn.execute("DELETE FROM posts WHERE school_id=?", (school_id,))
+        
+        # 2. Security & Face AI
+        conn.execute("DELETE FROM security_alerts WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM student_face_samples WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM biometric_consent_records WHERE school_id=?", (school_id,))
+        
+        # 3. Attendance & Disputes
         conn.execute("DELETE FROM disputes WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM attendance_logs WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM leave_requests WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM discipline_scores WHERE school_id=?", (school_id,))
+        
+        # 4. Infrastructure & Links
         conn.execute("DELETE FROM camera_stations WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM parent_student_links WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM verification_otps WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM students WHERE school_id=?", (school_id,))
         conn.execute("DELETE FROM classes WHERE school_id=?", (school_id,))
-        conn.execute("DELETE FROM users WHERE school_id=?", (school_id,))
+        
+        # 5. Tokens & Users (Bảo vệ tài khoản Master Admin / Platform Admin không bị xóa mất phiên đăng nhập)
+        conn.execute("""
+            DELETE FROM user_refresh_tokens 
+            WHERE user_id IN (SELECT id FROM users WHERE school_id=? AND role NOT IN ('PLATFORM_ADMIN', 'ADMIN'))
+        """, (school_id,))
+        conn.execute("UPDATE users SET school_id=NULL WHERE school_id=? AND role IN ('PLATFORM_ADMIN', 'ADMIN')", (school_id,))
+        conn.execute("DELETE FROM users WHERE school_id=? AND role NOT IN ('PLATFORM_ADMIN', 'ADMIN')", (school_id,))
+        
+        # 6. Delete School itself
         conn.execute("DELETE FROM schools WHERE id=?", (school_id,))
         conn.commit()
         conn.execute("PRAGMA foreign_keys=ON")
         
         return {
             "status": "success",
-            "message": f"Đã xóa vĩnh viễn trường '{school_name}' và toàn bộ dữ liệu liên quan!"
+            "message": f"Đã xóa vĩnh viễn trường '{school_name}' (ID #{school_id}) và toàn bộ dữ liệu liên quan thành công!"
         }
     finally:
         conn.close()
@@ -200,6 +221,10 @@ async def platform_reset_demo_data(current: dict = Depends(require_platform_admi
     conn = get_db()
     try:
         conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("DELETE FROM post_comments")
+        conn.execute("DELETE FROM post_likes")
+        conn.execute("DELETE FROM posts")
+        conn.execute("DELETE FROM security_alerts")
         conn.execute("DELETE FROM student_face_samples")
         conn.execute("DELETE FROM biometric_consent_records")
         conn.execute("DELETE FROM disputes")
@@ -211,7 +236,9 @@ async def platform_reset_demo_data(current: dict = Depends(require_platform_admi
         conn.execute("DELETE FROM verification_otps")
         conn.execute("DELETE FROM students")
         conn.execute("DELETE FROM classes")
-        conn.execute("DELETE FROM users WHERE role != 'PLATFORM_ADMIN'")
+        conn.execute("DELETE FROM user_refresh_tokens WHERE user_id IN (SELECT id FROM users WHERE role NOT IN ('PLATFORM_ADMIN', 'ADMIN'))")
+        conn.execute("UPDATE users SET school_id=NULL WHERE role IN ('PLATFORM_ADMIN', 'ADMIN')")
+        conn.execute("DELETE FROM users WHERE role NOT IN ('PLATFORM_ADMIN', 'ADMIN')")
         conn.execute("DELETE FROM schools")
         conn.commit()
         conn.execute("PRAGMA foreign_keys=ON")

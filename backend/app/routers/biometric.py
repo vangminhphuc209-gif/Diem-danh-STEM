@@ -211,6 +211,7 @@ async def upload_biometric_samples(
         best_center_url = None
         best_left_path = None
         best_right_path = None
+        best_tilt_path = None
         min_yaw_diff = 999.0
 
         for s in req.samples:

@@ -187,6 +187,9 @@ def init_db():
         secret_key      TEXT UNIQUE NOT NULL,
         status          TEXT DEFAULT 'OFFLINE',   -- ONLINE | OFFLINE | ERROR
         uniform_check   INTEGER DEFAULT 1,        -- 1 = Bật nhận diện trang phục | 0 = Tắt
+        direction       TEXT DEFAULT 'IN',        -- IN | OUT | BIDIRECTIONAL
+        public_stream_url TEXT,                   -- HTTPS public stream link via Tailscale Funnel
+        tailscale_enabled INTEGER DEFAULT 1,      -- 1 = Tự động xuất bản Tailscale HTTPS
         last_ping_at    TEXT,
         created_at      TEXT DEFAULT (datetime('now','localtime'))
     );
@@ -200,12 +203,14 @@ def init_db():
         school_id           INTEGER NOT NULL REFERENCES schools(id),
         timestamp           TEXT NOT NULL,
         date_only           TEXT NOT NULL,     -- "2025-09-01" for daily grouping
+        direction           TEXT DEFAULT 'IN', -- IN (Check-in / Vào) | OUT (Check-out / Ra)
         check_type          TEXT DEFAULT 'FACE_AI',   -- FACE_AI|QR_SCAN|MANUAL
         status              TEXT DEFAULT 'ON_TIME',   -- ON_TIME|LATE|ABSENT|EXCUSED
         uniform_status      TEXT DEFAULT 'UNKNOWN',   -- OK|VIOLATION|UNKNOWN
         spoof_status        TEXT DEFAULT 'SKIPPED',   -- PASSED|FAILED|SKIPPED
         confidence_score    REAL DEFAULT 0.0,
         proof_image_url     TEXT,
+        violation_details   TEXT,
         is_disputed         INTEGER DEFAULT 0,
         created_at          TEXT DEFAULT (datetime('now','localtime'))
     );
@@ -344,6 +349,21 @@ def init_db():
         content     TEXT NOT NULL,
         created_at  TEXT DEFAULT (datetime('now','localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS security_alerts (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id           INTEGER NOT NULL REFERENCES schools(id),
+        camera_station_id   INTEGER REFERENCES camera_stations(id),
+        alert_type          TEXT DEFAULT 'STRANGER',
+        title               TEXT NOT NULL,
+        description         TEXT,
+        direction           TEXT DEFAULT 'IN',
+        proof_image_url     TEXT,
+        timestamp           TEXT NOT NULL,
+        date_only           TEXT NOT NULL,
+        status              TEXT DEFAULT 'UNRESOLVED',
+        created_at          TEXT DEFAULT (datetime('now','localtime'))
+    );
     """)
 
     # ── Performance Indexes (safe to run multiple times) ─────────────────────
@@ -351,7 +371,10 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_att_school_date ON attendance_logs (school_id, date_only)",
         "CREATE INDEX IF NOT EXISTS idx_att_student     ON attendance_logs (student_id)",
         "CREATE INDEX IF NOT EXISTS idx_att_timestamp   ON attendance_logs (timestamp DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_att_direction   ON attendance_logs (school_id, date_only, direction)",
         "CREATE INDEX IF NOT EXISTS idx_cam_school      ON camera_stations (school_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sec_school_date ON security_alerts (school_id, date_only)",
+        "CREATE INDEX IF NOT EXISTS idx_sec_type        ON security_alerts (school_id, alert_type)",
         "CREATE INDEX IF NOT EXISTS idx_stu_school      ON students (school_id, is_deleted)",
         "CREATE INDEX IF NOT EXISTS idx_stu_code        ON students (school_id, student_code)",
         "CREATE INDEX IF NOT EXISTS idx_usr_school      ON users (school_id, username)",
@@ -381,10 +404,14 @@ def init_db():
         "ALTER TABLE biometric_consent_records ADD COLUMN consent_version TEXT DEFAULT '1.0'",
         "ALTER TABLE biometric_consent_records ADD COLUMN user_agent TEXT",
         "ALTER TABLE attendance_logs ADD COLUMN violation_details TEXT",
+        "ALTER TABLE attendance_logs ADD COLUMN direction TEXT DEFAULT 'IN'",
+        "ALTER TABLE camera_stations ADD COLUMN direction TEXT DEFAULT 'IN'",
         "ALTER TABLE posts ADD COLUMN class_id INTEGER REFERENCES classes(id)",
         "ALTER TABLE posts ADD COLUMN category TEXT DEFAULT 'DISCUSSION'",
         "ALTER TABLE posts ADD COLUMN is_pinned INTEGER DEFAULT 0",
         "ALTER TABLE camera_stations ADD COLUMN uniform_check INTEGER DEFAULT 1",
+        "ALTER TABLE camera_stations ADD COLUMN public_stream_url TEXT",
+        "ALTER TABLE camera_stations ADD COLUMN tailscale_enabled INTEGER DEFAULT 1",
     ]:
         try:
             conn.execute(col_sql)

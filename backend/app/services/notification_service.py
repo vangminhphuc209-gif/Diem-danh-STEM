@@ -89,10 +89,12 @@ async def notify_parent_attendance(
     student_name: str,
     parent_phone: str,
     check_time: str,
-    status: str = "ON_TIME"
+    status: str = "ON_TIME",
+    direction: str = "IN"
 ) -> None:
     """Gui thong bao diem danh toi phu huynh qua Zalo ZNS."""
-    status_text = {"ON_TIME": "dung gio v", "LATE": "tre !", "ABSENT": "vang mat x"}.get(status, status)
-    message = f"[STEM] {student_name} da diem danh {status_text} luc {check_time}."
+    dir_label = "vào cổng trường" if direction.upper() == "IN" else "ra khỏi cổng trường"
+    status_text = {"ON_TIME": "đúng giờ", "LATE": "trễ/vi phạm", "ABSENT": "vắng mặt"}.get(status, status)
+    message = f"[STEM] Học sinh {student_name} đã {dir_label} lúc {check_time} ({status_text})."
     await send_zalo_zns(parent_phone, message)
-    log.info(f"[NOTIFY] Da gui thong bao toi {parent_phone} cho hoc sinh {student_name} ({status})")
+    log.info(f"[NOTIFY] Da gui thong bao toi {parent_phone} cho hoc sinh {student_name} ({direction} - {status})")

@@ -60,7 +60,7 @@ has_wildcard = "*" in CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o for o in CORS_ORIGINS if o != "*"] if has_wildcard else CORS_ORIGINS,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.trycloudflare\.com)(:\d+)?$" if (has_wildcard or APP_DEBUG) else None,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.trycloudflare\.com|.*\.ts\.net)(:\d+)?$" if (has_wildcard or APP_DEBUG) else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

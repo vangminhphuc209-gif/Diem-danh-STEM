@@ -19,10 +19,14 @@ else
 fi
 
 echo "============================================================"
-echo "📷 ĐANG KHỞI ĐỘNG TRẠM CAMERA AI ĐIỂM DANH STEM..."
+echo "📷 ĐANG KHỞI ĐỘNG HỆ THỐNG ĐA CAMERA AI ĐIỂM DANH STEM..."
 echo "============================================================"
-echo "💡 Nhấn phím 'Q' trên cửa sổ camera để đóng."
-echo "🌐 Luồng xem trực tiếp qua mạng: http://localhost:8080"
+echo "🌐 Tự động nạp cấu hình và đồng bộ toàn bộ camera từ Dashboard."
+echo "💡 Nhấn Ctrl+C để dừng toàn bộ hệ thống camera an toàn."
 echo "============================================================"
 
-$PYTHON main.py "$@"
+if [ "$#" -gt 0 ]; then
+    $PYTHON main.py "$@"
+else
+    $PYTHON supervisor.py "$@"
+fi

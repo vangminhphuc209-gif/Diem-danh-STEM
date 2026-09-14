@@ -28,12 +28,18 @@ from pathlib import Path
 from datetime import datetime
 import json
 
-# ──────────────────────────────────────────────────────────────────────
 # CẤU HÌNH
 # ──────────────────────────────────────────────────────────────────────
 BASE_DIR   = Path(__file__).parent
-PICDEMO    = BASE_DIR / "data" / "uniform_picdemo"
-REPORT_OUT = BASE_DIR / "data" / "audit_report.txt"
+_CANDIDATES = [
+    BASE_DIR.parents[1] / "backend" / "data",
+    BASE_DIR.parent / "data",
+    BASE_DIR / "data",
+    BASE_DIR.parents[1] / "data",
+]
+DATA_DIR   = next((d for d in _CANDIDATES if (d / "uniform_picdemo").exists()), BASE_DIR / "data")
+PICDEMO    = DATA_DIR / "uniform_picdemo"
+REPORT_OUT = DATA_DIR / "audit_report.txt"
 
 SUPPORTED_EXT   = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 MIN_IMAGE_SIZE  = 32          # px — ảnh nhỏ hơn coi là lỗi
@@ -256,7 +262,7 @@ def audit_dataset(show_samples: bool = False) -> dict:
     log(f"\n  📄 Báo cáo đã lưu tại: {REPORT_OUT}")
 
     # ── LƯU STATS JSON ──
-    stats_path = BASE_DIR / "data" / "audit_stats.json"
+    stats_path = DATA_DIR / "audit_stats.json"
     safe_stats = {}
     for label, info in stats.items():
         safe_stats[label] = {

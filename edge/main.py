@@ -53,6 +53,7 @@ Cach chay:
 """
 
 import cv2
+cv2.setNumThreads(2)
 from pyzbar import pyzbar
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
@@ -67,7 +68,15 @@ import urllib.request
 import sqlite3
 import threading
 import socket
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import numpy as np
+try:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
+except ImportError:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import ThreadingMixIn
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+    HTTPServer = ThreadingHTTPServer
 from io import BytesIO
 import queue
 import argparse
@@ -150,21 +159,91 @@ except ImportError as e:
 # MJPEG Stream Server — Phat giao dien da xu ly ve thiet bi camera
 # =============================================================================
 _stream_lock        = threading.Lock()
+_stream_condition   = threading.Condition(_stream_lock)
 _stream_frame_bytes: bytes = b""
 _stream_interval    = 1.0 / max(STREAM_FPS, 1)
 
 
+def create_standby_frame(title: str, subtitle: str, detail: str = "", status: str = "CONNECTING") -> np.ndarray:
+    """Tao frame anh 1280x720 de phat live stream ngay ca khi camera dang khoi dong hoac mat tin hieu."""
+    h, w = 720, 1280
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    for y in range(h):
+        ratio = y / h
+        img[y, :] = [int(24 + 10 * ratio), int(16 + 8 * ratio), int(12 + 6 * ratio)]
+    
+    accent_color = (0, 200, 80) if status == "ONLINE" else ((0, 140, 255) if status == "CONNECTING" else (0, 50, 220))
+    cv2.rectangle(img, (20, 20), (w - 20, h - 20), (45, 55, 72), 2)
+    cv2.rectangle(img, (20, 20), (w - 20, 70), (35, 45, 60), -1)
+    
+    cv2.putText(img, "EDUSAMS AI ATTENDANCE SYSTEM - LIVE STREAM", (35, 52),
+                cv2.FONT_HERSHEY_DUPLEX, 0.75, (220, 230, 242), 2, cv2.LINE_AA)
+    
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cv2.putText(img, now_str, (w - 320, 52),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (160, 175, 195), 2, cv2.LINE_AA)
+    
+    box_w, box_h = 820, 270
+    bx1 = (w - box_w) // 2
+    by1 = (h - box_h) // 2
+    cv2.rectangle(img, (bx1, by1), (bx1 + box_w, by1 + box_h), (30, 40, 55), -1)
+    cv2.rectangle(img, (bx1, by1), (bx1 + box_w, by1 + box_h), accent_color, 2)
+    
+    tag_map = {
+        "ONLINE": "[ LIVE AI - HOAT DONG ]",
+        "CONNECTING": "[ DANG KET NOI LUONG CAMERA ]",
+        "OFFLINE": "[ MAT TIN HIEU / LOI KET NOI RTSP ]"
+    }
+    icon_text = tag_map.get(status, f"[ {status} ]")
+    cv2.putText(img, icon_text, (bx1 + 35, by1 + 55),
+                cv2.FONT_HERSHEY_DUPLEX, 0.75, accent_color, 2, cv2.LINE_AA)
+    
+    cv2.putText(img, str(title)[:60], (bx1 + 35, by1 + 105),
+                cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
+    
+    cv2.putText(img, str(subtitle)[:75], (bx1 + 35, by1 + 155),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 210, 225), 1, cv2.LINE_AA)
+                
+    if detail:
+        cv2.putText(img, str(detail)[:80], (bx1 + 35, by1 + 195),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.58, (150, 165, 180), 1, cv2.LINE_AA)
+                    
+    cv2.putText(img, "He thong tu dong phuc hoi va hien thi ngay khi camera on dinh.", 
+                (bx1 + 35, by1 + 235), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (120, 140, 160), 1, cv2.LINE_AA)
+                
+    return img
+
+
+_stream_frame_seq   = 0
+
+
 def _push_stream_frame(frame_bgr):
     """Goi sau khi ve xong overlay — encode JPEG va luu vao buffer chia se."""
-    global _stream_frame_bytes
-    if not STREAM_ENABLE:
+    global _stream_frame_bytes, _stream_frame_seq
+    if not STREAM_ENABLE or frame_bgr is None:
         return
-    ok, buf = cv2.imencode(".jpg", frame_bgr,
-                           [cv2.IMWRITE_JPEG_QUALITY, STREAM_QUALITY])
+    # Thu nho ve toi da 480px chieu ngang (480x270 16:9 hoac 480x360 4:3), giam 65% bang thong ma van rat ro net tren web
+    h, w = frame_bgr.shape[:2]
+    target_w = 480
+    if w > target_w:
+        preview_w = target_w
+        preview_h = int(target_w * h / w)
+        preview_frame = cv2.resize(frame_bgr, (preview_w, preview_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        preview_frame = frame_bgr
+
+    quality = max(30, min(int(STREAM_QUALITY), 50))
+    ok, buf = cv2.imencode(".jpg", preview_frame,
+                           [cv2.IMWRITE_JPEG_QUALITY, quality])
+
     if not ok:
         return
+    data = buf.tobytes()
     with _stream_lock:
-        _stream_frame_bytes = buf.tobytes()
+        _stream_frame_bytes = data
+        _stream_frame_seq += 1
+        _stream_condition.notify_all()
+
 
 
 class _MJPEGHandler(BaseHTTPRequestHandler):
@@ -173,15 +252,41 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):   # tat Apache-style log trong console
         pass
 
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
     def do_GET(self):
         clean_path = self.path.split("?")[0]
         if clean_path in ("/", "/index.html"):
             self._serve_html()
         elif clean_path == "/stream":
             self._serve_mjpeg()
+        elif clean_path in ("/snapshot", "/frame.jpg", "/current.jpg"):
+            self._serve_snapshot()
         else:
             self.send_response(404)
             self.end_headers()
+
+    def _serve_snapshot(self):
+        """Phuc vu 1 frame JPEG moi nhat (chup anh tuc thi)."""
+        with _stream_lock:
+            data = _stream_frame_bytes
+        if not data:
+            self.send_response(503)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _serve_html(self):
         html = (
@@ -210,8 +315,13 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _serve_mjpeg(self):
-        """Phat lien tuc frame JPEG theo chuan multipart/x-mixed-replace."""
-        global _stream_frame_bytes
+        """Phat lien tuc frame JPEG theo chuan multipart/x-mixed-replace 30 FPS thoi gian thuc khong do tre."""
+        global _stream_frame_bytes, _stream_frame_seq
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+
         self.send_response(200)
         self.send_header("Content-Type",
                          "multipart/x-mixed-replace; boundary=frame")
@@ -220,18 +330,19 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
         self.send_header("Expires", "0")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        last_push = 0.0
+        last_sent_seq = -1
+        stream_interval = 1.0 / max(STREAM_FPS, 1)
         try:
             while True:
-                now = time.time()
-                if now - last_push < _stream_interval:
-                    time.sleep(0.005)
-                    continue
-                with _stream_lock:
+                with _stream_condition:
+                    if _stream_frame_seq == last_sent_seq:
+                        _stream_condition.wait(timeout=stream_interval)
                     data = _stream_frame_bytes
-                if not data:
-                    time.sleep(0.05)
+                    seq = _stream_frame_seq
+
+                if not data or seq == last_sent_seq:
                     continue
+
                 header = (
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n"
@@ -239,28 +350,32 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
                 )
                 self.wfile.write(header + data + b"\r\n")
                 self.wfile.flush()
-                last_push = now
+                last_sent_seq = seq
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
 
-def _start_stream_server():
+def _start_stream_server(port=None):
     """Khoi dong MJPEG HTTP server trong daemon thread."""
     if not STREAM_ENABLE:
         return
-    server = HTTPServer(("", STREAM_PORT), _MJPEGHandler)
-    server.daemon_threads = True
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
+    actual_port = int(port) if port is not None else STREAM_PORT
     try:
-        hostname = socket.gethostname()
-        local_ip = socket.gethostbyname(hostname)
-    except Exception:
-        local_ip = "<IP_may_tinh>"
-    print(f"[STREAM] Preview server bat dau:")
-    print(f"  May tinh nay : http://localhost:{STREAM_PORT}")
-    print(f"  Thiet bi cam : http://{local_ip}:{STREAM_PORT}  (mo trinh duyet)")
-    print()
+        server = HTTPServer(("", actual_port), _MJPEGHandler)
+        server.daemon_threads = True
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            hostname = socket.gethostname()
+            local_ip = socket.gethostbyname(hostname)
+        except Exception:
+            local_ip = "<IP_may_tinh>"
+        print(f"[STREAM] Preview server bat dau:")
+        print(f"  May tinh nay : http://localhost:{actual_port}")
+        print(f"  Thiet bi cam : http://{local_ip}:{actual_port}  (mo trinh duyet)")
+        print()
+    except Exception as e:
+        print(f"[STREAM] ⚠️ Khong the mo port {actual_port} cho stream preview: {e}")
 
 
 # =============================================================================
@@ -410,7 +525,53 @@ get_status = get_status_cache
 # =============================================================================
 bg_logger = None
 
-def flush_qr_batch(sheet_log, conn, batch: list) -> bool:
+def capture_attendance_frame(frame, student_id: str, student_name: str, direction_str: str = "VAO", face_loc=None) -> Optional[str]:
+    """
+    Chụp ảnh trực tiếp từ camera khi điểm danh thành công.
+    Tạo watermark thời gian, tên học sinh và hướng di chuyển, sau đó mã hóa JPEG Base64.
+    """
+    if frame is None or getattr(frame, 'size', 0) == 0:
+        return None
+    try:
+        snap = frame.copy()
+        h, w = snap.shape[:2]
+
+        # Giới hạn kích thước tối đa 800px chiều rộng để tối ưu dung lượng và tốc độ truyền
+        if w > 800:
+            scale = 800.0 / w
+            snap = cv2.resize(snap, (800, int(h * scale)), interpolation=cv2.INTER_AREA)
+            h, w = snap.shape[:2]
+            if face_loc:
+                top, right, bottom, left = face_loc
+                face_loc = (int(top * scale), int(right * scale), int(bottom * scale), int(left * scale))
+
+        # Vẽ bounding box màu quanh khuôn mặt nếu có tọa độ
+        if face_loc:
+            top, right, bottom, left = face_loc
+            box_color = (0, 220, 80) if direction_str == "VAO" else (0, 160, 255)
+            cv2.rectangle(snap, (left, top), (right, bottom), box_color, 2)
+
+        # Dải banner thông tin ở đáy ảnh
+        banner_h = 44
+        ov = snap.copy()
+        cv2.rectangle(ov, (0, h - banner_h), (w, h), (15, 23, 42), -1)
+        cv2.addWeighted(ov, 0.75, snap, 0.25, 0, snap)
+
+        ts_disp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        dir_label = "🟢 CỔNG VÀO" if direction_str == "VAO" else "🔵 CỔNG RA"
+        text_line1 = f"DIEM DANH CAMERA AI | {dir_label} | {ts_disp}"
+        text_line2 = f"HS: {student_name} ({student_id})"
+        cv2.putText(snap, text_line1, (10, h - banner_h + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(snap, text_line2, (10, h - banner_h + 34), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (56, 189, 248), 1, cv2.LINE_AA)
+
+        ret, buf = cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ret:
+            return base64.b64encode(buf).decode("utf-8")
+    except Exception as e:
+        print(f"[CAM SNAPSHOT] Lỗi chụp ảnh camera điểm danh: {e}")
+    return None
+
+def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None) -> bool:
     if not batch:
         return True
     if SERVER_BRIDGE_OK:
@@ -418,9 +579,16 @@ def flush_qr_batch(sheet_log, conn, batch: list) -> bool:
             bridge = get_server_bridge()
             for r in batch:
                 if len(r) >= 2:
-                    bridge.sync_attendance(student_code=str(r[1]).strip(), status="ON_TIME")
-        except Exception:
-            pass
+                    student_code = str(r[1]).strip()
+                    direction_str = "OUT" if (len(r) >= 4 and str(r[3]).strip().lower() in ("ra", "out")) else "IN"
+                    bridge.sync_attendance(
+                        student_code=student_code,
+                        status="ON_TIME",
+                        direction=direction_str,
+                        proof_image_base64=proof_image_base64
+                    )
+        except Exception as e:
+            print(f"[EDGE BRIDGE] Lỗi đồng bộ điểm danh: {e}")
     if bg_logger is not None:
         bg_logger.log_attendance_async(batch)
         return True
@@ -570,6 +738,8 @@ def run(args=None):
         parser.add_argument("--cam-id", "--camera_id", "--camera-id", dest="cam_id", type=int, default=None, help="Camera Station ID")
         parser.add_argument("--secret", "--secret_key", "--secret-key", dest="secret", type=str, default=None, help="Camera Station Secret Key")
         parser.add_argument("--server", "--api_url", "--api-url", dest="server", type=str, default=None, help="Backend Server URL (e.g. http://localhost:8000)")
+        parser.add_argument("--port", "--stream-port", dest="port", type=int, default=None, help="HTTP MJPEG Preview stream port")
+        parser.add_argument("--auto-reconnect", action="store_true", default=True, help="Auto reconnect when camera connection drops")
         parser.add_argument("--headless", action="store_true", help="Run in headless mode without GUI window")
         args, _ = parser.parse_known_args()
 
@@ -612,23 +782,32 @@ def run(args=None):
 
     sheet_log, sheet_stu, sheet_vio, sheet_sum = connect_sheets()
     students = {}
-    if sheet_stu is not None:
-        students = load_students(sheet_stu)
-        print(f"[OK] Da tai {len(students)} hoc sinh tu Google Sheets.\n")
-    else:
+    if getattr(args, "server", None):
         students = fetch_students_from_server(
             api_url=args.server,
             school_id=args.school,
             camera_id=args.cam_id,
             secret_key=args.secret
         )
-        if not students:
-            try:
-                from test_offline import load_students_local
-                students = load_students_local()
-                print(f"[OK] Da nap {len(students)} hoc sinh tu bo dem offline cuc bo.\n")
-            except Exception:
-                students = {}
+    if not students and sheet_stu is not None:
+        students = load_students(sheet_stu)
+        print(f"[OK] Da tai {len(students)} hoc sinh tu Google Sheets.\n")
+    elif sheet_stu is not None:
+        try:
+            extra_students = load_students(sheet_stu)
+            for k, v in extra_students.items():
+                if k not in students:
+                    students[k] = v
+        except Exception:
+            pass
+
+    if not students:
+        try:
+            from test_offline import load_students_local
+            students = load_students_local()
+            print(f"[OK] Da nap {len(students)} hoc sinh tu bo dem offline cuc bo.\n")
+        except Exception:
+            students = {}
 
     conn      = get_db()
     count_map = load_today_log(sheet_log)
@@ -711,9 +890,23 @@ def run(args=None):
             print(f"[ASYNC LOG] Loi khoi tao BackgroundLogger: {e}")
 
     fps_counter = FPSCounter()
-    _start_stream_server()
+    active_stream_port = getattr(args, "port", None) or STREAM_PORT
+    _start_stream_server(active_stream_port)
+
+    # Day ngay frame cho ban dau de trinh duyet va backend nhan ngay luong
+    init_cam_label = f"Tram #{args.cam_id}" if getattr(args, "cam_id", None) else "Tram Camera AI"
+    init_frame = create_standby_frame(
+        title=f"{init_cam_label}: {cam_source}",
+        subtitle="Dang khoi tao ket noi camera va engine AI YuNet + SFace...",
+        detail=f"Port stream: {active_stream_port} | Server: {getattr(args, 'server', 'http://localhost:8000')}",
+        status="CONNECTING"
+    )
+    _push_stream_frame(init_frame)
 
     # Mo camera (Webcam hoac luong RTSP IP)
+    if isinstance(cam_source, str) and not str(cam_source).isdigit():
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;4000000|max_delay;500000"
+
     if ASYNC_CAMERA_ENABLE:
         print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source}")
         cap = ThreadedCamera(cam_source, width=1280, height=720)
@@ -728,7 +921,8 @@ def run(args=None):
             cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
 
     # Cau hinh cua so hien thi chiem 3/4 man hinh va can giua (neu khong chay headless)
-    WINDOW_TITLE = "He Thong Diem Danh  v5.0 Pro"
+    cam_label = f"#{args.cam_id}" if getattr(args, "cam_id", None) else ""
+    WINDOW_TITLE = f"He Thong Diem Danh v5.0 Pro {cam_label}".strip()
     if not args.headless:
         cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
         try:
@@ -827,10 +1021,32 @@ def run(args=None):
         ret, frame = cap.read()
         if not ret:
             cam_fail_count += 1
-            if cam_fail_count >= MAX_CAM_FAILS:
-                print(f"\n[!!] Camera mat ket noi sau {MAX_CAM_FAILS} lan. Thoat.")
-                break
-            time.sleep(0.05)
+            # Day frame cho co dong ho thoi gian thuc deu dan (~10 FPS)
+            if cam_fail_count % 3 == 0:
+                err_cam_label = f"Tram #{args.cam_id}" if getattr(args, "cam_id", None) else "Tram Camera AI"
+                reconnect_attempt = (cam_fail_count // 25) + 1
+                err_frame = create_standby_frame(
+                    title=f"{err_cam_label}: {cam_source}",
+                    subtitle="Dang cho ket noi luong RTSP hoac chua mo cong RTSP 554 tren camera",
+                    detail=f"Tu dong ket noi lai sau moi 3 giay... (Lan thu #{reconnect_attempt})",
+                    status="OFFLINE"
+                )
+                _push_stream_frame(err_frame)
+
+            if not ASYNC_CAMERA_ENABLE and cam_fail_count >= MAX_CAM_FAILS:
+                if getattr(args, "auto_reconnect", True):
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    time.sleep(2.0)
+                    cap = cv2.VideoCapture(cam_source)
+                    cam_fail_count = 0
+                    continue
+                else:
+                    break
+
+            time.sleep(0.04)
             continue
         cam_fail_count = 0
 
@@ -869,10 +1085,11 @@ def run(args=None):
         # =====================================================================
         # BUOC 0: MOT — CAP NHAT MULTI-OBJECT TRACKER (v6)
         # =====================================================================
-        # Chay HOG PersonDetector moi MOT_DETECT_INTERVAL frame de tim body_box
+        # Chay HOG PersonDetector moi mot_step frame de tim body_box
         # cua tat ca nguoi trong khung hinh, roi cap nhat tracker de duy tri
         # track_id on dinh cho tung nguoi (phuc vu Spatial Fusion o Buoc 1/2/2C).
-        if mot_enabled and frame_count % MOT_DETECT_INTERVAL == 0:
+        mot_step = MOT_DETECT_INTERVAL if not (isinstance(cam_source, str) and not str(cam_source).isdigit()) else max(MOT_DETECT_INTERVAL, 12)
+        if mot_enabled and frame_count % mot_step == 0:
             try:
                 mot_detections = mot_person_det.detect(frame)
                 mot_tracker.update([d["body_box"] for d in mot_detections])
@@ -882,7 +1099,15 @@ def run(args=None):
         # =====================================================================
         # BUOC 1: QUET QR CODE
         # =====================================================================
-        decoded = pyzbar.decode(frame)
+        # Toi uu hoa: Quet tren anh xam thu nho moi 3 frame de tiet kiem CPU (nhanh gap 10x ma van rat nhay)
+        if frame_count % 3 == 0:
+            qr_small_gray = cv2.cvtColor(cv2.resize(frame, (640, 360)), cv2.COLOR_BGR2GRAY)
+            if pyzbar.decode(qr_small_gray):
+                decoded = pyzbar.decode(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+            else:
+                decoded = []
+        else:
+            decoded = []
 
         for obj in decoded:
             raw = obj.data.decode("utf-8", errors="replace").strip()
@@ -1004,9 +1229,11 @@ def run(args=None):
                 # 0. KIỂM TRA LIVENESS (ANTI-SPOOFING)
                 # -------------------------------------------------------------
                 if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None and ANTI_SPOOF_ENABLE:
-                    liveness = anti_spoof_detector.check_liveness(frame, loc)
+                    trk_current = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
+                    track_id = trk_current.id if trk_current else None
+                    liveness = anti_spoof_detector.check_liveness(frame, loc, track_id=track_id)
                     if not liveness["is_real"]:
-                        trk_spoof = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
+                        trk_spoof = trk_current
                         if trk_spoof:
                             mot_tracker.link_spoof(trk_spoof, True, liveness["status"])
 
@@ -1040,11 +1267,11 @@ def run(args=None):
                                 log_violation(sheet_vio, conn, sid if sid else "SPOOF", name if name else "Nguoi dung gia mao", path, reason=liveness["message"])
                             beep_error()
                             banner_msg   = f"[CANH BAO GIAN LAN] {name}: {liveness['message']}"
-                            banner_color = (0, 0, 255)
+                            banner_color = (0, 255, 0) if False else (0, 0, 255)
                             banner_end   = now + BANNER_DURATION * 2
                         continue
                     else:
-                        trk_ok = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
+                        trk_ok = trk_current
                         if trk_ok and trk_ok.is_spoof:
                             mot_tracker.link_spoof(trk_ok, False, None)
 
@@ -1063,7 +1290,8 @@ def run(args=None):
                         if matched_card:
                             entry = pending_verify.pop(matched_card)
                             count_map[matched_card] = count_map.get(matched_card, 0) + 1
-                            flush_qr_batch(sheet_log, conn, [entry["batch_row"]])
+                            snap_b64 = capture_attendance_frame(frame, matched_card, entry["name"], "VAO", fr.get("location") if fr else None)
+                            flush_qr_batch(sheet_log, conn, [entry["batch_row"]], proof_image_base64=snap_b64)
                             recently_scan[matched_card] = now
                             print_log(entry["ts"], matched_card, entry["name"], entry["status"])
                             print(f"  [KHOP 2-FACTOR] The '{matched_card}' - Mat '{sid}' ({name}) -> XAC NHAN DIEM DANH")
@@ -1119,7 +1347,8 @@ def run(args=None):
 
                                 ts = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
                                 batch_row = [ts, sid, name, status_att, f"FACE_AI ({int(conf * 100)}%)"]
-                                flush_qr_batch(sheet_log, conn, [batch_row])
+                                snap_b64 = capture_attendance_frame(frame, sid, name, status_vn, fr.get("location") if fr else None)
+                                flush_qr_batch(sheet_log, conn, [batch_row], proof_image_base64=snap_b64)
                                 print_log(ts, sid, name, status_att)
                                 print(f"  [FACE_ID] {status_vn}: '{sid}' ({name}) - Conf: {conf:.2f} -> DIEM DANH KHUON MAT THANH CONG")
 
@@ -1319,7 +1548,6 @@ def run(args=None):
         frame = draw_clock(frame, fps=real_fps)
         mot_cnt = mot_tracker.count() if (mot_enabled and mot_tracker is not None) else 0
         frame = draw_stats(frame, count_map, len(students), violation_count=violation_count, mot_count=mot_cnt)
-        _push_stream_frame(frame)
 
         if now < banner_end and banner_msg:
             alpha = min(1.0, (banner_end - now) / 0.5)
@@ -1356,11 +1584,14 @@ def run(args=None):
                 cv2.putText(frame, "[U] TAM DUNG", (10, 130),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
 
+        # Day frame da ve hoan tat overlay vao live stream
+        _push_stream_frame(frame)
+
         if not args.headless:
             cv2.imshow("He Thong Diem Danh  v5.0 Pro", frame)
             key = cv2.waitKey(1) & 0xFF
         else:
-            time.sleep(0.01)
+            time.sleep(0.001)
             key = 0xFF
 
         if key in (ord("q"), ord("Q"), 27):

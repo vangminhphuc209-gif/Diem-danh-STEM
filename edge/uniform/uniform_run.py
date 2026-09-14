@@ -74,10 +74,17 @@ def main():
 
     # ==================== BƯỚC 1: KIỂM TRA DATASET ====================
     print("[ BƯỚC 1 ] Kiểm tra dataset...")
-    dataset_dir = BASE_DIR / "data" / "uniform_dataset"
-    source_dir  = BASE_DIR / "data" / "uniform_picdemo"
+    _DATA_CANDIDATES = [
+        BASE_DIR / "data",
+        BASE_DIR.parent / "data",
+        BASE_DIR.parents[1] / "backend" / "data",
+        BASE_DIR.parents[1] / "data",
+    ]
+    data_dir = next((d for d in _DATA_CANDIDATES if (d / "uniform_dataset_v2").exists() or (d / "uniform_dataset").exists() or (d / "uniform_picdemo").exists()), BASE_DIR / "data")
+    dataset_dir = data_dir / "uniform_dataset_v2" if (data_dir / "uniform_dataset_v2").exists() else data_dir / "uniform_dataset"
+    source_dir  = data_dir / "uniform_picdemo"
 
-    if not source_dir.exists():
+    if not source_dir.exists() and not dataset_dir.exists():
         print(f"[LỖI] Không tìm thấy thư mục ảnh gốc: {source_dir}")
         print("      Hãy đảm bảo ảnh đã được đặt vào đúng thư mục.")
         return
@@ -98,9 +105,11 @@ def main():
 
     # ==================== BƯỚC 2: KIỂM TRA MODEL ====================
     print("\n[ BƯỚC 2 ] Kiểm tra model AI...")
-    model_path = BASE_DIR / "data" / "uniform_model.tflite"
+    model_path = next((d / "uniform_model_v2.tflite" for d in _DATA_CANDIDATES if (d / "uniform_model_v2.tflite").exists()), None)
+    if model_path is None:
+        model_path = next((d / "uniform_model.tflite" for d in _DATA_CANDIDATES if (d / "uniform_model.tflite").exists()), None)
 
-    if not model_path.exists():
+    if model_path is None or not model_path.exists():
         print("[INFO] Model chưa được training.")
         train_now = input("Bắt đầu training ngay bây giờ? (y/n): ").strip().lower()
         if train_now == "y":
@@ -111,7 +120,7 @@ def main():
             return
     else:
         size_mb = model_path.stat().st_size / (1024 * 1024)
-        print(f"[OK] Model đã sẵn sàng: {model_path.name} ({size_mb:.1f} MB)")
+        print(f"[OK] Model đã sẵn sàng: {model_path.name} ({size_mb:.1f} MB tại {model_path})")
 
     # ==================== BƯỚC 3: CHỌN CHẾ ĐỘ CHẠY ====================
     print("\n[ BƯỚC 3 ] Chọn chế độ chạy:")
