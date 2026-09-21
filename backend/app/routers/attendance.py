@@ -281,33 +281,46 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
                 st_name = dict(station).get("name") or "Cổng trường"
                 alert_desc = f"Phát hiện người lạ ({'Lượt ra về' if eff_direction == 'OUT' else 'Lượt vào cổng'}) tại trạm {st_name} lúc {time_only}"
                 
-                # Chống lặp cảnh báo người lạ liên tục trong 10 giây
+                # Chống lặp cảnh báo người lạ liên tục trong 6 giây tại cùng một trạm camera
                 recent_alert = conn.execute("""
-                    SELECT id FROM security_alerts 
+                    SELECT id, timestamp FROM security_alerts 
                     WHERE school_id=? AND camera_station_id=? AND alert_type='STRANGER' AND date_only=?
                     ORDER BY id DESC LIMIT 1
                 """, (school_id, station["id"], date_only)).fetchone()
 
-                conn.execute("""
-                    INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
-                    VALUES (?, ?, 'STRANGER', '🚨 Cảnh Báo Phát Hiện Người Lạ', ?, ?, ?, ?, ?)
-                """, (school_id, station["id"], alert_desc, eff_direction, proof_image_url, iso_timestamp, date_only))
-                conn.commit()
+                should_insert = True
+                if recent_alert:
+                    try:
+                        r_dt = datetime.fromisoformat(recent_alert["timestamp"].replace(" ", "T"))
+                        if abs((dt - r_dt).total_seconds()) < 6:
+                            should_insert = False
+                            if proof_image_url:
+                                conn.execute("UPDATE security_alerts SET proof_image_url=? WHERE id=?", (proof_image_url, recent_alert["id"]))
+                                conn.commit()
+                    except Exception:
+                        pass
 
-                # Phát cảnh báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
-                ws_payload = {
-                    "type": "SECURITY_ALERT",
-                    "alert_type": "STRANGER",
-                    "title": "🚨 CẢNH BÁO AN NINH: PHÁT HIỆN NGƯỜI LẠ",
-                    "message": alert_desc,
-                    "station_name": st_name,
-                    "station_id": station["id"],
-                    "direction": eff_direction,
-                    "timestamp": iso_timestamp,
-                    "proof_image_url": proof_image_url
-                }
-                background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
-                log.warning(f"[SECURITY] 🚨 Cảnh báo phát hiện người lạ tại trường {school_id} - Trạm {st_name} [{eff_direction}]")
+                if should_insert:
+                    conn.execute("""
+                        INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
+                        VALUES (?, ?, 'STRANGER', '🚨 Cảnh Báo Phát Hiện Người Lạ', ?, ?, ?, ?, ?)
+                    """, (school_id, station["id"], alert_desc, eff_direction, proof_image_url, iso_timestamp, date_only))
+                    conn.commit()
+
+                    # Phát cảnh báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
+                    ws_payload = {
+                        "type": "SECURITY_ALERT",
+                        "alert_type": "STRANGER",
+                        "title": "🚨 CẢNH BÁO AN NINH: PHÁT HIỆN NGƯỜI LẠ",
+                        "message": alert_desc,
+                        "station_name": st_name,
+                        "station_id": station["id"],
+                        "direction": eff_direction,
+                        "timestamp": iso_timestamp,
+                        "proof_image_url": proof_image_url
+                    }
+                    background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
+                    log.warning(f"[SECURITY] 🚨 Cảnh báo phát hiện người lạ tại trường {school_id} - Trạm {st_name} [{eff_direction}]")
 
                 return {
                     "status": "security_alert",
@@ -334,14 +347,67 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
         time_rules = rules.get("time_rules") if isinstance(rules.get("time_rules"), dict) else {}
         uniform_rules = rules.get("uniform_rules") if isinstance(rules.get("uniform_rules"), dict) else {}
 
-        checkin_from = rules.get("checkin_from") or time_rules.get("gate_open", "05:00")
-        checkin_late_until = rules.get("checkin_late_until") or time_rules.get("late_cutoff", "19:00")
-        checkin_on_time_until = rules.get("checkin_on_time_until") or time_rules.get("on_time_deadline", "07:15")
-        checkout_cutoff = rules.get("checkout_from") or time_rules.get("checkout_start", "16:00")
 
         late_deduct = rules.get("late_deduct_points") or time_rules.get("late_deduct_points", 2)
         violation_deduct = rules.get("violation_deduct_points") or uniform_rules.get("shirt", {}).get("violation_deduct_points", 3)
         absent_deduct = rules.get("absent_deduct_points") or time_rules.get("absent_deduct_points", 5)
+
+        # ── PHÂN CHIA & NHẬN DIỆN CA HỌC: BUỔI SÁNG, BUỔI CHIỀU, BUỔI TỐI ──
+        # 1. Ca Sáng (Morning)
+        m_enabled = rules.get("morning_enabled", True)
+        m_from = rules.get("morning_from") or rules.get("checkin_from") or time_rules.get("gate_open", "06:00")
+        m_on_time = rules.get("morning_on_time") or rules.get("checkin_on_time_until") or time_rules.get("on_time_deadline", "07:15")
+        m_late_cut = rules.get("morning_late_until") or rules.get("checkin_late_until") or time_rules.get("late_cutoff", "07:30")
+        m_checkout = rules.get("morning_checkout") or "11:30"
+
+        # 2. Ca Chiều (Afternoon)
+        a_enabled = rules.get("afternoon_enabled", True)
+        a_from = rules.get("afternoon_from", "12:30")
+        a_on_time = rules.get("afternoon_on_time", "13:15")
+        a_late_cut = rules.get("afternoon_late_until", "13:30")
+        a_checkout = rules.get("afternoon_checkout") or rules.get("checkout_from") or time_rules.get("checkout_start", "17:00")
+
+        # 3. Ca Tối (Evening)
+        e_enabled = rules.get("evening_enabled", False)
+        e_from = rules.get("evening_from", "18:00")
+        e_on_time = rules.get("evening_on_time", "18:45")
+        e_late_cut = rules.get("evening_late_until", "19:15")
+        e_checkout = rules.get("evening_checkout", "21:30")
+
+        # Xác định ca học dựa theo thời điểm quét time_only
+        if time_only < a_from:
+            cur_session_code = "MORNING"
+            cur_session_name = "buổi sáng"
+            cur_enabled = m_enabled
+            cur_from = m_from
+            cur_on_time = m_on_time
+            cur_late_cut = m_late_cut
+            cur_checkout = m_checkout
+            cur_uniform_check = rules["morning_uniform_check"] if "morning_uniform_check" in rules else rules.get("uniform_check", True)
+            cur_late_deduct = rules["morning_late_deduct"] if "morning_late_deduct" in rules else late_deduct
+            cur_auth_mode = rules.get("morning_auth_mode", "ALL")
+        elif time_only < e_from:
+            cur_session_code = "AFTERNOON"
+            cur_session_name = "buổi chiều"
+            cur_enabled = a_enabled
+            cur_from = a_from
+            cur_on_time = a_on_time
+            cur_late_cut = a_late_cut
+            cur_checkout = a_checkout
+            cur_uniform_check = rules["afternoon_uniform_check"] if "afternoon_uniform_check" in rules else rules.get("uniform_check", True)
+            cur_late_deduct = rules["afternoon_late_deduct"] if "afternoon_late_deduct" in rules else late_deduct
+            cur_auth_mode = rules.get("afternoon_auth_mode", "ALL")
+        else:
+            cur_session_code = "EVENING"
+            cur_session_name = "buổi tối"
+            cur_enabled = e_enabled
+            cur_from = e_from
+            cur_on_time = e_on_time
+            cur_late_cut = e_late_cut
+            cur_checkout = e_checkout
+            cur_uniform_check = rules["evening_uniform_check"] if "evening_uniform_check" in rules else rules.get("uniform_check", True)
+            cur_late_deduct = rules["evening_late_deduct"] if "evening_late_deduct" in rules else late_deduct
+            cur_auth_mode = rules.get("evening_auth_mode", "ALL")
 
         # ── XÁC ĐỊNH CHIỀU DI CHUYỂN (IN vs OUT) ──
         station_dir = dict(station).get("direction") or "IN"
@@ -351,24 +417,31 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
 
         # ── XỬ LÝ LỖI & VI PHẠM (ĐẢM BẢO HỌC SINH CÓ DỮ LIỆU DB KHÔNG BỊ VẮNG) ──
         effective_status = req.status
-        is_late_by_time = (time_only > checkin_on_time_until)
-        is_out_of_standard_hours = (time_only < checkin_from or time_only > checkin_late_until)
+        is_late_by_time = (time_only > cur_on_time)
+        is_out_of_standard_hours = (time_only < cur_from or time_only > cur_late_cut)
+
+        # Xử lý đồng phục: nếu ca này không yêu cầu đồng phục thì bỏ qua lỗi vi phạm đồng phục
+        eff_uniform_status = req.uniform_status
+        if not cur_uniform_check and eff_uniform_status == "VIOLATION":
+            eff_uniform_status = "OK"
 
         # Thu thập chi tiết vi phạm / lỗi
         violation_details_list = []
         if req.violation_reason and req.violation_reason.strip():
             violation_details_list.append(req.violation_reason.strip())
-        if req.uniform_status == "VIOLATION" and not any("phục" in v.lower() or "phuc" in v.lower() for v in violation_details_list):
+        if cur_uniform_check and eff_uniform_status == "VIOLATION" and not any("phục" in v.lower() or "phuc" in v.lower() for v in violation_details_list):
             violation_details_list.append("Vi phạm đồng phục")
 
         if eff_direction == "IN":
-            if is_out_of_standard_hours and not any("ngoài giờ" in v.lower() or "ngoai gio" in v.lower() for v in violation_details_list):
-                violation_details_list.append(f"Điểm danh ngoài khung giờ quy định ({time_only})")
+            if not cur_enabled:
+                violation_details_list.append(f"Điểm danh ngoài ca học (Chưa bật {cur_session_name})")
+            elif is_out_of_standard_hours and not any("ngoài giờ" in v.lower() or "ngoai gio" in v.lower() for v in violation_details_list):
+                violation_details_list.append(f"Điểm danh ngoài khung giờ {cur_session_name} ({time_only})")
             elif is_late_by_time and not any("trễ" in v.lower() or "tre" in v.lower() for v in violation_details_list):
-                violation_details_list.append(f"Đi trễ ({time_only} > {checkin_on_time_until})")
+                violation_details_list.append(f"Đi trễ {cur_session_name} ({time_only} > {cur_on_time})")
         elif eff_direction == "OUT":
-            if time_only < checkout_cutoff and not any("sớm" in v.lower() or "som" in v.lower() for v in violation_details_list):
-                violation_details_list.append(f"Ra cổng trước giờ tan trường ({time_only} < {checkout_cutoff})")
+            if time_only < cur_checkout and not any("sớm" in v.lower() or "som" in v.lower() for v in violation_details_list):
+                violation_details_list.append(f"Ra cổng trước giờ tan học {cur_session_name} ({time_only} < {cur_checkout})")
 
         if req.spoof_status == "FAILED":
             violation_details_list.append("Cảnh báo nghi vấn sinh trắc học")
@@ -419,13 +492,21 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             except Exception:
                 diff_seconds = 9999
             if diff_seconds < 3:
-                if proof_image_url or violation_details:
-                    conn.execute("""
-                        UPDATE attendance_logs SET
-                            proof_image_url=COALESCE(?, proof_image_url),
-                            violation_details=COALESCE(?, violation_details)
-                        WHERE id=?
-                    """, (proof_image_url, violation_details, recent["id"]))
+                update_fields = []
+                update_params = []
+                if proof_image_url:
+                    update_fields.append("proof_image_url=COALESCE(?, proof_image_url)")
+                    update_params.append(proof_image_url)
+                if violation_details:
+                    update_fields.append("violation_details=COALESCE(?, violation_details)")
+                    update_params.append(violation_details)
+                if eff_uniform_status == "VIOLATION" and recent["uniform_status"] != "VIOLATION":
+                    update_fields.append("uniform_status=?")
+                    update_params.append("VIOLATION")
+                    conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (violation_deduct, student["id"]))
+                if update_fields:
+                    update_params.append(recent["id"])
+                    conn.execute(f"UPDATE attendance_logs SET {', '.join(update_fields)} WHERE id=?", tuple(update_params))
                     conn.commit()
                 return {
                     "status": "already_checked_in",
@@ -455,8 +536,8 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
                 (absent_deduct, student["id"])
             )
             if effective_status == "LATE":
-                deduct += late_deduct
-            if req.uniform_status == "VIOLATION":
+                deduct += cur_late_deduct
+            if eff_uniform_status == "VIOLATION":
                 deduct += violation_deduct
             if deduct > 0:
                 conn.execute("UPDATE students SET current_points = MAX(0, current_points - ?) WHERE id=?", (deduct, student["id"]))
@@ -476,7 +557,7 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
                 WHERE id=?
             """, (
                 station["id"], iso_timestamp, eff_direction, req.check_type, effective_status,
-                req.uniform_status, req.spoof_status, req.confidence_score,
+                eff_uniform_status, req.spoof_status, req.confidence_score,
                 proof_image_url, violation_details, absent_log["id"]
             ))
             conn.commit()
@@ -485,8 +566,8 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             # Tạo bản ghi log mới (IN hoặc OUT)
             if eff_direction == "IN":
                 if effective_status == "LATE":
-                    deduct += late_deduct
-                if req.uniform_status == "VIOLATION":
+                    deduct += cur_late_deduct
+                if eff_uniform_status == "VIOLATION":
                     deduct += violation_deduct
 
             conn.execute("""
@@ -499,7 +580,7 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             """, (
                 student["id"], station["id"], school_id,
                 iso_timestamp, date_only, eff_direction, req.check_type, effective_status,
-                req.uniform_status, req.spoof_status, req.confidence_score, proof_image_url,
+                eff_uniform_status, req.spoof_status, req.confidence_score, proof_image_url,
                 violation_details
             ))
 
@@ -549,6 +630,7 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
             "student_name":      student["full_name"],
             "student_code":      student["student_code"],
             "check_status":      effective_status,
+            "uniform_status":    eff_uniform_status,
             "direction":         eff_direction,
             "is_present":        True,
             "violation_details": violation_details,

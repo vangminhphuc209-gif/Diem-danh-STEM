@@ -6,8 +6,10 @@ import sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
 
-# Use in-memory DB for tests
+# Use isolated DB for tests
 import os
+TEST_DB_PATH = Path(__file__).parent / "test_stem.db"
+os.environ["DATABASE_PATH"] = str(TEST_DB_PATH)
 os.environ["DATABASE_URL"] = ""
 os.environ["JWT_SECRET"] = "test_secret_key_for_pytest_only_must_be_32_bytes!"
 os.environ["DEBUG"] = "false"
@@ -55,8 +57,23 @@ def setup_test_db():
             VALUES (1, 'admin', ?, ?, 'Admin User', 'ADMIN', 'ACTIVE')
         """, (pw, salt))
     conn.commit()
-    conn.close()
     yield
+    # Cleanup test db after test session
+    conn_t = get_db()
+    try:
+        conn_t.execute("PRAGMA foreign_keys = OFF")
+        conn_t.execute("DELETE FROM schools WHERE id=1")
+        conn_t.execute("DELETE FROM platform_admins WHERE email='admin@stemapp.vn'")
+        conn_t.execute("DELETE FROM users WHERE school_id=1")
+        conn_t.commit()
+    finally:
+        conn_t.close()
+    for f in [TEST_DB_PATH, TEST_DB_PATH.with_suffix(".db-wal"), TEST_DB_PATH.with_suffix(".db-shm")]:
+        if f.exists():
+            try:
+                f.unlink()
+            except Exception:
+                pass
 
 @pytest.fixture
 def client():

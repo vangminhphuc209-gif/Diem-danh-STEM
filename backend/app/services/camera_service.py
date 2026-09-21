@@ -33,16 +33,7 @@ class CameraService:
                    FROM camera_stations WHERE school_id=? ORDER BY camera_num ASC, id ASC""",
                 (school_id,)
             ).fetchall()
-            cams = [dict(r) for r in rows]
-            
-            # Nếu chưa có public_stream_url nhưng là RTSP, tính toán link HTTPS dự kiến
-            for c in cams:
-                if not c.get("public_stream_url"):
-                    from app.services.tailscale_service import TailscaleService
-                    urls = TailscaleService.get_camera_stream_urls(school_id, c["id"])
-                    if urls.get("is_public_ready"):
-                        c["public_stream_url"] = urls["public_stream_url"]
-            return cams
+            return [dict(r) for r in rows]
         finally:
             conn.close()
 
@@ -57,20 +48,14 @@ class CameraService:
             ).fetchone()
             if not row:
                 return None
-            res = dict(row)
-            if not res.get("public_stream_url"):
-                from app.services.tailscale_service import TailscaleService
-                urls = TailscaleService.get_camera_stream_urls(school_id, camera_id)
-                if urls.get("is_public_ready"):
-                    res["public_stream_url"] = urls["public_stream_url"]
-            return res
+            return dict(row)
         finally:
             conn.close()
 
     @staticmethod
     def create_camera(school_id: int, name: Optional[str], location: Optional[str],
                       stream_type: str, stream_url: str, uniform_check: bool,
-                      direction: str = "IN") -> Dict[str, Any]:
+                      direction: str = "IN", occlusion_check: bool = True) -> Dict[str, Any]:
         """Tạo trạm camera mới và tự động sinh cấu hình + tự động xuất bản Tailscale HTTPS."""
         conn = get_db()
         try:
@@ -86,12 +71,13 @@ class CameraService:
             c_url = stream_url.strip() if stream_url else "0"
             c_dir = direction.upper() if direction and direction.upper() in ("IN", "OUT", "BIDIRECTIONAL") else "IN"
             u_check = 1 if uniform_check else 0
+            occ_check = 1 if occlusion_check else 0
             secret_key = secrets.token_urlsafe(24)
 
             conn.execute(
-                """INSERT INTO camera_stations (school_id, camera_num, name, location, stream_type, stream_url, secret_key, status, uniform_check, direction, tailscale_enabled)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,1)""",
-                (school_id, camera_num, c_name, c_loc, c_type, c_url, secret_key, "OFFLINE", u_check, c_dir)
+                """INSERT INTO camera_stations (school_id, camera_num, name, location, stream_type, stream_url, secret_key, status, uniform_check, occlusion_check, direction, tailscale_enabled)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,1)""",
+                (school_id, camera_num, c_name, c_loc, c_type, c_url, secret_key, "OFFLINE", u_check, occ_check, c_dir)
             )
             conn.commit()
             camera_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -100,20 +86,9 @@ class CameraService:
             CameraService.sync_camera_to_edge_conf(school_id, camera_id, {
                 "name": c_name, "location": c_loc, "stream_type": c_type,
                 "stream_url": c_url, "secret_key": secret_key, "uniform_check": u_check,
-                "direction": c_dir
+                "occlusion_check": occ_check, "direction": c_dir
             })
             CameraService.sync_all_cameras_to_edge_conf(school_id)
-
-            # Tự động xuất bản Tailscale HTTPS khi là luồng RTSP hoặc URL camera
-            public_url = None
-            tailscale_info = None
-            try:
-                from app.services.tailscale_service import TailscaleService
-                pub_res = TailscaleService.auto_publish_camera(school_id, camera_id, stream_url=c_url)
-                public_url = pub_res.get("public_stream_url")
-                tailscale_info = pub_res
-            except Exception as ts_err:
-                log.warning(f"[CAMERA] Lỗi auto publish Tailscale: {ts_err}")
 
             return {
                 "status": "success",
@@ -125,9 +100,9 @@ class CameraService:
                 "stream_type": c_type,
                 "stream_url": c_url,
                 "secret_key": secret_key,
-                "direction": c_dir,
-                "public_stream_url": public_url,
-                "tailscale": tailscale_info
+                "uniform_check": bool(u_check),
+                "occlusion_check": bool(occ_check),
+                "direction": c_dir
             }
         finally:
             conn.close()
@@ -146,11 +121,11 @@ class CameraService:
 
             fields = []
             values = []
-            for k in ("name", "location", "stream_type", "stream_url", "uniform_check", "direction"):
+            for k in ("name", "location", "stream_type", "stream_url", "uniform_check", "occlusion_check", "direction"):
                 if k in updates and updates[k] is not None:
                     fields.append(f"{k}=?")
                     val = updates[k]
-                    if k == "uniform_check":
+                    if k in ("uniform_check", "occlusion_check"):
                         val = 1 if val else 0
                     elif k == "direction":
                         val = str(val).upper() if str(val).upper() in ("IN", "OUT", "BIDIRECTIONAL") else "IN"
@@ -164,27 +139,12 @@ class CameraService:
             # Đồng bộ lại ra tệp cấu hình Edge
             CameraService.sync_all_cameras_to_edge_conf(school_id)
 
-            # Tự động cập nhật Tailscale HTTPS nếu là RTSP
-            final_type = updates.get("stream_type") or row["stream_type"]
-            final_url = updates.get("stream_url") or row["stream_url"]
-            public_url = None
-            tailscale_info = None
-            try:
-                from app.services.tailscale_service import TailscaleService
-                pub_res = TailscaleService.auto_publish_camera(school_id, camera_id, stream_url=str(final_url))
-                public_url = pub_res.get("public_stream_url")
-                tailscale_info = pub_res
-            except Exception as ts_err:
-                log.warning(f"[CAMERA] Lỗi cập nhật Tailscale: {ts_err}")
-
             return {
                 "status": "success",
                 "message": "Đã cập nhật cấu hình camera thành công.",
                 "camera_id": camera_id,
                 "stream_url": final_url,
-                "stream_type": final_type,
-                "public_stream_url": public_url,
-                "tailscale": tailscale_info
+                "stream_type": final_type
             }
         finally:
             conn.close()
@@ -209,9 +169,13 @@ class CameraService:
 
             cam_name = row["name"]
 
-            # BƯỚC 1: Gỡ khóa ngoại trong attendance_logs
+            # BƯỚC 1: Gỡ khóa ngoại trong attendance_logs và security_alerts
             conn.execute(
                 "UPDATE attendance_logs SET camera_station_id = NULL WHERE camera_station_id=?",
+                (camera_id,)
+            )
+            conn.execute(
+                "UPDATE security_alerts SET camera_station_id = NULL WHERE camera_station_id=?",
                 (camera_id,)
             )
 
@@ -257,6 +221,37 @@ class CameraService:
                 "camera_id": camera_id,
                 "uniform_check": new_val,
                 "message": f"Đã {'BẬT' if new_val else 'TẮT'} kiểm tra đồng phục cho {row['name']}."
+            }
+        finally:
+            conn.close()
+
+    @staticmethod
+    def toggle_occlusion_check(school_id: int, camera_id: int, enabled: Optional[bool] = None) -> Dict[str, Any]:
+        """Bật/tắt tính năng cảnh báo che khuất camera (Tamper Detection) của trạm camera."""
+        conn = get_db()
+        try:
+            row = conn.execute(
+                "SELECT id, occlusion_check, name FROM camera_stations WHERE id=? AND school_id=?",
+                (camera_id, school_id)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Không tìm thấy trạm camera.")
+
+            curr = bool(row["occlusion_check"]) if row["occlusion_check"] is not None else True
+            new_val = not curr if enabled is None else bool(enabled)
+
+            conn.execute(
+                "UPDATE camera_stations SET occlusion_check=? WHERE id=?",
+                (1 if new_val else 0, camera_id)
+            )
+            conn.commit()
+
+            CameraService.sync_all_cameras_to_edge_conf(school_id)
+            return {
+                "status": "success",
+                "camera_id": camera_id,
+                "occlusion_check": new_val,
+                "message": f"Đã {'BẬT' if new_val else 'TẮT'} cảnh báo che khuất camera cho {row['name']}."
             }
         finally:
             conn.close()
@@ -309,13 +304,31 @@ class CameraService:
                 raise HTTPException(403, "Secret key không hợp lệ.")
 
             rows = conn.execute("""
-                SELECT s.id, s.student_code, s.full_name, s.qr_token, s.face_photo_url, c.name as class_name
+                SELECT s.id, s.student_code, s.full_name, s.qr_token, s.face_photo_url, s.updated_at, c.name as class_name
                 FROM students s
                 LEFT JOIN classes c ON s.class_id = c.id
                 WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
                 ORDER BY s.student_code ASC
             """, (school_id,)).fetchall()
-            return [dict(r) for r in rows]
+            stus = [dict(r) for r in rows]
+
+            # Đính kèm danh sách ảnh mẫu đa góc (nếu có)
+            sample_rows = conn.execute("""
+                SELECT student_id, angle_type, image_url
+                FROM student_face_samples
+                WHERE school_id=?
+                ORDER BY student_id, sample_index ASC
+            """, (school_id,)).fetchall()
+            samples_by_sid = {}
+            for sr in sample_rows:
+                sid = sr["student_id"]
+                samples_by_sid.setdefault(sid, []).append({
+                    "angle_type": sr["angle_type"],
+                    "image_url": sr["image_url"]
+                })
+            for stu in stus:
+                stu["samples"] = samples_by_sid.get(stu["id"], [])
+            return stus
         finally:
             conn.close()
 
@@ -336,19 +349,21 @@ class CameraService:
             stream_type = str(cam_data.get("stream_type", "WEBCAM")).strip().strip('"\'')
             secret_key = str(cam_data.get("secret_key", "")).strip().strip('"\'')
             u_check = bool(cam_data.get("uniform_check", 1))
+            occ_check = bool(cam_data.get("occlusion_check", 1))
 
             content = f"""# Cấu hình trạm Camera AI Cổng Trường (EduSAMS Edge)
 # Tự động đồng bộ từ Web Dashboard khi Lưu
 [camera]
-school_id     = {school_id}
-camera_id     = {camera_id}
-camera_name   = {cam_name}
-location      = {location}
-stream_type   = {stream_type}
-stream_url    = {stream_val}
-secret_key    = {secret_key}
-server_url    = http://localhost:8000
-uniform_check = {'true' if u_check else 'false'}
+school_id       = {school_id}
+camera_id       = {camera_id}
+camera_name     = {cam_name}
+location        = {location}
+stream_type     = {stream_type}
+stream_url      = {stream_val}
+secret_key      = {secret_key}
+server_url      = http://localhost:8000
+uniform_check   = {'true' if u_check else 'false'}
+occlusion_check = {'true' if occ_check else 'false'}
 """
             with open(conf_path, "w", encoding="utf-8") as f:
                 f.write(content)
@@ -367,7 +382,7 @@ uniform_check = {'true' if u_check else 'false'}
             conn = get_db()
             try:
                 rows = conn.execute(
-                    """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, status 
+                    """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, occlusion_check, status 
                        FROM camera_stations WHERE school_id=? AND (status != 'DISABLED' OR status IS NULL)
                        ORDER BY camera_num ASC, id ASC""",
                     (school_id,)
@@ -381,6 +396,7 @@ uniform_check = {'true' if u_check else 'false'}
                 c_dict = dict(r)
                 c_dict["stream_port"] = base_port + idx
                 c_dict["uniform_check"] = bool(c_dict.get("uniform_check", 1))
+                c_dict["occlusion_check"] = bool(c_dict.get("occlusion_check", 1))
                 cameras_list.append(c_dict)
 
             data = {
@@ -395,6 +411,21 @@ uniform_check = {'true' if u_check else 'false'}
             # Đồng bộ camera cuối vào camera.conf nếu có
             if cameras_list:
                 CameraService.sync_camera_to_edge_conf(school_id, cameras_list[-1]["id"], cameras_list[-1])
+
+            # Tự động cập nhật go2rtc.yaml và reload go2rtc WebRTC Server
+            try:
+                gen_tool = _PROJ_ROOT / "edge" / "tools" / "gen_go2rtc_config.py"
+                if gen_tool.is_file():
+                    import subprocess
+                    subprocess.run(["python3", str(gen_tool)], timeout=5.0, capture_output=True)
+                    try:
+                        import httpx
+                        with httpx.Client(timeout=1.5) as hclient:
+                            hclient.post("http://127.0.0.1:1984/api/restart")
+                    except Exception:
+                        pass
+            except Exception as rtc_err:
+                log.info(f"[CAMERA] Bỏ qua reload go2rtc: {rtc_err}")
 
             log.info(f"[CAMERA] Đã đồng bộ {len(cameras_list)} camera vào {json_path}")
             return True

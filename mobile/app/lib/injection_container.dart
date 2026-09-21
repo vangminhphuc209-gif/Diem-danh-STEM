@@ -18,6 +18,7 @@ import 'core/security/secure_storage_service.dart';
 
 // ── Auth Feature ─────────────────────────────────────────────────────────────
 import 'features/auth/data/datasources/auth_remote_datasource.dart';
+import 'features/auth/data/datasources/auth_remote_datasource_rest.dart';
 import 'features/auth/data/datasources/auth_local_datasource.dart';
 import 'features/auth/data/repositories/auth_repository_impl.dart';
 import 'features/auth/domain/repositories/auth_repository.dart';
@@ -28,6 +29,7 @@ import 'features/auth/presentation/bloc/auth_bloc.dart';
 
 // ── Attendance Feature ────────────────────────────────────────────────────────
 import 'features/attendance/data/datasources/attendance_remote_datasource.dart';
+import 'features/attendance/data/datasources/attendance_remote_datasource_rest.dart';
 import 'features/attendance/data/datasources/attendance_local_datasource.dart';
 import 'features/attendance/data/repositories/attendance_repository_impl.dart';
 import 'features/attendance/domain/repositories/attendance_repository.dart';
@@ -100,11 +102,11 @@ Future<void> init() async {
   );
 
   // ── 3. Auth Feature ─────────────────────────────────────────────────────────
-  // Data sources
+  // Data sources — Kết nối FastAPI REST API Backend
   sl.registerLazySingleton<AuthRemoteDataSource>(
-    () => AuthRemoteDataSourceImpl(
-      firebaseAuth: sl<FirebaseAuth>(),
-      firestore: sl<FirebaseFirestore>(),
+    () => AuthRemoteDataSourceRestImpl(
+      dio: sl<Dio>(),
+      storage: sl<SecureStorageService>(),
     ),
   );
   sl.registerLazySingleton<AuthLocalDataSource>(
@@ -179,7 +181,10 @@ Future<void> init() async {
 
   // ── 7. Attendance Feature ────────────────────────────────────────────────────
   sl.registerLazySingleton<AttendanceRemoteDataSource>(
-    () => AttendanceRemoteDataSourceImpl(firestore: sl<FirebaseFirestore>()),
+    () => AttendanceRemoteDataSourceRestImpl(
+      dio: sl<Dio>(),
+      storage: sl<SecureStorageService>(),
+    ),
   );
   sl.registerLazySingleton<AttendanceLocalDataSource>(
     () => AttendanceLocalDataSourceImpl(),

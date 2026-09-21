@@ -9,13 +9,13 @@
 (function(window) {
   'use strict';
 
-  // ── 3 Standard Apple FaceID Poses: Center, Left, Right (~10s Total) ──
-  const REQUIRED_HOLD_FRAMES = 75; // ~2.5s steady hold per angle -> 3 poses take ~10s total for thorough capture
+  // ── 5 Spherical Apple FaceID Poses: Center, Left, Right, Tilt Up, Tilt Down (~12-14s Total) ──
+  const REQUIRED_HOLD_FRAMES = 60; // ~2s steady hold per angle -> 5 poses take ~12-14s total for thorough capture
   const ANGLE_TARGETS = [
     {
       id: 'center',
       name: 'Chính Diện',
-      prompt: '🎯 Bước 1/3: Nhìn thẳng vào camera',
+      prompt: '🎯 Bước 1/5: Nhìn thẳng vào camera',
       subPrompt: 'Giữ khuôn mặt ổn định trong khung hình',
       direction: 'center',
       minYaw: -14, maxYaw: 14, minPitch: -18, maxPitch: 18
@@ -23,7 +23,7 @@
     {
       id: 'left',
       name: 'Nghiêng Trái',
-      prompt: '👈 Bước 2/3: Từ từ quay mặt sang TRÁI',
+      prompt: '👈 Bước 2/5: Từ từ quay mặt sang TRÁI',
       subPrompt: 'Quay nhẹ đầu sang bên trái theo hướng dẫn',
       direction: 'left',
       minYaw: -45, maxYaw: -12, minPitch: -22, maxPitch: 22
@@ -31,10 +31,26 @@
     {
       id: 'right',
       name: 'Nghiêng Phải',
-      prompt: '👉 Bước 3/3: Từ từ quay mặt sang PHẢI',
+      prompt: '👉 Bước 3/5: Từ từ quay mặt sang PHẢI',
       subPrompt: 'Quay nhẹ đầu sang bên phải theo hướng dẫn',
       direction: 'right',
       minYaw: 12,  maxYaw: 45,  minPitch: -22, maxPitch: 22
+    },
+    {
+      id: 'tilt_up',
+      name: 'Ngước Lên',
+      prompt: '👆 Bước 4/5: Hơi ngước cằm lên trên',
+      subPrompt: 'Nhận diện camera tầm cao lắp ở cổng trường',
+      direction: 'up',
+      minYaw: -22, maxYaw: 22, minPitch: 8, maxPitch: 45
+    },
+    {
+      id: 'tilt_down',
+      name: 'Cúi Nhẹ',
+      prompt: '👇 Bước 5/5: Hơi cúi nhẹ đầu về trước',
+      subPrompt: 'Mô phỏng góc nhìn tự nhiên khi đi bộ vào cổng',
+      direction: 'down',
+      minYaw: -22, maxYaw: 22, minPitch: -45, maxPitch: -6
     }
   ];
 
@@ -53,7 +69,7 @@
       this.autoCaptureEnabled = true;
       this.isAutoSequencing = true;
       this.phaseStartTime = null;
-      this.phaseDurations = [3000, 3500, 3500]; // 3s front, 3.5s left, 3.5s right -> ~10s total
+      this.phaseDurations = [2500, 2800, 2800, 2500, 2500]; // 5 poses ~13s total
       this.phaseProgress = 0;
       this.domInjected = false;
     }
@@ -546,6 +562,26 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('👉', arrowX, arrowY);
+      } else if (target.direction === 'up') {
+        // Arrow pointing Up
+        const arrowX = cx;
+        const arrowY = cy - ry - 24 + bounce;
+        ctx.fillStyle = isAngleMatched ? '#22c55e' : '#38bdf8';
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.font = 'bold 26px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👆', arrowX, arrowY);
+      } else if (target.direction === 'down') {
+        // Arrow pointing Down
+        const arrowX = cx;
+        const arrowY = cy + ry + 24 - bounce;
+        ctx.fillStyle = isAngleMatched ? '#22c55e' : '#38bdf8';
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.font = 'bold 26px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👇', arrowX, arrowY);
       } else {
         // Center Reticle Pulsing Dot
         ctx.fillStyle = isAngleMatched ? '#22c55e' : 'rgba(168, 85, 247, 0.75)';
@@ -634,7 +670,7 @@
       const percent = Math.round((current / total) * 100);
 
       if (bar) bar.style.width = `${percent}%`;
-      if (count) count.innerText = `Đã chụp: ${current}/${total} góc (Chính diện & 2 bên mặt)`;
+      if (count) count.innerText = `Đã chụp: ${current}/${total} góc sinh trắc học FaceID 3D`;
 
       if (btnAuto) {
         if (current >= total) {

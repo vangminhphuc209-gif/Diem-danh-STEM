@@ -86,7 +86,13 @@ async def list_students(
     _check_scope(school_id, current)
     conn = get_db()
     try:
-        sql    = "SELECT s.*, c.name as class_name FROM students s LEFT JOIN classes c ON s.class_id=c.id WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0"
+        sql    = """
+            SELECT s.*, c.name as class_name,
+                   COALESCE((SELECT COUNT(*) FROM student_face_samples sfs WHERE sfs.student_id=s.id AND sfs.school_id=s.school_id), 0) as face_samples_count
+            FROM students s
+            LEFT JOIN classes c ON s.class_id=c.id
+            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+        """
         params = [school_id]
         if class_id:
             sql += " AND s.class_id=?"
@@ -143,10 +149,13 @@ async def get_student_by_code(school_id: int, student_code: str, current: dict =
     _check_scope(school_id, current)
     conn = get_db()
     try:
-        row = conn.execute(
-            "SELECT s.*, c.name as class_name FROM students s LEFT JOIN classes c ON s.class_id=c.id WHERE s.student_code=? AND s.school_id=? AND s.is_deleted=0",
-            (student_code, school_id)
-        ).fetchone()
+        row = conn.execute("""
+            SELECT s.*, c.name as class_name,
+                   COALESCE((SELECT COUNT(*) FROM student_face_samples sfs WHERE sfs.student_id=s.id AND sfs.school_id=s.school_id), 0) as face_samples_count
+            FROM students s
+            LEFT JOIN classes c ON s.class_id=c.id
+            WHERE s.student_code=? AND s.school_id=? AND s.is_deleted=0
+        """, (student_code, school_id)).fetchone()
         if not row:
             raise HTTPException(404, f"Không tìm thấy học sinh có mã '{student_code}'.")
         d = dict(row)
@@ -278,47 +287,54 @@ async def enroll_student_faceid(
         backend_face_path = UPLOAD_DIR / "faces" / face_filename
         _save_b64_image(payload.front_image_b64, backend_face_path)
 
-        # 2. Copy to Edge / PC / Raspberry Pi faces directory for instant recognition!
-        edge_face_dir = Path("/home/minhphuc/Diem-danh-STEM/edge/data/faces")
-        edge_face_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copy2(str(backend_face_path), str(edge_face_dir / face_filename))
-        except Exception as e:
-            log.warning(f"Could not copy face photo to edge dir: {e}")
+        # 2. Copy to Edge faces directory if running on the same host
+        from app.config import BASE_DIR
+        edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+        has_edge = edge_face_dir.parent.exists()
+        if has_edge:
+            edge_face_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(str(backend_face_path), str(edge_face_dir / face_filename))
+            except Exception as e:
+                log.warning(f"Could not copy face photo to edge dir: {e}")
 
         # 3. Save and copy multi-angle frames (left, right, tilt) for deep multi-angle recognition
         if payload.left_image_b64:
             left_backend = UPLOAD_DIR / "faces" / f"{student_code}_left.jpg"
             _save_b64_image(payload.left_image_b64, left_backend)
-            try:
-                shutil.copy2(str(left_backend), str(edge_face_dir / f"{student_code}_left.jpg"))
-            except Exception as e:
-                log.warning(f"Could not copy left face to edge dir: {e}")
+            if has_edge:
+                try:
+                    shutil.copy2(str(left_backend), str(edge_face_dir / f"{student_code}_left.jpg"))
+                except Exception as e:
+                    log.warning(f"Could not copy left face to edge dir: {e}")
 
         if payload.right_image_b64:
             right_backend = UPLOAD_DIR / "faces" / f"{student_code}_right.jpg"
             _save_b64_image(payload.right_image_b64, right_backend)
-            try:
-                shutil.copy2(str(right_backend), str(edge_face_dir / f"{student_code}_right.jpg"))
-            except Exception as e:
-                log.warning(f"Could not copy right face to edge dir: {e}")
+            if has_edge:
+                try:
+                    shutil.copy2(str(right_backend), str(edge_face_dir / f"{student_code}_right.jpg"))
+                except Exception as e:
+                    log.warning(f"Could not copy right face to edge dir: {e}")
 
         if payload.tilt_image_b64:
             tilt_backend = UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg"
             _save_b64_image(payload.tilt_image_b64, tilt_backend)
-            try:
-                shutil.copy2(str(tilt_backend), str(edge_face_dir / f"{student_code}_tilt.jpg"))
-            except Exception as e:
-                log.warning(f"Could not copy tilt face to edge dir: {e}")
+            if has_edge:
+                try:
+                    shutil.copy2(str(tilt_backend), str(edge_face_dir / f"{student_code}_tilt.jpg"))
+                except Exception as e:
+                    log.warning(f"Could not copy tilt face to edge dir: {e}")
 
         # Xóa cache vector đặc trưng cũ trên Edge để trạm camera tự động nạp lại embeddings đa góc mới nhất
-        cache_npz = edge_face_dir.parent / "faces_embeddings.npz"
-        if cache_npz.exists():
-            try:
-                cache_npz.unlink()
-            except Exception:
-                pass
-        edge_face_dir.touch(exist_ok=True)
+        if has_edge and edge_face_dir.exists():
+            cache_npz = edge_face_dir.parent / "faces_embeddings.npz"
+            if cache_npz.exists():
+                try:
+                    cache_npz.unlink()
+                except Exception:
+                    pass
+            edge_face_dir.touch(exist_ok=True)
 
         face_url = f"/uploads/faces/{face_filename}"
         conn.execute(
@@ -537,10 +553,14 @@ async def get_my_parent_invite_code(school_id: int, current: dict = Depends(requ
     conn = get_db()
     try:
         user_id = current.get("user_id") or current.get("id")
-        student = conn.execute(
-            "SELECT * FROM students WHERE user_id=? AND school_id=? AND is_deleted=0",
-            (user_id, school_id)
-        ).fetchone()
+        student = conn.execute("""
+            SELECT s.*, c.name as class_name, c.grade_level, c.invite_code as class_invite_code,
+                   u_t.full_name as teacher_name
+            FROM students s
+            LEFT JOIN classes c ON s.class_id = c.id
+            LEFT JOIN users u_t ON c.homeroom_teacher_id = u_t.id
+            WHERE s.user_id=? AND s.school_id=? AND s.is_deleted=0
+        """, (user_id, school_id)).fetchone()
         if not student:
             raise HTTPException(404, "Không tìm thấy hồ sơ học sinh của tài khoản này.")
 
@@ -565,6 +585,10 @@ async def get_my_parent_invite_code(school_id: int, current: dict = Depends(requ
             "student_id": student["id"],
             "student_code": student["student_code"],
             "full_name": student["full_name"],
+            "class_name": student["class_name"] if "class_name" in student.keys() else None,
+            "grade_level": student["grade_level"] if "grade_level" in student.keys() else None,
+            "teacher_name": student["teacher_name"] if "teacher_name" in student.keys() else None,
+            "class_invite_code": student["class_invite_code"] if "class_invite_code" in student.keys() else None,
             "parent_invite_code": invite_code,
             "linked_parents": [dict(l) for l in links]
         }

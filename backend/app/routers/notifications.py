@@ -75,29 +75,36 @@ async def get_notifications(current: dict = Depends(get_current_user)):
                     "createdAt": now_str
                 })
 
-        # 3. Cảnh Báo An Ninh Cổng Trường (Phát Hiện Người Lạ)
+        # 3. Cảnh Báo An Ninh Cổng Trường (Phát Hiện Người Lạ & Camera Bị Che Khuất)
         if school_id and role in ("HEADMASTER", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR", "TEACHER"):
             try:
                 today_str = datetime.now().strftime("%Y-%m-%d")
-                strangers = conn.execute("""
-                    SELECT sa.id, sa.title, sa.description, sa.direction, sa.proof_image_url, sa.timestamp,
-                           COALESCE(cs.name, 'Cổng trường') as station_name
+                alerts = conn.execute("""
+                    SELECT sa.id, sa.alert_type, sa.title, sa.description, sa.direction, sa.proof_image_url, sa.timestamp,
+                           COALESCE(cs.name, 'Trạm Camera') as station_name
                     FROM security_alerts sa
                     LEFT JOIN camera_stations cs ON sa.camera_station_id = cs.id
-                    WHERE sa.school_id=? AND sa.alert_type='STRANGER' AND sa.date_only=?
-                    ORDER BY sa.id DESC LIMIT 8
+                    WHERE sa.school_id=? AND sa.alert_type IN ('STRANGER', 'CAMERA_OCCLUSION') AND sa.date_only=?
+                    ORDER BY sa.id DESC LIMIT 10
                 """, (school_id, today_str)).fetchall()
 
-                for s in strangers:
-                    s_dict = dict(s)
-                    dir_tag = "Lượt Ra Về" if s_dict.get("direction") == "OUT" else "Lượt Vào Cổng"
-                    time_part = s_dict.get("timestamp", "").replace("T", " ")[:16]
+                for a in alerts:
+                    a_dict = dict(a)
+                    time_part = a_dict.get("timestamp", "").replace("T", " ")[:16]
+                    if a_dict.get("alert_type") == "CAMERA_OCCLUSION":
+                        notif_title = "🚨 Cảnh Báo: Camera Bị Che Khuất"
+                        notif_content = f"{time_part} — {a_dict['description']}"
+                    else:
+                        dir_tag = "Lượt Ra Về" if a_dict.get("direction") == "OUT" else "Lượt Vào Cổng"
+                        notif_title = "🚨 Cảnh Báo An Ninh: Phát Hiện Người Lạ"
+                        notif_content = f"{time_part} — Tại {a_dict['station_name']} ({dir_tag}): {a_dict['description']}"
+
                     notifications.append({
-                        "id": f"sec_{s_dict['id']}",
-                        "title": "🚨 Cảnh Báo An Ninh: Phát Hiện Người Lạ",
-                        "content": f"{time_part} — Tại {s_dict['station_name']} ({dir_tag}): {s_dict['description']}",
+                        "id": f"sec_{a_dict['id']}",
+                        "title": notif_title,
+                        "content": notif_content,
                         "category": "SECURITY",
-                        "proof_image_url": s_dict.get("proof_image_url"),
+                        "proof_image_url": a_dict.get("proof_image_url"),
                         "isRead": False,
                         "createdAt": time_part
                     })

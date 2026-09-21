@@ -32,14 +32,14 @@ from typing import Optional
 # Kích thước cửa sổ phát hiện (yêu cầu bởi HOG SVM OpenCV)
 HOG_WIN_STRIDE  = (8, 8)
 HOG_PADDING     = (4, 4)
-HOG_SCALE       = 1.15      # Tối ưu: 1.15 chạy nhanh gấp 4x so với 1.05 trên CPU
-HOG_FINAL_THRESH= 0         # Ngưỡng confidence HOG (nâng lên nếu quá nhiều false positive)
+HOG_SCALE       = 1.06      # Tối ưu độ chính xác: 1.06 quét mịn hơn nhiều kích thước người so với 1.15
+HOG_FINAL_THRESH= 0.1       # Ngưỡng confidence HOG loại bỏ các phát hiện rác không phải người
 
-# Scale frame trước khi detect để tăng tốc (0.5 = 50% kích thước gốc)
-DETECT_SCALE    = 0.5
+# Scale frame trước khi detect (0.65 = 65% độ phân giải giúp bắt rõ toàn thân học sinh)
+DETECT_SCALE    = 0.65
 
 # Ngưỡng NMS (Non-Maximum Suppression) — lọc bỏ hộp chồng nhau
-NMS_OVERLAP_THRESH = 0.65
+NMS_OVERLAP_THRESH = 0.60
 
 # Vùng phân tích áo/quần (tính theo tỷ lệ chiều cao body_box)
 SHIRT_ZONE_TOP    = 0.12   # Tránh đầu/cổ
@@ -47,14 +47,25 @@ SHIRT_ZONE_BOTTOM = 0.52   # Điểm cắt áo-quần
 PANTS_ZONE_TOP    = 0.52
 PANTS_ZONE_BOTTOM = 0.90   # Tránh giày dép
 
+from pathlib import Path
+
+# Face Model Paths
+_BASE_DIR = Path(__file__).parent
+_YUNET_CANDIDATES = [
+    _BASE_DIR / "assets" / "models" / "face_detection_yunet_2023mar.onnx",
+    _BASE_DIR.parent / "assets" / "models" / "face_detection_yunet_2023mar.onnx",
+    _BASE_DIR / "face_detection_yunet_2023mar.onnx",
+]
+YUNET_MODEL_PATH = next((p for p in _YUNET_CANDIDATES if p.exists()), None)
+
 # Face Cascade (fallback)
-FACE_CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+FACE_CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml" if hasattr(cv2, "data") and hasattr(cv2.data, "haarcascades") else ""
 
 # Ước tính thân người từ mặt:
-# Thân người trung bình cao gấp ~7 lần chiều cao khuôn mặt
-# Mặt chiếm khoảng phần trên 15% chiều cao cơ thể
-FACE_TO_BODY_HEIGHT_RATIO = 7.0
-FACE_TO_BODY_WIDTH_RATIO  = 1.8
+# Thân người trung bình cao gấp ~6.5 lần chiều cao khuôn mặt
+# Vai người rộng khoảng 2.6 lần chiều rộng khuôn mặt (chuẩn nhân trắc học)
+FACE_TO_BODY_HEIGHT_RATIO = 6.5
+FACE_TO_BODY_WIDTH_RATIO  = 2.6
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -64,7 +75,7 @@ class PersonDetector:
     """
     Phát hiện người trong frame camera và tính toán vùng áo/quần.
 
-    Ưu tiên HOG (thân đầy đủ), fallback sang face-based estimation.
+    Ưu tiên HOG (thân đầy đủ), fallback & hợp nhất sang YuNet DNN face-based estimation.
     """
 
     def __init__(self, use_face_fallback: bool = True, verbose: bool = False):
@@ -77,9 +88,22 @@ class PersonDetector:
         if verbose:
             print("[PersonDetector] HOG SVM người đã sẵn sàng.")
 
-        # ── Khởi tạo Face Cascade (fallback) ──
+        # ── Khởi tạo YuNet Face Detector (ưu tiên số 1 cho Face-based body estimation) ──
+        self.yunet = None
+        if use_face_fallback and YUNET_MODEL_PATH is not None:
+            try:
+                self.yunet = cv2.FaceDetectorYN.create(
+                    str(YUNET_MODEL_PATH), "", (320, 320), score_threshold=0.50
+                )
+                if verbose:
+                    print(f"[PersonDetector] YuNet face detector đã sẵn sàng: {YUNET_MODEL_PATH.name}")
+            except Exception as e:
+                if verbose:
+                    print(f"[PersonDetector] Không thể nạp YuNet: {e}")
+
+        # ── Khởi tạo Face Cascade (fallback legacy) ──
         self.face_cascade = None
-        if use_face_fallback:
+        if use_face_fallback and self.yunet is None and FACE_CASCADE_PATH:
             try:
                 import os
                 if os.path.isfile(FACE_CASCADE_PATH):
@@ -110,38 +134,49 @@ class PersonDetector:
                 "body_box"  : (x, y, w, h),   # Vùng thân người
                 "shirt_box" : (x, y, w, h),   # Vùng áo
                 "pants_box" : (x, y, w, h),   # Vùng quần
-                "source"    : "hog" | "face"  # Nguồn phát hiện
+                "source"    : "hog" | "face" | "full_frame"
             }
         """
         h_frame, w_frame = frame.shape[:2]
         results = []
 
-        # ── Thử HOG trước ──
+        # ── 1. Thử HOG trước ──
         hog_boxes = self._detect_hog(frame, min_person_height)
+        for box in hog_boxes:
+            parsed = self._parse_body_box(box, w_frame, h_frame)
+            parsed["source"] = "hog"
+            results.append(parsed)
 
-        if hog_boxes:
-            for box in hog_boxes:
-                parsed = self._parse_body_box(box, w_frame, h_frame)
-                parsed["source"] = "hog"
-                results.append(parsed)
-            if self.verbose:
-                print(f"[PersonDetector] HOG: {len(results)} người phát hiện.")
-            return results
-
-        # ── Fallback: Face-based ──
-        if self.use_face_fallback and self.face_cascade is not None:
+        # ── 2. Bổ sung từ Face Detection (YuNet hoặc Cascade) ──
+        # Đảm bảo mọi học sinh có mặt trong khung hình đều có body_box riêng,
+        # tránh trường hợp HOG bỏ sót học sinh đứng sát nhau.
+        if self.use_face_fallback and (self.yunet is not None or self.face_cascade is not None):
             face_boxes = self._detect_faces(frame)
-            if face_boxes:
-                for fbox in face_boxes:
+            for fbox in face_boxes:
+                fx, fy, fw, fh = fbox
+                fcx, fcy = fx + fw // 2, fy + fh // 2
+
+                # Kiểm tra mặt này đã nằm trong body_box của HOG nào chưa
+                covered_by_hog = False
+                for r in results:
+                    bx, by, bw, bh = r["body_box"]
+                    if bx <= fcx <= bx + bw and by <= fcy <= by + bh:
+                        covered_by_hog = True
+                        break
+
+                if not covered_by_hog:
                     body_box = self._estimate_body_from_face(fbox, w_frame, h_frame)
                     parsed   = self._parse_body_box(body_box, w_frame, h_frame)
                     parsed["source"] = "face"
                     results.append(parsed)
-                if self.verbose:
-                    print(f"[PersonDetector] FALLBACK Face→Body: {len(results)} người.")
-                return results
 
-        # ── Không tìm thấy gì → Dùng toàn frame ──
+            if self.verbose and results:
+                print(f"[PersonDetector] Tổng cộng: {len(results)} người phát hiện (HOG + Face).")
+
+        if results:
+            return results
+
+        # ── 3. Không tìm thấy gì → Dùng toàn frame ──
         if self.verbose:
             print("[PersonDetector] Không phát hiện người — dùng toàn frame.")
         full_box = (0, 0, w_frame, h_frame)
@@ -192,34 +227,47 @@ class PersonDetector:
     # FACE DETECTION (FALLBACK)
     # ──────────────────────────────────────────────────────────────────
     def _detect_faces(self, frame: np.ndarray) -> list[tuple]:
-        """Phát hiện khuôn mặt trong frame."""
-        gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        gray  = cv2.equalizeHist(gray)   # Cải thiện độ tương phản
-        faces = self.face_cascade.detectMultiScale(
-            gray,
-            scaleFactor = 1.1,
-            minNeighbors= 5,
-            minSize     = (30, 30)
-        )
-        return list(faces) if len(faces) > 0 else []
+        """Phát hiện khuôn mặt trong frame dùng YuNet DNN hoặc Haar cascade."""
+        h, w = frame.shape[:2]
+        if self.yunet is not None:
+            try:
+                self.yunet.setInputSize((w, h))
+                _, faces = self.yunet.detect(frame)
+                if faces is not None and len(faces) > 0:
+                    return [(int(f[0]), int(f[1]), int(f[2]), int(f[3])) for f in faces]
+            except Exception:
+                pass
+
+        if self.face_cascade is not None:
+            try:
+                gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                gray  = cv2.equalizeHist(gray)
+                faces = self.face_cascade.detectMultiScale(
+                    gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30)
+                )
+                return list(faces) if len(faces) > 0 else []
+            except Exception:
+                return []
+        return []
 
     def _estimate_body_from_face(self, face_box: tuple,
                                   frame_w: int, frame_h: int) -> tuple:
         """
         Ước tính bounding box thân người từ khuôn mặt.
 
-        Nguyên lý: Trung bình đầu người = 1/7.5 chiều cao cơ thể.
-        Đặt đầu vào 1/7 trên cùng → tính thân xuống dưới.
+        Nguyên lý nhân trắc học:
+        - Thân người trung bình cao gấp ~6.5 lần khuôn mặt.
+        - Chiều rộng vai bằng ~2.6 lần chiều rộng mặt.
+        - Đỉnh đầu cao hơn mắt/mặt khoảng 0.2 lần chiều cao mặt.
         """
         fx, fy, fw, fh = face_box
 
-        # Mở rộng chiều ngang để bao thân
         body_w = int(fw * FACE_TO_BODY_WIDTH_RATIO)
         body_h = int(fh * FACE_TO_BODY_HEIGHT_RATIO)
 
         # Căn giữa theo trục ngang
         body_x = fx + fw // 2 - body_w // 2
-        body_y = fy - int(fh * 0.3)  # Một chút phía trên khuôn mặt
+        body_y = max(0, fy - int(fh * 0.2))  # Đỉnh đầu
 
         # Clip vào frame
         body_x = max(0, body_x)
@@ -320,11 +368,11 @@ class PersonDetector:
                 violation_label = f"LOI: GIA MAO KHUON MAT ({spoof})"
             elif uniform == "FAIL":
                 is_violation = True
-                violation_label = label_info.get("message", "LOI: Sai trang phuc")
+                violation_label = label_info.get("uniform_message") or label_info.get("message", "LOI: Sai trang phuc")
             elif is_stranger:
                 is_violation = True
                 violation_label = "LOI: NGUOI LA"
-            elif qr_scanned and face_matched and uniform in ("OK", "SKIP"):
+            elif (face_matched or qr_scanned) and uniform in ("OK", "SKIP"):
                 is_valid = True
 
         # Màu Bounding Box & nhấp nháy
@@ -346,7 +394,7 @@ class PersonDetector:
         # 1. Vẽ Khung cơ thể (Body Box)
         cv2.rectangle(img, (bx, by), (bx + bw, by + bh), body_color, thick)
 
-        # Góc Target Accent
+        # Góc Target Accent cho Body Box
         line_len = min(22, max(6, bw // 4), max(6, bh // 4))
         # Top-Left
         cv2.line(img, (bx, by), (bx + line_len, by), corner_color, thick + 1)
@@ -361,21 +409,81 @@ class PersonDetector:
         cv2.line(img, (bx + bw, by + bh), (bx + bw - line_len, by + bh), corner_color, thick + 1)
         cv2.line(img, (bx + bw, by + bh), (bx + bw, by + bh - line_len), corner_color, thick + 1)
 
-        # 2. Vẽ Khung khuôn mặt (Face Box)
+        # 2. Badge Kiểm Tra Trang Phục (Uniform Inspection Badge) trên Body Box
+        if label_info:
+            u_status = label_info.get("uniform_status", "")
+            u_msg    = label_info.get("uniform_message", "")
+            u_lbl    = label_info.get("uniform_label", "")
+
+            if u_status == "OK":
+                u_text = f"TRANG PHUC: HOP LE ({u_lbl or 'Chuan'})"
+                u_bg   = (0, 140, 40)
+            elif u_status == "FAIL":
+                u_text = f"SAI TRANG PHUC: {u_msg[:24] if u_msg else 'Khong dung'}"
+                u_bg   = (0, 0, 200)
+            elif u_status in ("UNCLEAR", "CHUA_CHECK", ""):
+                u_text = "DANG QUET TRANG PHUC..."
+                u_bg   = (0, 120, 200)
+            elif u_status == "SKIP":
+                u_text = "TRANG PHUC: TU DO / NGHI"
+                u_bg   = (140, 90, 0)
+            else:
+                u_text = f"TRANG PHUC: {u_status}"
+                u_bg   = (60, 60, 60)
+
+            (u_w, u_h), _ = cv2.getTextSize(u_text, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+            u_pad = min(img.shape[1] - bx, u_w + 10)
+            cv2.rectangle(img, (bx, by), (bx + u_pad, min(img.shape[0], by + u_h + 10)), u_bg, -1)
+            cv2.putText(img, u_text, (bx + 5, by + u_h + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1)
+
+        # 3. Vẽ Khung khuôn mặt & Đường nối đồng bộ Face <-> Body
         if face_location is not None:
             top, right, bottom, left = face_location
+            fcx = (left + right) // 2
+            bcx = bx + bw // 2
+
+            # Đường nối quang học (Synchronized Fusion Link) Face -> Body
+            beam_col = (0, 220, 80) if is_valid else ((0, 0, 255) if is_violation else (0, 220, 255))
+            cv2.line(img, (fcx, bottom), (bcx, by), beam_col, 2, cv2.LINE_AA)
+            cv2.circle(img, (fcx, bottom), 3, beam_col, -1)
+            cv2.circle(img, (bcx, by), 3, beam_col, -1)
+
+            # Khung khuôn mặt với góc accent
             face_color = body_color
             cv2.rectangle(img, (left, top), (right, bottom), face_color, 2)
-            tag = "VI PHAM" if is_violation else ("HOP LE" if is_valid else "FACE TARGET")
-            cv2.putText(img, tag, (left, max(15, top - 6)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, face_color, 1)
+            f_len = min(12, max(4, (right - left) // 4))
+            cv2.line(img, (left, top), (left + f_len, top), corner_color, 3)
+            cv2.line(img, (left, top), (left, top + f_len), corner_color, 3)
+            cv2.line(img, (right, top), (right - f_len, top), corner_color, 3)
+            cv2.line(img, (right, top), (right, top + f_len), corner_color, 3)
 
-        # 3. Panel nhãn Visual Flagging trên Target
+            # Badge khuôn mặt
+            if label_info:
+                name = label_info.get("name", "Nguoi dung")
+                sid = label_info.get("student_id", "")
+                if label_info.get("face_matched"):
+                    f_tag = f"MAT: {name} ({sid})" if sid else f"MAT: {name}"
+                    f_bg = (0, 140, 40)
+                elif label_info.get("is_stranger"):
+                    f_tag = "MAT: NGUOI LA"
+                    f_bg = (0, 0, 200)
+                else:
+                    f_tag = "MAT: DANG QUET..."
+                    f_bg = (20, 20, 20)
+            else:
+                f_tag = "MAT: DANG QUET..."
+                f_bg = (20, 20, 20)
+
+            (ftw, fth), _ = cv2.getTextSize(f_tag, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+            f_y = max(fth + 8, top - 6)
+            cv2.rectangle(img, (left, f_y - fth - 4), (left + ftw + 8, f_y + 2), f_bg, -1)
+            cv2.putText(img, f_tag, (left + 4, f_y - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1)
+
+        # 4. Panel Header Target ID
         if label_info:
             trk_id = label_info.get("track_id", "?")
             name = label_info.get("name", "Nguoi dung")
             sid = label_info.get("student_id", "")
-            uniform = label_info.get("uniform_status", "CHUA_CHECK")
 
             if is_violation:
                 text = f"[TARGET #{trk_id}] {name} ({sid}) | {violation_label}"
@@ -384,13 +492,14 @@ class PersonDetector:
                 text = f"[TARGET #{trk_id}] {name} ({sid}) | HOP LE [OK]"
                 bg_color = (0, 140, 40)
             else:
-                text = f"[TARGET #{trk_id}] {name} ({sid if sid else 'N/A'}) | Uni:{uniform} | CHUYEN CAN..."
+                text = f"[TARGET #{trk_id}] {name} ({sid if sid else 'N/A'}) | CHUYEN CAN..."
                 bg_color = (20, 20, 20)
 
             pad_w = min(img.shape[1] - bx, len(text) * 9 + 12)
-            cv2.rectangle(img, (bx, max(0, by - 26)), (bx + pad_w, max(26, by)), bg_color, -1)
-            cv2.putText(img, text, (bx + 6, max(18, by - 7)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
+            header_y = max(0, by - 24)
+            cv2.rectangle(img, (bx, header_y), (bx + pad_w, max(24, by)), bg_color, -1)
+            cv2.putText(img, text, (bx + 6, max(16, by - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
 
         return img
 

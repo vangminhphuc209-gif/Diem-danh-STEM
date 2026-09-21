@@ -33,7 +33,18 @@ export async function request(endpoint, options = {}) {
     config.body = JSON.stringify(options.body);
   }
 
-  const response = await fetch(`${API_BASE}${endpoint}`, config);
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${endpoint}`, config);
+  } catch (err) {
+    if (err?.name === 'TypeError' || err?.message?.includes('Failed to fetch')) {
+      const netErr = new Error('Không thể kết nối đến máy chủ Backend (Máy chủ chưa khởi động hoặc mất mạng). Vui lòng thử lại sau.');
+      netErr.status = 0;
+      netErr.isNetworkError = true;
+      throw netErr;
+    }
+    throw err;
+  }
 
   // Xử lý tự động Refresh Token khi Access Token hết hạn (HTTP 401)
   if (response.status === 401 && !endpoint.includes('/auth/login') && !endpoint.includes('/auth/refresh')) {

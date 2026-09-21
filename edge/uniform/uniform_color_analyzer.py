@@ -33,13 +33,20 @@ from typing import Tuple, Optional
 
 
 # ==================== TU DONG LOAD CALIBRATION CONFIG ====================
-_CONFIG_PATH = Path(__file__).parent / "data" / "hsv_config.json"
+_BASE = Path(__file__).parent
+_CANDIDATE_CONFIG_PATHS = [
+    _BASE.parent / "data" / "hsv_config.json",          # edge/data/hsv_config.json
+    _BASE / "data" / "hsv_config.json",                 # edge/uniform/data/hsv_config.json
+    _BASE.parent / "tools" / "data" / "hsv_config.json",# edge/tools/data/hsv_config.json
+]
+_CONFIG_PATH = next((p for p in _CANDIDATE_CONFIG_PATHS if p.exists()), _BASE.parent / "data" / "hsv_config.json")
 
-# Gia tri mac dinh (dung khi chua calibrate)
+# Gia tri mac dinh (dung khi chua calibrate - toi uu do chinh xac cao cho cong truong)
 _DEFAULTS = {
-    "white"      : {"s_max": 60,  "v_min": 160},
-    "blue"       : {"h_min": 95,  "h_max": 135, "s_min": 60, "v_min": 40},
-    "dark_pants" : {"v_max": 100, "ratio_min": 0.45},
+    "white"      : {"s_max": 70,  "v_min": 145},
+    "blue"       : {"h_min": 85,  "h_max": 138, "s_min": 40, "v_min": 35},
+    "dark_pants" : {"v_max": 115, "ratio_min": 0.42},
+    "options"    : {"waist_up_auto_ignore_pants": True},
 }
 
 def _load_hsv_config() -> dict:
@@ -53,7 +60,7 @@ def _load_hsv_config() -> dict:
             print(f"                Calibrated at: {cal_time}")
             # Merge voi default de dam bao day du key
             merged = {k: dict(v) for k, v in _DEFAULTS.items()}
-            for section in ("white", "blue", "dark_pants"):
+            for section in ("white", "blue", "dark_pants", "options"):
                 if section in cfg:
                     merged[section].update(cfg[section])
             return merged
@@ -68,8 +75,8 @@ _CFG = _load_hsv_config()
 # (Cac bien nay duoc cap nhat tu _CFG, co the ghi de bang calibration)
 
 # Ao trang: Sac bao hoa thap (it mau), Do sang cao
-WHITE_S_MAX = _CFG["white"]["s_max"]    # Saturation <= 60: gan nhu trang/xam sang
-WHITE_V_MIN = _CFG["white"]["v_min"]    # Value >= 160: du sang (tranh mau xam toi)
+WHITE_S_MAX = _CFG["white"]["s_max"]    # Saturation <= 70: bat tot duoi nang vang som
+WHITE_V_MIN = _CFG["white"]["v_min"]    # Value >= 145: bat tot trong bong ram cong truong
 
 # Ao xanh duong (doan vien): Hue trong vung xanh duong
 BLUE_H_MIN  = _CFG["blue"]["h_min"]     # Hue bat dau vung xanh duong
@@ -77,12 +84,13 @@ BLUE_H_MAX  = _CFG["blue"]["h_max"]     # Hue ket thuc vung xanh duong
 BLUE_S_MIN  = _CFG["blue"]["s_min"]     # Du bao hoa (khong phai xam)
 BLUE_V_MIN  = _CFG["blue"]["v_min"]     # Khong qua toi
 
-# Quan toi mau: Do sang (Value) thap
-DARK_V_MAX      = _CFG["dark_pants"]["v_max"]       # Value <= 100: duoc coi la toi mau
-DARK_RATIO_MIN  = _CFG["dark_pants"]["ratio_min"]   # It nhat 45% diem anh phai la toi mau
+# Quan toi mau: Do sang (Value) thap hoac xanh den
+DARK_V_MAX      = _CFG["dark_pants"]["v_max"]       # Value <= 115: bao gom ca quan vai/jean toi mau
+DARK_RATIO_MIN  = _CFG["dark_pants"]["ratio_min"]   # >= 42%
+WAIST_UP_IGNORE = _CFG.get("options", {}).get("waist_up_auto_ignore_pants", False)
 
 # Nguong do chinh xac toi thieu de chap nhan ket qua
-MIN_PIXEL_RATIO = 0.30  # 30% pixels phai khop moi duoc tin tuong
+MIN_PIXEL_RATIO = 0.42  # 42% pixels vung nguc phai khop moi duoc tin tuong
 
 
 # ==================== KET QUA ====================
@@ -104,13 +112,28 @@ class UniformColorAnalyzer:
     """
     Phan tich trang phuc bang mau sac HSV.
     Ket hop voi uniform_checker.py de kiem tra day du.
+
+    Neu pose_estimator duoc cung cap, su dung YOLOv8-Pose de xac dinh
+    chinh xac vung ao/quan theo khop xuong thay vi ti le co dinh.
     """
 
-    # Chia khung hinh thanh vung ao va quan
+    # Chia khung hinh thanh vung ao va quan (fallback khi khong co pose)
     # Vung ao: tu 15% den 55% chieu cao (tranh mat, co)
     # Vung quan: tu 55% den 90% chieu cao (tranh giay)
     SHIRT_ZONE = (0.15, 0.55)
     PANTS_ZONE = (0.55, 0.90)
+
+    def __init__(self, pose_estimator=None):
+        """
+        Args:
+            pose_estimator: Instance cua PoseEstimator (edge/pose_estimator.py).
+                           None = chi dung phuong phap HSV voi ti le co dinh.
+        """
+        self.pose_estimator = pose_estimator
+        if pose_estimator is not None and pose_estimator.available:
+            print("[ColorAnalyzer] Che do: Pose-guided zones (YOLOv8-Pose)")
+        else:
+            print("[ColorAnalyzer] Che do: Fixed-ratio zones (fallback)")
 
     # ----------------------------------------------------------------
     # HAM CHINH: KIEM TRA TRANG PHUC THEO NGAY
@@ -149,30 +172,107 @@ class UniformColorAnalyzer:
         # co dieu kien anh sang qua khac biet.
         v_gain = self._compute_lighting_gain(body_region)
 
-        # Lay vung ao va quan
-        shirt_region = self._get_zone(body_region, *self.SHIRT_ZONE)
-        pants_region = self._get_zone(body_region, *self.PANTS_ZONE)
+        # =====================================================================
+        # BUOC 1: Thu dung YOLOv8-Pose de xac dinh vung ao/quan chinh xac
+        # =====================================================================
+        pose_zones = None
+        used_pose  = False
+        if self.pose_estimator is not None and self.pose_estimator.available:
+            try:
+                pose_zones = self.pose_estimator.get_body_zones(frame, body_box)
+            except Exception as _pe_err:
+                pose_zones = None
+
+        if pose_zones is not None:
+            # --- Pose thanh cong: dung zone tu khop xuong ---
+            shirt_zone = pose_zones["shirt_zone"]
+            pants_zone = pose_zones["pants_zone"]
+            is_pants_visible = pose_zones["is_pants_visible"]
+            used_pose = True
+        else:
+            # --- Fallback: ti le co dinh ---
+            shirt_zone = self.SHIRT_ZONE
+            pants_zone = self.PANTS_ZONE
+            is_pants_visible = None   # Chua biet
+
+        # =====================================================================
+        # BUOC 2: Cat vung ao va quan theo zones da chon
+        # =====================================================================
+        shirt_region = self._get_zone(body_region, *shirt_zone)
+        pants_region = self._get_zone(body_region, *pants_zone)
 
         # Phan tich mau
         shirt_analysis = self._analyze_shirt_region(shirt_region, v_gain)
-        pants_analysis = self._analyze_pants_darkness(pants_region, v_gain)
+        pants_analysis = self._analyze_pants_darkness(pants_region)
+
+        # =====================================================================
+        # BUOC 3: Xac dinh is_waist_up (quan ngoai khung / khong phat hien duoc)
+        # =====================================================================
+        is_waist_up = False
+        fh, fw = frame.shape[:2]
+        if body_box is not None:
+            bx, by, bw, bh = body_box
+            aspect_ratio = float(bh) / max(1, bw)
+            touches_bottom = (by + bh >= fh - 35)
+        else:
+            aspect_ratio = float(fh) / max(1, fw)
+            touches_bottom = True
+
+        if used_pose:
+            # Pose-guided: chi coi la waist_up khi YOLO bao khong thay chan/goi
+            if not is_pants_visible:
+                is_waist_up = True
+        else:
+            # Fallback heuristic (logic cu):
+            # 1. Vung quan trong hoac khong hop le
+            # 2. Khung cat mep duoi frame va ti le khung < 1.95 (nua nguoi)
+            # 3. Vung quan bi mau ao tran xuong
+            if pants_region is None or pants_region.size == 0:
+                is_waist_up = True
+            elif touches_bottom and aspect_ratio < 1.95:
+                is_waist_up = True
+            elif pants_region is not None and pants_region.size > 0:
+                p_hsv = cv2.cvtColor(pants_region, cv2.COLOR_BGR2HSV)
+                if v_gain > 1.0:
+                    v_ch = p_hsv[:, :, 2].astype(np.float32) * v_gain
+                    p_hsv[:, :, 2] = np.clip(v_ch, 0, 255).astype(np.uint8)
+                p_total = max(1, p_hsv.shape[0] * p_hsv.shape[1])
+
+                pw_mask1 = cv2.inRange(p_hsv, np.array([0, 0, WHITE_V_MIN]), np.array([179, WHITE_S_MAX, 255]))
+                pw_mask2 = cv2.inRange(p_hsv, np.array([0, 0, 115]), np.array([179, 35, WHITE_V_MIN]))
+                pw_ratio = float(np.sum(cv2.bitwise_or(pw_mask1, pw_mask2) > 0)) / p_total
+
+                pb_mask = cv2.inRange(p_hsv, np.array([BLUE_H_MIN, BLUE_S_MIN, BLUE_V_MIN]), np.array([BLUE_H_MAX, 255, 255]))
+                pb_ratio = float(np.sum(pb_mask > 0)) / p_total
+
+                if shirt_analysis["detected"] == "trang" and pw_ratio >= 0.25 and touches_bottom:
+                    is_waist_up = True
+                elif shirt_analysis["detected"] == "xanh_duong" and pb_ratio >= 0.25 and touches_bottom:
+                    is_waist_up = True
+
+        if is_waist_up:
+            pants_analysis["color_desc"] = "khong_xac_dinh"
+            pants_analysis["is_dark"] = False
+
+        # Luu pose_zones vao debug (de hien thi trong draw_result)
+        pants_analysis["_pose_zones"]  = pose_zones
+        pants_analysis["_used_pose"]   = used_pose
 
         # Ap dung quy dinh theo ngay
-        return self._apply_rule(weekday, shirt_analysis, pants_analysis)
+        return self._apply_rule(weekday, shirt_analysis, pants_analysis, is_waist_up=is_waist_up)
 
     @staticmethod
     def _compute_lighting_gain(body_region: np.ndarray,
-                                target_median_v: float = 140.0,
-                                gain_min: float = 0.5,
-                                gain_max: float = 2.0) -> float:
-        """[fix] Tinh he so bu do sang dua tren trung vi kenh V cua toan bo
-        vung than nguoi. Gioi han gain trong [gain_min, gain_max] de tranh
-        khuech dai nhieu qua muc trong dieu kien qua toi/qua sang."""
+                                target_median_v: float = 135.0,
+                                gain_min: float = 1.0,
+                                gain_max: float = 1.5) -> float:
+        """Tinh he so bu do sang chi khi anh bi thieu sang (median_v < 135).
+        Tuyet doi khong giam do sang (gain >= 1.0) de tranh lam toi ao trang ngoai troi."""
         if body_region is None or body_region.size == 0:
             return 1.0
         hsv = cv2.cvtColor(body_region, cv2.COLOR_BGR2HSV)
         median_v = float(np.median(hsv[:, :, 2]))
-        if median_v < 1:
+        if median_v < 1 or median_v >= target_median_v:
             return 1.0
         gain = target_median_v / median_v
         return float(np.clip(gain, gain_min, gain_max))
@@ -181,28 +281,34 @@ class UniformColorAnalyzer:
     # CAC HAM PHAN TICH MAU
     # ----------------------------------------------------------------
     def _analyze_shirt_region(self, region: np.ndarray, v_gain: float = 1.0) -> dict:
-        """Phan tich mau ao: trang, xanh duong, hay khac."""
+        """Phan tich mau ao: trang, xanh duong, hay khac voi co che phat hien mau xung dot."""
         if region is None or region.size == 0:
             return {"detected": "unknown", "white_ratio": 0.0,
-                    "blue_ratio": 0.0, "dominant_hsv": (0, 0, 0)}
+                    "blue_ratio": 0.0, "conflict_ratio": 0.0, "dominant_hsv": (0, 0, 0)}
 
         hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        # [fix] Ap dung he so bu sang truoc khi so nguong
-        if v_gain != 1.0:
+        if v_gain > 1.0:
             v_ch = hsv[:, :, 2].astype(np.float32) * v_gain
             hsv[:, :, 2] = np.clip(v_ch, 0, 255).astype(np.uint8)
-        total_pixels = hsv.shape[0] * hsv.shape[1]
+        total_pixels = max(1, hsv.shape[0] * hsv.shape[1])
 
         # --- Kiem tra MAU TRANG ---
-        # Trang: Saturation thap + Value cao
-        white_mask = cv2.inRange(
+        # 1. Trang tieu chuan: Saturation <= WHITE_S_MAX, Value >= WHITE_V_MIN
+        white_mask1 = cv2.inRange(
             hsv,
-            np.array([0,         0,         WHITE_V_MIN]),
+            np.array([0,         0,           WHITE_V_MIN]),
             np.array([179,       WHITE_S_MAX, 255])
         )
+        # 2. Trang trong bong ram / sang som: Saturation rat thap (<= 35), Value >= 115
+        white_mask2 = cv2.inRange(
+            hsv,
+            np.array([0,         0,           115]),
+            np.array([179,       35,          WHITE_V_MIN])
+        )
+        white_mask = cv2.bitwise_or(white_mask1, white_mask2)
         white_ratio = float(np.sum(white_mask > 0)) / total_pixels
 
-        # --- Kiem tra MAU XANH DUONG ---
+        # --- Kiem tra MAU XANH DUONG (Ao Doan) ---
         blue_mask = cv2.inRange(
             hsv,
             np.array([BLUE_H_MIN, BLUE_S_MIN, BLUE_V_MIN]),
@@ -210,71 +316,90 @@ class UniformColorAnalyzer:
         )
         blue_ratio = float(np.sum(blue_mask > 0)) / total_pixels
 
+        # --- KIEM TRA MAU XUNG DOT (CONFLICT COLORS) ---
+        # Mau sac dam: Saturation > 65 va Value > 50 (do, vang, cam, tim, xanh la...)
+        # Hoac mau toi han: Value < 75 (den, xam dam, nau)
+        conflict_mask1 = cv2.inRange(hsv, np.array([0, 65, 50]), np.array([179, 255, 255]))
+        conflict_mask2 = cv2.inRange(hsv, np.array([0, 0, 0]), np.array([179, 255, 75]))
+        conflict_mask = cv2.bitwise_or(conflict_mask1, conflict_mask2)
+        conflict_ratio = float(np.sum(conflict_mask > 0)) / total_pixels
+
         # Mau trung binh de debug
         mean_hsv = cv2.mean(hsv)[:3]
 
-        # Quyet dinh mau chinh
-        if white_ratio >= MIN_PIXEL_RATIO:
+        # Quyet dinh mau chinh voi do chinh xac cao:
+        if white_ratio >= MIN_PIXEL_RATIO and conflict_ratio <= 0.35:
             detected = "trang"
-        elif blue_ratio >= MIN_PIXEL_RATIO:
+        elif blue_ratio >= 0.28:
             detected = "xanh_duong"
-        elif white_ratio >= 0.15:
-            detected = "co_trang_1_phan"  # Co trang nhung khong du
+        elif white_ratio >= 0.20:
+            detected = "co_trang_1_phan"  # Co trang nhung khong du chuan dong phuc
         else:
             detected = "khac"
 
         return {
-            "detected"    : detected,
-            "white_ratio" : round(white_ratio, 3),
-            "blue_ratio"  : round(blue_ratio, 3),
-            "dominant_hsv": tuple(int(x) for x in mean_hsv),
+            "detected"      : detected,
+            "white_ratio"   : round(white_ratio, 3),
+            "blue_ratio"    : round(blue_ratio, 3),
+            "conflict_ratio": round(conflict_ratio, 3),
+            "dominant_hsv"  : tuple(int(x) for x in mean_hsv),
         }
 
-    def _analyze_pants_darkness(self, region: np.ndarray, v_gain: float = 1.0) -> dict:
-        """Kiem tra quan co toi mau khong."""
+    def _analyze_pants_darkness(self, region: np.ndarray) -> dict:
+        """Kiem tra quan co toi mau khong (chong nhan nham quan sang mau)."""
         if region is None or region.size == 0:
-            return {"is_dark": False, "dark_ratio": 0.0, "mean_value": 255}
+            return {"is_dark": False, "dark_ratio": 0.0, "mean_value": 255, "color_desc": "khong ro"}
 
         hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-        # [fix] Ap dung cung he so bu sang nhu vung ao de giu tuong quan dung
-        if v_gain != 1.0:
-            v_ch = hsv[:, :, 2].astype(np.float32) * v_gain
-            hsv[:, :, 2] = np.clip(v_ch, 0, 255).astype(np.uint8)
-        total_pixels = hsv.shape[0] * hsv.shape[1]
+        total_pixels = max(1, hsv.shape[0] * hsv.shape[1])
 
-        # Toi mau: Value thap
-        dark_mask = cv2.inRange(
+        # Toi mau 1: Den / Xam toi (Value <= DARK_V_MAX)
+        dark_mask1 = cv2.inRange(
             hsv,
             np.array([0,   0,   0]),
             np.array([179, 255, DARK_V_MAX])
         )
+        # Toi mau 2: Xanh den / tim than hoc sinh (Hue 100-140, Value <= 125)
+        dark_mask2 = cv2.inRange(
+            hsv,
+            np.array([100, 35,  0]),
+            np.array([140, 255, 125])
+        )
+        dark_mask = cv2.bitwise_or(dark_mask1, dark_mask2)
         dark_ratio  = float(np.sum(dark_mask > 0)) / total_pixels
         mean_value  = float(np.mean(hsv[:, :, 2]))  # Trung binh do sang
 
-        is_dark     = dark_ratio >= DARK_RATIO_MIN
+        # Phat hien quan sang mau (quan bo trang/kem/sang)
+        bright_mask = cv2.inRange(hsv, np.array([0, 0, 145]), np.array([179, 80, 255]))
+        bright_ratio = float(np.sum(bright_mask > 0)) / total_pixels
+
+        # Quan dat chuan toi mau: dark_ratio >= DARK_RATIO_MIN va khong bi sang mau lan at
+        is_dark = (dark_ratio >= DARK_RATIO_MIN) and (bright_ratio < 0.35)
 
         # Mo ta
-        if dark_ratio >= 0.65:
+        if dark_ratio >= 0.60:
             color_desc = "den/xanh den"
-        elif dark_ratio >= 0.45:
+        elif is_dark:
             color_desc = "toi mau"
-        elif mean_value > 170:
+        elif bright_ratio >= 0.35 or mean_value > 165:
             color_desc = "sang mau"
         else:
             color_desc = "trung binh"
 
         return {
-            "is_dark"    : is_dark,
-            "dark_ratio" : round(dark_ratio, 3),
-            "mean_value" : round(mean_value, 1),
-            "color_desc" : color_desc,
+            "is_dark"     : is_dark,
+            "dark_ratio"  : round(dark_ratio, 3),
+            "bright_ratio": round(bright_ratio, 3),
+            "mean_value"  : round(mean_value, 1),
+            "color_desc"  : color_desc,
         }
 
     # ----------------------------------------------------------------
     # AP DUNG QUY DINH THEO NGAY TRONG TUAN
     # ----------------------------------------------------------------
     def _apply_rule(self, weekday: int,
-                    shirt: dict, pants: dict) -> ColorCheckResult:
+                    shirt: dict, pants: dict,
+                    is_waist_up: bool = False) -> ColorCheckResult:
 
         shirt_color = shirt["detected"]
         pants_desc  = pants["color_desc"]
@@ -286,10 +411,13 @@ class UniformColorAnalyzer:
             "dark_pants_ratio": pants["dark_ratio"],
             "mean_pants_value": pants["mean_value"],
             "shirt_hsv_mean"  : shirt["dominant_hsv"],
+            "is_waist_up"     : is_waist_up,
+            "_pose_zones"     : pants.get("_pose_zones"),
+            "_used_pose"      : pants.get("_used_pose", False),
         }
 
-        # ----- THU 3 (weekday=1) va THU 5 (weekday=3): AO TRANG + QUAN TOI -----
-        if weekday in (1, 3):
+        # ----- THU 3 (weekday=1), THU 4 (weekday=2) va THU 5 (weekday=3): AO TRANG + QUAN DEN/TOI -----
+        if weekday in (1, 2, 3):
             is_shirt_ok = shirt_color in ("trang",)
             is_pants_ok = is_pants_dark
 
@@ -299,7 +427,27 @@ class UniformColorAnalyzer:
                     shirt_color="Trang", pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"OK: Ao trang + quan toi ({pants['dark_ratio']*100:.0f}% toi)",
+                    message=f"OK: Ao trang + quan den ({pants['dark_ratio']*100:.0f}% toi)",
+                    debug_colors=debug
+                )
+            elif is_shirt_ok and is_waist_up:
+                # Ao trang hop le nhung chua thay quan (chua xac dinh duoc quan do ngoai khung)
+                return ColorCheckResult(
+                    status="OK", is_shirt_ok=True, is_pants_ok=True,
+                    shirt_color="Trang", pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt["white_ratio"],
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message="OK: Ao trang (Quan: Khong xac dinh - ngoai khung)",
+                    debug_colors=debug
+                )
+            elif not is_shirt_ok and is_waist_up:
+                # Ao khong dung va chua xac dinh duoc quan -> Chi bao loi ao
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=False, is_pants_ok=True,
+                    shirt_color=shirt_color, pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt["white_ratio"],
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"SAI AO: Can ao trang (phat hien: {shirt_color}) - Quan: Khong xac dinh",
                     debug_colors=debug
                 )
             elif not is_shirt_ok and not is_pants_ok:
@@ -308,7 +456,7 @@ class UniformColorAnalyzer:
                     shirt_color=shirt_color, pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message="SAI: Can ao trang + quan toi mau",
+                    message="SAI: Can ao trang + quan den/toi mau",
                     debug_colors=debug
                 )
             elif not is_shirt_ok:
@@ -326,7 +474,7 @@ class UniformColorAnalyzer:
                     shirt_color="Trang", pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"SAI QUAN: Quan phai toi mau (hien tai: {pants_desc})",
+                    message=f"SAI QUAN: Quan phai mau den/toi (hien tai: {pants_desc})",
                     debug_colors=debug
                 )
 
@@ -342,6 +490,27 @@ class UniformColorAnalyzer:
                     shirt_ratio=shirt["blue_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
                     message=f"OK: Ao doan xanh + quan toi ({shirt['blue_ratio']*100:.0f}% xanh)",
+                    debug_colors=debug
+                )
+            elif is_shirt_ok and is_waist_up:
+                # Ao doan xanh dung, quan chua xac dinh do ngoai khung -> Pass OK
+                return ColorCheckResult(
+                    status="OK", is_shirt_ok=True, is_pants_ok=True,
+                    shirt_color="Xanh duong", pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt["blue_ratio"],
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message="OK: Ao doan xanh (Quan: Khong xac dinh - ngoai khung)",
+                    debug_colors=debug
+                )
+            elif not is_shirt_ok and is_waist_up:
+                # Ao doan chua dat va quan chua xac dinh -> Chi bao loi ao
+                conf_pct = shirt["blue_ratio"] * 100
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=False, is_pants_ok=True,
+                    shirt_color=shirt_color, pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt["blue_ratio"],
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"SAI AO: Can ao doan xanh (chi co {conf_pct:.0f}% xanh) - Quan: Khong xac dinh",
                     debug_colors=debug
                 )
             elif not is_shirt_ok and not is_pants_ok:
@@ -401,13 +570,19 @@ class UniformColorAnalyzer:
     @staticmethod
     def _get_zone(region: np.ndarray,
                   y_start_ratio: float,
-                  y_end_ratio: float) -> np.ndarray:
+                  y_end_ratio: float,
+                  x_crop_margin: float = 0.18) -> np.ndarray:
         if region is None or region.size == 0:
             return region
-        h = region.shape[0]
+        h, w = region.shape[:2]
         y0 = int(h * y_start_ratio)
         y1 = int(h * y_end_ratio)
-        return region[y0:y1, :]
+        # Cat bo 18% vien 2 ben trai/phai de lay vung loi than nguoi (Torso Core),
+        # loai bo hoan toan tay ao, quai ba lo va phong nen nhieu 2 ben
+        x0 = int(w * x_crop_margin)
+        x1 = max(x0 + 1, int(w * (1.0 - x_crop_margin)))
+        cropped = region[y0:y1, x0:x1]
+        return cropped if cropped.size > 0 else region[y0:y1, :]
 
     # ----------------------------------------------------------------
     # VE KET QUA LEN FRAME CAMERA (De tich hop vao main.py)
@@ -432,21 +607,37 @@ class UniformColorAnalyzer:
         # Ve duong phan vung ao/quan de debug (neu co body_box)
         if body_box is not None:
             bx, by, bw, bh = body_box
-            # Vung ao (xanh la nhat)
-            shirt_y0 = by + int(bh * self.SHIRT_ZONE[0])
-            shirt_y1 = by + int(bh * self.SHIRT_ZONE[1])
-            cv2.rectangle(frame, (bx, shirt_y0), (bx+bw, shirt_y1),
-                          (0, 200, 100), 1)
-            cv2.putText(frame, "Ao", (bx + 5, shirt_y0 + 15),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 100), 1)
 
-            # Vung quan (xanh duong nhat)
-            pants_y0 = by + int(bh * self.PANTS_ZONE[0])
-            pants_y1 = by + int(bh * self.PANTS_ZONE[1])
-            cv2.rectangle(frame, (bx, pants_y0), (bx+bw, pants_y1),
-                          (200, 100, 0), 1)
-            cv2.putText(frame, "Quan", (bx + 5, pants_y0 + 15),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 100, 0), 1)
+            # Lay zones thuc su duoc dung (pose hoac fallback)
+            pose_zones = result.debug_colors.get("_pose_zones") if hasattr(result, "debug_colors") else None
+            used_pose  = result.debug_colors.get("_used_pose", False) if hasattr(result, "debug_colors") else False
+
+            if used_pose and pose_zones is not None:
+                s_top, s_bot = pose_zones["shirt_zone"]
+                p_top, p_bot = pose_zones["pants_zone"]
+                shirt_lbl = "Ao[P]"
+                pants_lbl = "Quan[P]" if pose_zones.get("is_pants_visible") else "Quan[est]"
+                s_col = (0, 230, 80)    # xanh la tuoi (pose)
+                p_col = (0, 140, 255)   # cam (pose)
+            else:
+                s_top, s_bot = self.SHIRT_ZONE
+                p_top, p_bot = self.PANTS_ZONE
+                shirt_lbl = "Ao"
+                pants_lbl = "Quan"
+                s_col = (0, 200, 100)   # xanh la nhat (fallback)
+                p_col = (200, 100, 0)   # xanh duong nhat (fallback)
+
+            shirt_y0 = by + int(bh * s_top)
+            shirt_y1 = by + int(bh * s_bot)
+            cv2.rectangle(frame, (bx, shirt_y0), (bx + bw, shirt_y1), s_col, 1)
+            cv2.putText(frame, shirt_lbl, (bx + 5, shirt_y0 + 15),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.40, s_col, 1)
+
+            pants_y0 = by + int(bh * p_top)
+            pants_y1 = by + int(bh * p_bot)
+            cv2.rectangle(frame, (bx, pants_y0), (bx + bw, pants_y1), p_col, 1)
+            cv2.putText(frame, pants_lbl, (bx + 5, pants_y0 + 15),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.40, p_col, 1)
 
         # Nen mo cho text
         overlay = frame.copy()
@@ -467,12 +658,18 @@ class UniformColorAnalyzer:
                     (0, 220, 60) if result.is_shirt_ok else (0, 80, 220), 1)
 
         # Dong chi tiet quan
-        pants_pct = result.pants_dark_ratio * 100
-        pants_icon = "V" if result.is_pants_ok else "X"
-        cv2.putText(frame,
-                    f"  Quan: {result.pants_color} (toi: {pants_pct:.0f}%) [{pants_icon}]",
-                    (x, y + 66), cv2.FONT_HERSHEY_SIMPLEX, 0.48,
-                    (0, 220, 60) if result.is_pants_ok else (0, 80, 220), 1)
+        if result.pants_color in ("khong_xac_dinh", "chua_ro_ngoai_khung"):
+            cv2.putText(frame,
+                        "  Quan: Khong xac dinh (ngoai khung) [?]",
+                        (x, y + 66), cv2.FONT_HERSHEY_SIMPLEX, 0.48,
+                        (0, 215, 255), 1)
+        else:
+            pants_pct = result.pants_dark_ratio * 100
+            pants_icon = "V" if result.is_pants_ok else "X"
+            cv2.putText(frame,
+                        f"  Quan: {result.pants_color} (toi: {pants_pct:.0f}%) [{pants_icon}]",
+                        (x, y + 66), cv2.FONT_HERSHEY_SIMPLEX, 0.48,
+                        (0, 220, 60) if result.is_pants_ok else (0, 80, 220), 1)
 
         return frame
 

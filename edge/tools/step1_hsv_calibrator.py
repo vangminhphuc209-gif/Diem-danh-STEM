@@ -48,27 +48,27 @@ from datetime import datetime
 # CẤU HÌNH
 # ──────────────────────────────────────────────────────────────────────
 BASE_DIR        = Path(__file__).parent
-CONFIG_OUTPUT   = BASE_DIR / "data" / "hsv_config.json"
+CONFIG_OUTPUT   = BASE_DIR.parent / "data" / "hsv_config.json"
 
 # Ngưỡng mặc định (đồng bộ với uniform_color_analyzer.py)
 DEFAULTS = {
     "white": {
-        "s_max": 60,    # Saturation tối đa — trắng: S thấp
-        "v_min": 160,   # Value tối thiểu — trắng: V cao
+        "s_max": 70,    # Saturation tối đa — trắng: S thấp
+        "v_min": 145,   # Value tối thiểu — trắng: V cao
     },
     "blue": {
         "h_min": 95,    # Hue bắt đầu — xanh dương Đoàn
         "h_max": 135,
-        "s_min": 60,    # Saturation tối thiểu — đủ bão hòa
+        "s_min": 55,    # Saturation tối thiểu — đủ bão hòa
         "v_min": 40,    # Không quá tối
     },
     "dark_pants": {
-        "v_max": 100,           # Value tối đa — tối màu
-        "ratio_min": 0.45,      # Tỷ lệ pixels tối tối thiểu
+        "v_max": 115,           # Value tối đa — tối màu
+        "ratio_min": 0.38,      # Tỷ lệ pixels tối tối thiểu
     }
 }
 
-WINDOW_MAIN    = "HSV Calibrator — Nhan phim de dieu chinh"
+WINDOW_MAIN    = "HSV Calibrator - Nhan phim de dieu chinh"
 WINDOW_MASK    = "Mask Preview (trang/xanh/toi)"
 WINDOW_TRACKBAR= "Trackbar Controls"
 

@@ -6,20 +6,20 @@
  * Production:  Cùng domain (Nginx proxy /api/* → backend)
  */
 
-const isLocalDev = [
-  'localhost',
-  '127.0.0.1',
-  '0.0.0.0'
-].includes(window.location.hostname) || window.location.port === '5173' || window.location.port === '3000';
+const isDevFrontendPort = ['5173', '3000'].includes(window.location.port);
+const isLocalHostname = ['localhost', '127.0.0.1', '0.0.0.0'].includes(window.location.hostname);
+const isLanHostname = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
+// Chỉ khi chạy Frontend độc lập (Vite port 5173/3000) mới cần gọi tường minh sang port 8000
+const isSeparateDevServer = isDevFrontendPort && (isLocalHostname || isLanHostname);
 
 const STEM_CONFIG = {
-  // Development: Gọi sang Backend FastAPI port 8000
-  // Production: Gọi same origin ('') do Nginx proxy /api/
-  API_BASE: isLocalDev
+  // Development (Vite): Gọi sang Backend FastAPI port 8000
+  // All-in-one / Production: Gọi relative ('') do FastAPI hoặc Nginx phục vụ trực tiếp
+  API_BASE: isSeparateDevServer
     ? `http://${window.location.hostname}:8000`
     : '',
 
-  WS_BASE: isLocalDev
+  WS_BASE: isSeparateDevServer
     ? `ws://${window.location.hostname}:8000`
     : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`,
 

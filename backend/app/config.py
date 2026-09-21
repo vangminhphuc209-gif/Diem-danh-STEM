@@ -34,7 +34,8 @@ APP_DESCRIPTION  = "Multi-tenant school attendance platform with AI camera integ
 APP_DEBUG        = os.getenv("DEBUG", "true").lower() == "true"
 
 # ── Database ────────────────────────────────────────────────────
-DB_PATH = BASE_DIR / "data" / "stem_platform.db"
+_custom_db = os.getenv("DATABASE_PATH")
+DB_PATH = Path(_custom_db) if _custom_db else (BASE_DIR / "data" / "stem_platform.db")
 
 # ── Security ────────────────────────────────────────────────────
 _JWT_SECRET_DEFAULT = "REPLACE_WITH_STRONG_SECRET_IN_PROD_use_openssl_rand_hex_32"
@@ -63,7 +64,12 @@ PBKDF2_ITERATIONS = 100_000
 PBKDF2_HASH       = "sha256"
 
 # ── CORS ────────────────────────────────────────────────────────
-_default_cors = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000"
+_default_cors = (
+    "http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:3000,http://127.0.0.1:3000,"
+    "http://localhost:8000,http://127.0.0.1:8000,"
+    "https://edusams.io.vn,https://www.edusams.io.vn"
+)
 _cors_env = os.getenv("CORS_ORIGINS", _default_cors)
 CORS_ORIGINS = [orig.strip() for orig in _cors_env.split(",") if orig.strip()]
 

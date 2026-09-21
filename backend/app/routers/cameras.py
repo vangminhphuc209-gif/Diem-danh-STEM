@@ -13,10 +13,17 @@ _PROJ_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 if str(_PROJ_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJ_ROOT))
 
-from fastapi import APIRouter, HTTPException, Depends, Query, Header, WebSocket
+import base64
+import time
+from datetime import datetime
+import httpx
+from fastapi import APIRouter, HTTPException, Depends, Query, Header, WebSocket, Cookie, Request, BackgroundTasks
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 
+from app.database import get_db
+from app.config import UPLOAD_DIR
+from app.routers.websocket import broadcast_to_school
 from app.core.deps import require_role
 from app.core.security import decode_access_token
 from app.services.camera_service import CameraService
@@ -33,29 +40,42 @@ log = logging.getLogger("stem.cameras")
 # ─── Pydantic DTO Schemas ────────────────────────────────────────────────────
 
 class CreateCamera(BaseModel):
-    name:          Optional[str] = None
-    location:      Optional[str] = None
-    stream_type:   str = "WEBCAM"   # WEBCAM | RTSP | HTTP_CAM
-    stream_url:    str = "0"        # "0", "1", "rtsp://...", "http://..."
-    uniform_check: bool = True      # Bật/tắt nhận diện đồng phục
-    direction:     str = "IN"       # IN | OUT | BIDIRECTIONAL
+    name:            Optional[str] = None
+    location:        Optional[str] = None
+    stream_type:     str = "WEBCAM"   # WEBCAM | RTSP | HTTP_CAM
+    stream_url:      str = "0"        # "0", "1", "rtsp://...", "http://..."
+    uniform_check:   bool = True      # Bật/tắt nhận diện đồng phục
+    occlusion_check: bool = True      # Bật/tắt cảnh báo che camera (Tamper Detection)
+    direction:       str = "IN"       # IN | OUT | BIDIRECTIONAL
 
 
 class UpdateCamera(BaseModel):
-    name:          Optional[str] = None
-    location:      Optional[str] = None
-    stream_type:   Optional[str] = None
-    stream_url:    Optional[str] = None
-    uniform_check: Optional[bool] = None
-    direction:     Optional[str] = None
+    name:            Optional[str] = None
+    location:        Optional[str] = None
+    stream_type:     Optional[str] = None
+    stream_url:      Optional[str] = None
+    uniform_check:   Optional[bool] = None
+    occlusion_check: Optional[bool] = None
+    direction:       Optional[str] = None
 
 
 class ToggleUniformRequest(BaseModel):
     enabled: Optional[bool] = None
 
 
+class ToggleOcclusionRequest(BaseModel):
+    enabled: Optional[bool] = None
+
+
 class CameraPing(BaseModel):
     secret_key: Optional[str] = None
+
+
+class CameraOcclusionAlert(BaseModel):
+    secret_key: Optional[str] = None
+    occlusion_percent: float = 60.0
+    proof_image_base64: Optional[str] = None
+    details: Optional[str] = None
 
 
 class TestConnectionRequest(BaseModel):
@@ -96,7 +116,8 @@ async def create_camera(
         stream_type=req.stream_type,
         stream_url=req.stream_url,
         uniform_check=req.uniform_check,
-        direction=req.direction
+        direction=req.direction,
+        occlusion_check=req.occlusion_check
     )
 
 
@@ -138,6 +159,19 @@ async def toggle_uniform_check(
     _check_scope(school_id, current)
     enabled = req.enabled if req else None
     return CameraService.toggle_uniform_check(school_id, camera_id, enabled)
+
+
+@router.post("/{camera_id}/toggle-occlusion")
+async def toggle_occlusion_check(
+    school_id: int,
+    camera_id: int,
+    req: Optional[ToggleOcclusionRequest] = None,
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", "INSPECTOR"))
+):
+    """Bật/tắt tính năng cảnh báo che camera (Tamper Detection >= 60%) cho trạm camera."""
+    _check_scope(school_id, current)
+    enabled = req.enabled if req else None
+    return CameraService.toggle_occlusion_check(school_id, camera_id, enabled)
 
 
 # ─── 2. Cấu hình & Đồng bộ Edge Client ────────────────────────────────────────
@@ -237,10 +271,11 @@ async def get_runtime_config(
 async def camera_ping(
     school_id: int,
     camera_id: int,
+    secret_key: Optional[str] = Query(None),
     req: Optional[CameraPing] = None
 ):
     """Nhận nhịp tim (Heartbeat) định kỳ từ trạm camera Edge."""
-    s_key = req.secret_key if req else None
+    s_key = (req.secret_key if req and req.secret_key else None) or secret_key
     return CameraService.ping_camera(school_id, camera_id, s_key)
 
 
@@ -345,6 +380,133 @@ async def test_camera_connection(
         raise HTTPException(500, f"Lỗi kiểm tra kết nối: {str(e)}")
 
 
+@router.post("/{camera_id}/occlusion-alert")
+async def report_camera_occlusion(
+    school_id: int,
+    camera_id: int,
+    req: CameraOcclusionAlert,
+    background_tasks: BackgroundTasks
+):
+    """
+    Tiếp nhận cảnh báo camera bị che khuất (>=60%) từ máy trạm Edge hoặc kiểm tra.
+    Tự động ghi nhận Security Alert và phát thông báo khẩn cấp qua WebSocket cho Giám Thị & BGH.
+    """
+    conn = get_db()
+    try:
+        station = conn.execute(
+            "SELECT * FROM camera_stations WHERE id=? AND school_id=?",
+            (camera_id, school_id)
+        ).fetchone()
+        if not station:
+            raise HTTPException(404, "Không tìm thấy trạm camera.")
+
+        if req.secret_key and station["secret_key"] and req.secret_key != station["secret_key"]:
+            raise HTTPException(401, "Mã bí mật trạm camera không khớp.")
+
+        # Kiểm tra nếu tính năng cảnh báo che khuất đang bị tắt trên camera này
+        if station["occlusion_check"] == 0:
+            return {
+                "status": "ignored",
+                "message": f"Tính năng cảnh báo che khuất đang TẮT trên trạm '{station['name']}'."
+            }
+
+        st_name = station["name"] or f"Camera #{camera_id}"
+        st_loc = station["location"] or "Khu vực cổng trường"
+        occlusion_pct = round(float(req.occlusion_percent), 1)
+
+        # Lưu ảnh bằng chứng nếu có
+        proof_image_url = None
+        if req.proof_image_base64:
+            try:
+                proofs_dir = UPLOAD_DIR / "proofs"
+                proofs_dir.mkdir(parents=True, exist_ok=True)
+                raw_b64 = req.proof_image_base64
+                if "," in raw_b64:
+                    raw_b64 = raw_b64.split(",", 1)[1]
+                img_bytes = base64.b64decode(raw_b64)
+                fn = f"occlusion_{school_id}_{camera_id}_{int(time.time()*1000)}.jpg"
+                (proofs_dir / fn).write_bytes(img_bytes)
+                proof_image_url = f"/uploads/proofs/{fn}"
+            except Exception as e:
+                log.warning(f"Không thể lưu ảnh che khuất camera: {e}")
+
+        now_dt = datetime.now()
+        iso_timestamp = now_dt.isoformat()
+        date_only = now_dt.strftime("%Y-%m-%d")
+
+        alert_title = f"🚨 CẢNH BÁO: CAMERA BỊ CHE KHUẤT ({int(occlusion_pct)}%)"
+        alert_desc = f"Camera '{st_name}' ({st_loc}) đang bị che khuất {occlusion_pct}%, mất khả năng nhìn thấy! Giám thị và Ban Giám Hiệu cần kiểm tra xử lý ngay."
+
+        # Chống spam cảnh báo nếu vừa mới gửi trong vòng 20 giây gần nhất cho cùng camera
+        recent_alert = conn.execute("""
+            SELECT id, timestamp FROM security_alerts
+            WHERE school_id=? AND camera_station_id=? AND alert_type='CAMERA_OCCLUSION' AND date_only=?
+            ORDER BY id DESC LIMIT 1
+        """, (school_id, camera_id, date_only)).fetchone()
+
+        should_insert = True
+        if recent_alert:
+            try:
+                r_dt = datetime.fromisoformat(recent_alert["timestamp"].replace(" ", "T"))
+                if abs((now_dt - r_dt).total_seconds()) < 20:
+                    should_insert = False
+                    if proof_image_url:
+                        conn.execute("UPDATE security_alerts SET proof_image_url=? WHERE id=?", (proof_image_url, recent_alert["id"]))
+                        conn.commit()
+            except Exception:
+                pass
+
+        if should_insert:
+            conn.execute("""
+                INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
+                VALUES (?, ?, 'CAMERA_OCCLUSION', ?, ?, 'IN', ?, ?, ?)
+            """, (school_id, camera_id, alert_title, alert_desc, proof_image_url, iso_timestamp, date_only))
+            conn.commit()
+
+            # Phát thông báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
+            ws_payload = {
+                "type": "SECURITY_ALERT",
+                "alert_type": "CAMERA_OCCLUSION",
+                "title": alert_title,
+                "message": alert_desc,
+                "station_name": st_name,
+                "station_id": camera_id,
+                "location": st_loc,
+                "occlusion_percent": occlusion_pct,
+                "timestamp": iso_timestamp,
+                "proof_image_url": proof_image_url
+            }
+            background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
+            log.warning(f"[SECURITY] 🚨 Cảnh báo camera bị che khuất: {st_name} ({occlusion_pct}%) tại trường {school_id}")
+
+        return {
+            "status": "success",
+            "message": f"Đã ghi nhận cảnh báo che khuất camera {st_name} ({occlusion_pct}%)",
+            "camera_id": camera_id,
+            "camera_name": st_name,
+            "occlusion_percent": occlusion_pct,
+            "proof_image_url": proof_image_url
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/{camera_id}/test-occlusion-alert")
+async def test_camera_occlusion_alert(
+    school_id: int,
+    camera_id: int,
+    background_tasks: BackgroundTasks,
+    current: dict = Depends(require_role("HEADMASTER", "INSPECTOR", "ADMIN"))
+):
+    """Kiểm thử tính năng gửi cảnh báo camera bị che khuất (>60%) về Giám Thị & BGH."""
+    _check_scope(school_id, current)
+    test_req = CameraOcclusionAlert(
+        occlusion_percent=75.0,
+        details="Thử nghiệm cảnh báo camera bị che khuất 75% từ Web Dashboard"
+    )
+    return await report_camera_occlusion(school_id, camera_id, test_req, background_tasks)
+
+
 @router.post("/{camera_id}/auto-fix-ip")
 async def auto_fix_camera_ip(
     school_id: int,
@@ -398,14 +560,45 @@ async def auto_fix_camera_ip(
 
 # ─── 4. Video Streaming, Snapshot & WebSocket Live ───────────────────────────
 
-def _authorize_viewer(token: Optional[str], authorization: str, school_id: int):
-    jwt_token = token
+def _authorize_viewer(
+    token: Optional[str],
+    authorization: str,
+    school_id: int,
+    camera_id: Optional[int] = None,
+    key: Optional[str] = None,
+    cookie_token: Optional[str] = None
+):
+    """
+    Xác thực người xem luồng video:
+    1. Hỗ trợ khóa bảo mật trạm camera ?key=... hoặc ?secret=... (xem trực tiếp vĩnh viễn trên VLC / OBS / Browser).
+    2. Hỗ trợ Cookie đăng nhập của trình duyệt (access_token).
+    3. Hỗ trợ Token JWT qua query param (?token=...) hoặc Header Bearer.
+    """
+    # 1. Khóa trạm camera vĩnh viễn (?key=... hoặc ?secret=...)
+    if key and camera_id:
+        from app.database import get_db
+        conn = get_db()
+        try:
+            cam = conn.execute(
+                "SELECT secret_key FROM camera_stations WHERE id=? AND school_id=?",
+                (camera_id, school_id)
+            ).fetchone()
+            if cam and cam["secret_key"] and cam["secret_key"].strip() == key.strip():
+                return {"role": "CAMERA_KEY", "school_id": school_id}
+        finally:
+            conn.close()
+
+    # 2. Token JWT qua Query param, Cookie hoặc Header Authorization
+    jwt_token = token or cookie_token
     if not jwt_token and authorization.startswith("Bearer "):
         jwt_token = authorization.removeprefix("Bearer ").strip()
 
     claims = decode_access_token(jwt_token) if jwt_token else None
     if not claims:
-        raise HTTPException(401, "Vui lòng đăng nhập để xem camera.")
+        raise HTTPException(
+            401,
+            "Vui lòng đăng nhập trên trang Web để xem camera, hoặc dùng link có gắn ?token=... hoặc ?key=SECRET_KEY của camera."
+        )
 
     role = claims.get("role", "")
     allowed = ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR", "TEACHER")
@@ -413,6 +606,7 @@ def _authorize_viewer(token: Optional[str], authorization: str, school_id: int):
         raise HTTPException(403, "Không có quyền xem trực tiếp camera.")
     if role not in ("ADMIN", "PLATFORM_ADMIN") and claims.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
+    return claims
 
 
 @router.get("/{camera_id}/live-stream")
@@ -420,10 +614,14 @@ async def camera_live_stream(
     school_id: int,
     camera_id: int,
     token: Optional[str] = Query(None),
+    key: Optional[str] = Query(None),
+    secret: Optional[str] = Query(None),
+    access_token: Optional[str] = Cookie(None),
     authorization: str = Header(default=""),
 ):
-    """Proxy an toàn luồng MJPEG sang giao thức HTTPS của Web."""
-    _authorize_viewer(token, authorization, school_id)
+    """Proxy an toàn luồng MJPEG sang giao thức HTTPS của Web / Tailscale."""
+    eff_key = key or secret
+    _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
     target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
 
     is_ready = await CameraStreamService.probe_camera_port(target_port)
@@ -451,10 +649,14 @@ async def camera_snapshot(
     school_id: int,
     camera_id: int,
     token: Optional[str] = Query(None),
+    key: Optional[str] = Query(None),
+    secret: Optional[str] = Query(None),
+    access_token: Optional[str] = Cookie(None),
     authorization: str = Header(default=""),
 ):
     """Xuất 1 frame ảnh JPEG snapshot tức thời từ camera."""
-    _authorize_viewer(token, authorization, school_id)
+    eff_key = key or secret
+    _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
     target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
     img_bytes = await CameraStreamService.fetch_camera_snapshot(target_port)
     return Response(
@@ -475,3 +677,39 @@ async def camera_live_ws(
 ):
     """Truyền phát video qua WebSocket cho thiết bị mạng yếu."""
     await CameraStreamService.proxy_camera_websocket(websocket, school_id, camera_id)
+
+
+@router.post("/{camera_id}/webrtc")
+async def camera_webrtc_whep(
+    school_id: int,
+    camera_id: int,
+    request: Request,
+    stream_type: str = Query("ai", pattern="^(ai|raw)$"),
+    token: Optional[str] = Query(None),
+    key: Optional[str] = Query(None),
+    secret: Optional[str] = Query(None),
+    access_token: Optional[str] = Cookie(None),
+    authorization: str = Header(default=""),
+):
+    """WebRTC WHEP signaling: nhận SDP offer từ trình duyệt, đàm phán với go2rtc trả về SDP answer."""
+    eff_key = key or secret
+    _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
+    stream_name = f"cam_{camera_id}_{stream_type}"
+    sdp_offer = await request.body()
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        try:
+            res = await client.post(
+                f"http://127.0.0.1:1984/api/webrtc?src={stream_name}",
+                content=sdp_offer,
+                headers={"Content-Type": "application/sdp"}
+            )
+            return Response(
+                content=res.content,
+                status_code=res.status_code,
+                media_type="application/sdp",
+                headers={"Access-Control-Allow-Origin": "*"}
+            )
+        except Exception as e:
+            raise HTTPException(502, f"Máy chủ WebRTC (go2rtc) chưa khởi động hoặc gặp lỗi: {e}")
+

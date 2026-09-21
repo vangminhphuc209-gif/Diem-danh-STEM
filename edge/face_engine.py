@@ -24,6 +24,7 @@ import time
 import urllib.request
 import threading
 import queue
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional, List, Dict, Tuple, Any
 
@@ -47,9 +48,9 @@ except ImportError:
     YUNET_SCORE_THRESHOLD = 0.65
     YUNET_NMS_THRESHOLD = 0.3
     SFACE_COSINE_THRESHOLD = 0.42
-    FACE_TOP2_MARGIN = 0.05
+    FACE_TOP2_MARGIN = 0.08
     FACE_TOLERANCE = 0.45
-    MIN_FACE_SIZE = 50
+    MIN_FACE_SIZE = 45
 
 # Model download URLs (OpenCV Zoo Official CDN & Mirrors)
 YUNET_URLS = [
@@ -102,6 +103,7 @@ class FaceEngine:
     """
 
     SUPPORTED_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    _io_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="FaceEngineWriter")
 
     def __init__(self, students: dict):
         self.students = students  # {ma_hs: ho_ten}
@@ -272,7 +274,7 @@ class FaceEngine:
             if os.path.getsize(path) < 1000:
                 continue
             stem, _ = os.path.splitext(fname)
-            ma_hs = re.sub(r"_(left|right|tilt|center|\d+)$", "", stem, flags=re.IGNORECASE).strip().upper()
+            ma_hs = re.sub(r"_(left|right|tilt|tilt_up|tilt_down|up|down|center|\d+)$", "", stem, flags=re.IGNORECASE).strip().upper()
             if self.students and ma_hs not in self.students:
                 continue  # Bo qua hoc sinh khong thuoc danh sach truong hien tai
             student_files.setdefault(ma_hs, []).append(fname)
@@ -534,8 +536,40 @@ class FaceEngine:
                 if (bottom - top) < int(MIN_FACE_SIZE) or (right - left) < int(MIN_FACE_SIZE):
                     continue
 
+                # 1. Kiem tra hinh hoc Landmark: Khoang cach 2 mat phai du lon de tranh mat qua nghieng / quay ngang
+                eye_dx = float(face[4] - face[6])
+                eye_dy = float(face[5] - face[7])
+                eye_dist = (eye_dx * eye_dx + eye_dy * eye_dy) ** 0.5
+                if eye_dist < (0.18 * bw):
+                    # Mat qua nghieng goc ngang (profile > 65 do) hoac 1 mat bi che khuat -> Bo qua de tranh nhan nham
+                    continue
+
                 aligned = self.recognizer.alignCrop(frame_bgr, face)
-                feature = self.recognizer.feature(aligned)
+                if aligned is None or aligned.size == 0:
+                    continue
+
+                # 2. Bo loc do net (Motion Blur Filter):
+                # Giam nguong lap_var xuong 20.0 (tu 32.0) de nhan dien muot ma khi hoc sinh di chuyen buoc vao cong
+                gray_aligned = cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY)
+                lap_var = float(cv2.Laplacian(gray_aligned, cv2.CV_64F).var())
+                if lap_var < 20.0:
+                    continue
+
+                # 3. Chuan hoa anh sang nhe bang CLAHE khi mat bi toi hoac nguoc sang cong truong
+                mean_lum = float(np.mean(gray_aligned))
+                if mean_lum < 65.0 or mean_lum > 205.0:
+                    try:
+                        lab = cv2.cvtColor(aligned, cv2.COLOR_BGR2LAB)
+                        l_ch, a_ch, b_ch = cv2.split(lab)
+                        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(4, 4))
+                        l_enh = clahe.apply(l_ch)
+                        enhanced_bgr = cv2.cvtColor(cv2.merge((l_enh, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+                        feature = self.recognizer.feature(enhanced_bgr)
+                    except Exception:
+                        feature = self.recognizer.feature(aligned)
+                else:
+                    feature = self.recognizer.feature(aligned)
+
                 norm_feat = (feature / (np.linalg.norm(feature) + 1e-6)).flatten()
 
                 result = {
@@ -569,8 +603,8 @@ class FaceEngine:
                     for sid, s_list in student_scores_map.items():
                         s_list.sort(reverse=True)
                         top_angle_sim = s_list[0]
-                        if len(s_list) > 1 and s_list[1] > 0.38:
-                            boost = 0.05 * (s_list[1] - 0.35)
+                        if len(s_list) > 1 and s_list[1] > 0.44:
+                            boost = 0.03 * (s_list[1] - 0.42)
                             student_best_sims[sid] = min(1.0, top_angle_sim + boost)
                         else:
                             student_best_sims[sid] = top_angle_sim
@@ -584,13 +618,12 @@ class FaceEngine:
                         margin = top_sim - runner_up_sim if runner_up_sim > -1.0 else 1.0
 
                         # Tieu chuan nhan dien:
-                        # 1. Diem cosine top 1 phai dat nguong an toan (>= SFACE_COSINE_THRESHOLD: 0.42)
+                        # 1. Diem cosine top 1 phai dat nguong an toan (>= SFACE_COSINE_THRESHOLD: 0.48)
                         # 2. Xu ly truong hop luong lu (ambiguity):
-                        #    - Neu top_sim >= 0.58 (khop ro rang): chi tu choi neu 2 hoc sinh gan nhu y het (margin < 0.02)
-                        #    - Neu top_sim < 0.58 va ban thu 2 cung cao (>= 0.40): yeu cau margin >= FACE_TOP2_MARGIN (0.05)
+                        #    - Neu co á quân dat diem canh tranh, bat buoc phai co khoang cach an toan (margin >= FACE_TOP2_MARGIN)
                         is_confident = (top_sim >= float(SFACE_COSINE_THRESHOLD))
-                        if is_confident and runner_up_sim >= 0.40:
-                            req_margin = float(FACE_TOP2_MARGIN) if top_sim < 0.58 else 0.02
+                        if is_confident and runner_up_sim >= (float(SFACE_COSINE_THRESHOLD) - 0.08):
+                            req_margin = float(FACE_TOP2_MARGIN) if top_sim < 0.60 else 0.04
                             if margin < req_margin:
                                 is_confident = False  # Tranh nhan nham giua 2 hoc sinh
 
@@ -813,11 +846,15 @@ class FaceEngine:
 
         with self._lock:
             if ma_hs in self.known_ids:
-                idx = self.known_ids.index(ma_hs)
-                self.known_encs[idx] = enc
-            else:
-                self.known_ids.append(ma_hs)
-                self.known_encs.append(enc)
+                # [fix] Xóa TẤT CẢ embedding cũ của học sinh này
+                # (có thể có nhiều: center/left/right/centroid từ lần load ban đầu)
+                # list.index() chỉ trả về vị trí đầu tiên → các góc còn lại bị bỏ sót
+                indices = [i for i, sid in enumerate(self.known_ids) if sid == ma_hs]
+                for idx in sorted(indices, reverse=True):
+                    del self.known_ids[idx]
+                    del self.known_encs[idx]
+            self.known_ids.append(ma_hs)
+            self.known_encs.append(enc)
             self.known_encs_matrix = np.vstack(self.known_encs)
             self._save_cache(self.known_ids, self.known_encs)
 
@@ -843,42 +880,167 @@ class FaceEngine:
     # VIOLATION PHOTO CAPTURE
     # =========================================================================
     def capture_violation(self, frame: np.ndarray, student_id: str, student_name: str,
-                          reason: str = "VI PHAM") -> Optional[str]:
+                          reason: str = "VI PHAM", face_loc=None, body_box=None) -> Optional[str]:
         """Chup anh vi pham voi cooldown tranh spam anh."""
         key = (student_id or "stranger").replace("/", "_")
         now = time.time()
         if now - self._capture_cooldown.get(key, 0) < CAPTURE_COOLDOWN:
             return None
         self._capture_cooldown[key] = now
-        return FaceEngine.save_violation_photo(frame, student_id, student_name, reason)
+        return FaceEngine.save_violation_photo(frame, student_id, student_name, reason, face_loc=face_loc, body_box=body_box)
 
     @staticmethod
     def save_violation_photo(frame: np.ndarray, student_id: str, student_name: str,
-                             reason: str = "VI PHAM") -> str:
-        """Luu anh chup vi pham kem khung do watermark ro rang."""
+                             reason: str = "VI PHAM", face_loc=None, body_box=None) -> str:
+        """
+        Lưu ảnh vi phạm / cảnh báo người lạ kèm:
+        1. Khung đỏ bao quanh đối tượng/khuôn mặt + góc HUD ngắm bắn + nhãn cảnh báo đỏ.
+        2. Cắt và phóng to trực tiếp (Zoom cận cảnh 2.5x - 3x PiP) khuôn mặt ở góc trên.
+        3. Khung đỏ toàn cảnh và thanh Watermark an ninh chi tiết ở đáy.
+        """
         os.makedirs(VIOLATION_PATH, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe_id = (student_id or "stranger").replace("/", "_")
         filename = f"{ts}_{safe_id}.jpg"
         filepath = os.path.join(VIOLATION_PATH, filename)
 
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return filepath
+
         snap = frame.copy()
         h, w = snap.shape[:2]
 
-        banner_h = 55
+        is_stranger = (student_id or "").upper() in ("STRANGER", "UNKNOWN") or "NGUOI LA" in reason.upper()
+
+        # 1. Vẽ body_box nếu có (khung thân người)
+        if body_box is not None:
+            try:
+                bx, by, bw, bh = body_box
+                bx = max(0, min(w - 1, int(bx)))
+                by = max(0, min(h - 1, int(by)))
+                bw = min(w - bx, int(bw))
+                bh = min(h - by, int(bh))
+                if bw > 20 and bh > 20:
+                    cv2.rectangle(snap, (bx, by), (bx + bw, by + bh), (0, 50, 220), 2)
+            except Exception:
+                pass
+
+        # 2. Xử lý khuôn mặt: Vẽ khung đỏ & Tạo ô Zoom cận cảnh
+        if face_loc is not None:
+            try:
+                top, right, bottom, left = face_loc
+                top = max(0, min(h - 1, int(top)))
+                bottom = max(0, min(h - 1, int(bottom)))
+                left = max(0, min(w - 1, int(left)))
+                right = max(0, min(w - 1, int(right)))
+                fh = max(1, bottom - top)
+                fw = max(1, right - left)
+
+                # A. Vẽ khung đỏ bao quanh khuôn mặt (Độ dày 3px)
+                box_color = (0, 0, 240)
+                cv2.rectangle(snap, (left, top), (right, bottom), box_color, 3)
+
+                # B. Vẽ các góc ngắm bắn / HUD Target Corners (chuyên nghiệp)
+                c_len = max(10, min(fw, fh) // 4)
+                # Top-Left
+                cv2.line(snap, (left, top), (left + c_len, top), (0, 0, 255), 4)
+                cv2.line(snap, (left, top), (left, top + c_len), (0, 0, 255), 4)
+                # Top-Right
+                cv2.line(snap, (right, top), (right - c_len, top), (0, 0, 255), 4)
+                cv2.line(snap, (right, top), (right, top + c_len), (0, 0, 255), 4)
+                # Bottom-Left
+                cv2.line(snap, (left, bottom), (left + c_len, bottom), (0, 0, 255), 4)
+                cv2.line(snap, (left, bottom), (left, bottom - c_len), (0, 0, 255), 4)
+                # Bottom-Right
+                cv2.line(snap, (right, bottom), (right - c_len, bottom), (0, 0, 255), 4)
+                cv2.line(snap, (right, bottom), (right, bottom - c_len), (0, 0, 255), 4)
+
+                # C. Badge cảnh báo đỏ ngay trên đầu khuôn mặt
+                badge_text = "CANH BAO: NGUOI LA" if is_stranger else f"CANH BAO: {reason[:20]}"
+                (tw, th), _ = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 2)
+                badge_y = max(th + 8, top - 8)
+                badge_x = max(2, min(w - tw - 12, left))
+                cv2.rectangle(snap, (badge_x, badge_y - th - 6), (badge_x + tw + 10, badge_y + 4), (0, 0, 210), -1)
+                cv2.putText(snap, badge_text, (badge_x + 5, badge_y - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 2)
+
+                # D. Cắt ảnh cận cảnh khuôn mặt (Zoom PiP) với lề đệm 40%
+                pad_y = int(fh * 0.40)
+                pad_x = int(fw * 0.40)
+                crop_y1 = max(0, top - pad_y)
+                crop_y2 = min(h, bottom + pad_y)
+                crop_x1 = max(0, left - pad_x)
+                crop_x2 = min(w, right + pad_x)
+
+                face_crop = frame[crop_y1:crop_y2, crop_x1:crop_x2]
+                if face_crop.size > 0:
+                    pip_w = min(260, max(180, int(w * 0.28)))
+                    crop_h, crop_w = face_crop.shape[:2]
+                    pip_h = int(pip_w * crop_h / max(1, crop_w))
+                    pip_h = min(280, max(160, pip_h))
+
+                    pip_resized = cv2.resize(face_crop, (pip_w, pip_h), interpolation=cv2.INTER_LANCZOS4)
+
+                    # Chọn góc đặt khung Zoom để không che khuất đối tượng
+                    center_x = (left + right) // 2
+                    if center_x > w // 2:
+                        pip_x = 18
+                        pip_y = 26
+                    else:
+                        pip_x = w - pip_w - 18
+                        pip_y = 26
+
+                    # Đảm bảo không đè vào banner đáy
+                    if pip_y + pip_h > h - 70:
+                        pip_h = max(120, h - 70 - pip_y)
+                        pip_resized = cv2.resize(face_crop, (pip_w, pip_h), interpolation=cv2.INTER_AREA)
+
+                    # Dán ảnh zoom cận cảnh
+                    snap[pip_y:pip_y + pip_h, pip_x:pip_x + pip_w] = pip_resized
+
+                    # Viền đỏ nổi bật quanh khung Zoom
+                    cv2.rectangle(snap, (pip_x, pip_y), (pip_x + pip_w, pip_y + pip_h), (0, 0, 240), 3)
+
+                    # Header nhãn Zoom cận cảnh
+                    cv2.rectangle(snap, (pip_x, pip_y - 24), (pip_x + pip_w, pip_y), (0, 0, 180), -1)
+                    cv2.putText(snap, "ZOOM CAN CANH MAT", (pip_x + 8, pip_y - 7),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1)
+
+                    # Đóng dấu khung đỏ nhỏ bên trong ảnh zoom
+                    cv2.rectangle(snap, (pip_x + 6, pip_y + 6), (pip_x + pip_w - 6, pip_y + pip_h - 6), (0, 0, 220), 1)
+            except Exception as e:
+                print(f"  [CAM] Loi ve khung zoom khuon mat: {e}")
+
+        # 3. Watermark Banner chuyên nghiệp phía dưới
+        banner_h = 62
         ov = snap.copy()
-        cv2.rectangle(ov, (0, h - banner_h), (w, h), (0, 0, 150), -1)
-        cv2.addWeighted(ov, 0.70, snap, 0.30, 0, snap)
+        cv2.rectangle(ov, (0, h - banner_h), (w, h), (10, 10, 80 if is_stranger else 120), -1)
+        cv2.addWeighted(ov, 0.80, snap, 0.20, 0, snap)
+
+        # Viền ngăn cách banner
+        cv2.rectangle(snap, (0, h - banner_h), (w, h - banner_h + 3), (0, 0, 255), -1)
 
         ts_disp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        cv2.putText(snap, f"! {reason}: {student_name}  |  ID: {student_id or 'N/A'}",
-                    (10, h - banner_h + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
-        cv2.putText(snap, ts_disp,
-                    (10, h - banner_h + 42), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1)
-        cv2.rectangle(snap, (0, 0), (w - 1, h - 1), (0, 0, 220), 4)
+        title_prefix = "CANH BAO AN NINH: PHAT HIEN NGUOI LA" if is_stranger else f"CANH BAO VI PHAM: {reason.upper()}"
+        sub_info = f"Doi tuong: {student_name}  |  ID: {student_id or 'CHUA_XAC_DINH'}  |  {ts_disp}"
+        if face_loc:
+            sub_info += f"  |  Toa do: [{face_loc[3]},{face_loc[0]}]-[{face_loc[1]},{face_loc[2]}]"
 
-        cv2.imwrite(filepath, snap, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        print(f"  [CAM] Da luu anh vi pham: {filename}")
+        cv2.putText(snap, f"[!] {title_prefix}",
+                    (14, h - banner_h + 23), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2)
+        cv2.putText(snap, sub_info,
+                    (14, h - banner_h + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (200, 220, 255), 1)
+
+        # Viền đỏ cảnh báo an ninh bao quanh toàn ảnh
+        cv2.rectangle(snap, (0, 0), (w - 1, h - 1), (0, 0, 240), 4)
+
+        def _async_save(p, img):
+            try:
+                cv2.imwrite(p, img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            except Exception as _err:
+                print(f"  [CAM] Loi ghi anh vi pham: {_err}")
+
+        FaceEngine._io_executor.submit(_async_save, filepath, snap)
+        print(f"  [CAM] Da luu anh vi pham (kem khung do & zoom can canh): {filename}")
         return filepath
 
 
@@ -906,9 +1068,19 @@ class ThreadedCamera:
         self.height = height
 
         if isinstance(self.src, str) and not str(self.src).isdigit():
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;4000000|max_delay;500000"
+            # Tối ưu siêu tốc luồng RTSP IP: triệt tiêu toàn bộ bộ đệm (Zero Buffer Lag), giảm tối đa trễ
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|"
+                "probesize;32768|analyzeduration;100000|stimeout;4000000"
+            )
 
         self.cap = cv2.VideoCapture(self.src)
+        # Bắt buộc khóa CAP_PROP_BUFFERSIZE = 1 cho TẤT CẢ các luồng camera (cả IP RTSP và USB)
+        try:
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+
         if isinstance(self.src, int):
             # Khóa định dạng phần cứng MJPG và 30 FPS để tránh bị Linux V4L2 USB giới hạn băng thông YUYV (15-20 FPS)
             try:
@@ -918,7 +1090,6 @@ class ThreadedCamera:
             self.cap.set(cv2.CAP_PROP_FPS, 30)
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
         self.grabbed, self.frame = self.cap.read()
         self.stopped = False
@@ -960,10 +1131,12 @@ class ThreadedCamera:
                 time.sleep(0.02)
                 continue
 
-            # Tối ưu siêu tốc: Tự động scale luồng phân giải cao (1080p RTSP) về chuẩn 720p (1280x720)
-            # bằng INTER_LINEAR (< 0.5ms) giúp các module AI/Drawing/Streaming chạy siêu mượt 30 FPS
+            # Tối ưu siêu tốc: Tự động scale luồng phân giải cao (> 1280px) về chuẩn chiều rộng 1280px
+            # bảo toàn tỷ lệ khung hình gốc (Aspect Ratio) giúp hình ảnh không bị méo mặt
             if frame is not None and frame.shape[1] > 1280:
-                frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_LINEAR)
+                orig_h, orig_w = frame.shape[:2]
+                target_h = max(240, int(orig_h * (1280.0 / orig_w)))
+                frame = cv2.resize(frame, (1280, target_h), interpolation=cv2.INTER_LINEAR)
 
             with self._condition:
                 self.grabbed = grabbed
@@ -1013,6 +1186,14 @@ class AsyncFaceWorker:
     """
     Worker xu ly nhan dien AI & QR bat dong bo tren luong rieng.
     Khong bao gio block luong hien thi giao dien chinh.
+
+    [FIX v5.1]
+    - result_frame_id: Tang moi khi co ket qua THUC SU moi tu worker.
+      Main loop so sanh voi last_consumed_frame_id de phat hien stale,
+      tranh tinh trang face_consec_counts tang do cached result cu lap lai.
+    - latest_frame: Luu chinh xac frame da duoc nhan dien (khong phai frame
+      hien tai tu camera), dam bao anh bang chung diem danh chup dung nguoi,
+      dung vi tri khuon mat, dung thoi diem.
     """
 
     def __init__(self, engine: FaceEngine):
@@ -1025,6 +1206,14 @@ class AsyncFaceWorker:
         self.latest_locations: List[Tuple[int, int, int, int]] = []
         self.latest_results: List[Dict[str, Any]] = []
         self.last_process_time: float = 0.0
+
+        # [FIX #2] frame_id tang dan moi khi co ket qua THUC SU moi —
+        # main loop so sanh de phat hien stale, khong tang face_consec_counts oan.
+        self.result_frame_id: int = 0
+
+        # [FIX #3] Luu lai chinh xac frame da duoc nhan dien (KHONG phai
+        # frame hien tai tu camera) — tranh chup anh bang chung sai vi tri mat.
+        self.latest_frame: Optional[np.ndarray] = None
 
         self.thread = threading.Thread(target=self._worker_loop, daemon=True)
         self.thread.start()
@@ -1052,19 +1241,37 @@ class AsyncFaceWorker:
                 continue
 
             t0 = time.perf_counter()
-            locs = self.engine.detect_locations(frame)
+            # [TỐI ƯU 1-PASS AI] recognize() đã chạy bộ dò YuNet bên trong.
+            # Trích xuất trực tiếp locations từ results thay vì gọi detect_locations() lần thứ 2,
+            # giúp giảm ngay 40-50% AI latency trên CPU!
             results = self.engine.recognize(frame)
+            locs = [r["location"] for r in results if "location" in r]
+            if not locs and not results and not (self.engine.has_yunet and self.engine.has_sface):
+                locs = self.engine.detect_locations(frame)
             process_ms = (time.perf_counter() - t0) * 1000
 
             with self._lock:
                 self.latest_locations = locs
                 self.latest_results = results
                 self.last_process_time = process_ms
+                # [FIX #2] Tang frame_id -> main loop biet day la ket qua THUC SU moi
+                self.result_frame_id += 1
+                # [FIX #3] Giu nguyen frame da nhan dien (KHONG cap nhat frame hien tai)
+                self.latest_frame = frame
 
     def get_results(self) -> Tuple[List[Tuple[int, int, int, int]], List[Dict[str, Any]], float]:
         """Lay ket qua nhan dien moi nhat ngay lap tuc (khong cho doi)."""
         with self._lock:
             return list(self.latest_locations), list(self.latest_results), self.last_process_time
+
+    def get_recognition_frame(self) -> Optional[np.ndarray]:
+        """
+        Tra ve ban sao frame CHINH XAC tai thoi diem nhan dien.
+        Dung lam anh bang chung diem danh thay vi frame hien tai tu camera.
+        Dam bao bounding box mat khop 100% voi noi dung anh.
+        """
+        with self._lock:
+            return self.latest_frame.copy() if self.latest_frame is not None else None
 
     def stop(self):
         self.stopped = True

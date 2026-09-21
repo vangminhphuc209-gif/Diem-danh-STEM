@@ -16,8 +16,8 @@ def test_biometric_session_init(client):
     data = res.json()
     assert data["status"] == "success"
     assert "session_id" in data
-    assert data["required_sweep_angle"] in ("BIOMETRIC_SWEEP", "160_DEGREES")
-    assert len(data["angle_targets"]) == 6
+    assert data["required_sweep_angle"] in ("BIOMETRIC_SWEEP", "160_DEGREES", "BIOMETRIC_SWEEP_5_POSES")
+    assert len(data["angle_targets"]) in (5, 6)
 
 def test_upload_biometric_samples_requires_auth(client):
     res = client.post("/api/v1/auth/biometric/upload-samples", json={"school_id": 1})

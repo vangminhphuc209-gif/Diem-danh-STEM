@@ -42,14 +42,52 @@ class CreateSchool(BaseModel):
 
 
 class UpdateRulesConfig(BaseModel):
-    checkin_from:             str = "06:00"
-    checkin_on_time_until:    str = "07:15"
-    checkin_late_until:       str = "07:30"
+    # Cấu hình chung & Fallback tương thích ngược
+    checkin_from:             Optional[str] = "06:00"
+    checkin_on_time_until:    Optional[str] = "07:15"
+    checkin_late_until:       Optional[str] = "07:30"
+    checkout_from:            Optional[str] = "17:00"
     uniform_check:            bool = True
     min_points_warning:       int  = 80
     late_deduct_points:       int  = 2
     absent_deduct_points:     int  = 5
     violation_deduct_points:  int  = 3
+
+    # Buổi Sáng (Morning)
+    morning_enabled:          bool = True
+    morning_name:             str  = "Chính khóa buổi sáng"
+    morning_from:             str  = "06:00"
+    morning_on_time:          str  = "07:15"
+    morning_late_until:       str  = "07:30"
+    morning_checkout:         str  = "11:30"
+    morning_uniform_check:    bool = True
+    morning_late_deduct:      int  = 2
+    morning_notify_parent:    bool = True
+    morning_auth_mode:        str  = "ALL"
+
+    # Buổi Chiều (Afternoon)
+    afternoon_enabled:        bool = True
+    afternoon_name:           str  = "Buổi 2 / Ngoại khóa"
+    afternoon_from:           str  = "12:30"
+    afternoon_on_time:        str  = "13:15"
+    afternoon_late_until:     str  = "13:30"
+    afternoon_checkout:       str  = "17:00"
+    afternoon_uniform_check:  bool = True
+    afternoon_late_deduct:    int  = 2
+    afternoon_notify_parent:  bool = True
+    afternoon_auth_mode:      str  = "ALL"
+
+    # Buổi Tối (Evening / Nội trú / Tự học)
+    evening_enabled:          bool = False
+    evening_name:             str  = "Tự học / Nội trú"
+    evening_from:             str  = "18:00"
+    evening_on_time:          str  = "18:45"
+    evening_late_until:       str  = "19:15"
+    evening_checkout:         str  = "21:30"
+    evening_uniform_check:    bool = False
+    evening_late_deduct:      int  = 1
+    evening_notify_parent:    bool = True
+    evening_auth_mode:        str  = "ALL"
 
 
 class UpdateFormConfig(BaseModel):
@@ -223,14 +261,43 @@ async def create_school(req: CreateSchool, current: dict = Depends(require_role(
 async def update_rules(school_id: int, cfg: UpdateRulesConfig, current: dict = Depends(require_role("HEADMASTER"))):
     if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
+    
+    rules_dict = cfg.dict()
+    # Tự động đồng bộ các trường legacy với ca sáng & chiều để đảm bảo tương thích ngược tuyệt đối
+    if rules_dict.get("morning_from"):
+        rules_dict["checkin_from"] = rules_dict["morning_from"]
+    if rules_dict.get("morning_on_time"):
+        rules_dict["checkin_on_time_until"] = rules_dict["morning_on_time"]
+    if rules_dict.get("morning_late_until"):
+        rules_dict["checkin_late_until"] = rules_dict["morning_late_until"]
+    if rules_dict.get("afternoon_checkout"):
+        rules_dict["checkout_from"] = rules_dict["afternoon_checkout"]
+
     conn = get_db()
     try:
         conn.execute(
             "UPDATE schools SET rules_config=?, updated_at=datetime('now','localtime') WHERE id=?",
-            (json.dumps(cfg.dict()), school_id)
+            (json.dumps(rules_dict, ensure_ascii=False), school_id)
         )
         conn.commit()
-        return {"status": "success", "message": "Đã cập nhật quy định trường."}
+
+        # Phát sóng sự kiện WebSocket thông báo cấu hình đã đồng bộ thời gian thực
+        try:
+            from app.routers.websocket import broadcast_to_school
+            import asyncio
+            asyncio.create_task(broadcast_to_school(school_id, {
+                "type": "RULES_CONFIG_UPDATED",
+                "rules": rules_dict,
+                "message": "Quy định giờ học (Sáng · Chiều · Tối) và nề nếp đã được cập nhật thành công."
+            }))
+        except Exception:
+            pass
+
+        return {
+            "status": "success",
+            "message": "Đã cập nhật quy định trường (Sáng - Chiều - Tối) & đồng bộ tức thì!",
+            "rules": rules_dict
+        }
     finally:
         conn.close()
 

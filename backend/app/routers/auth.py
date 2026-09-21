@@ -11,7 +11,7 @@ POST /api/v1/auth/verify/approve
 """
 import json, secrets, logging
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException, Depends, Header, Request
+from fastapi import APIRouter, HTTPException, Depends, Header, Request, Response
 from pydantic import BaseModel
 from typing import Optional
 
@@ -293,7 +293,7 @@ async def register(req: RegisterRequest):
 # LOGIN
 # ─────────────────────────────────────────────────
 @router.post("/login")
-async def login(req: LoginRequest, request: Request):
+async def login(req: LoginRequest, request: Request, response: Response):
     check_rate_limit(f"login:{get_client_ip(request)}", max_calls=5, window_seconds=60)
     conn = get_db()
     try:
@@ -322,21 +322,37 @@ async def login(req: LoginRequest, request: Request):
             if not is_valid:
                 raise HTTPException(401, "Tài khoản hoặc mật khẩu Quản Trị Viên không đúng.")
 
-            # Look up corresponding admin user in users table (or create if missing)
-            user_row = conn.execute("SELECT * FROM users WHERE username='admin' AND (school_id=? OR school_id=1)", (req.school_id or 1,)).fetchone()
+            # Xác định school_id hợp lệ cho tài khoản admin
+            target_school_id = req.school_id
+            if not target_school_id:
+                first_school = conn.execute("SELECT id FROM schools ORDER BY id ASC LIMIT 1").fetchone()
+                if first_school:
+                    target_school_id = first_school["id"]
+
+            # Tìm kiếm tài khoản admin đã có trong bảng users
+            user_row = None
+            if req.school_id:
+                user_row = conn.execute("SELECT * FROM users WHERE username='admin' AND school_id=?", (req.school_id,)).fetchone()
+            if not user_row and target_school_id:
+                user_row = conn.execute("SELECT * FROM users WHERE username='admin' AND school_id=?", (target_school_id,)).fetchone()
+            if not user_row:
+                user_row = conn.execute("SELECT * FROM users WHERE username='admin' ORDER BY id DESC LIMIT 1").fetchone()
+
             if not user_row:
                 cur_u = conn.execute("""
                     INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status)
                     VALUES (?, 'admin', ?, ?, 'Admin User', 'ADMIN', 'ACTIVE')
-                """, (req.school_id or 1, admin["password_hash"], admin["salt"]))
+                """, (target_school_id, admin["password_hash"], admin["salt"]))
                 conn.commit()
                 admin_user_id = cur_u.lastrowid
+                user_school_id = target_school_id
             else:
                 admin_user_id = user_row["id"]
+                user_school_id = user_row["school_id"] or target_school_id
 
             admin_user = {
                 "id":                  admin_user_id,
-                "school_id":           req.school_id or 1,
+                "school_id":           user_school_id,
                 "username":            "admin",
                 "email":               admin["email"],
                 "role":                "ADMIN",
@@ -352,10 +368,12 @@ async def login(req: LoginRequest, request: Request):
                 VALUES (?, ?, datetime('now', '+14 days'))
             """, (admin_user_id, rt_jti))
             conn.commit()
+            token = _make_token(admin_user)
+            response.set_cookie(key="access_token", value=token, max_age=86400 * 30, httponly=False, samesite="lax", path="/")
             return {
                 "status":        "success",
                 "message":       "Đăng nhập thành công với vai trò Quản Trị Viên Toàn Quyền.",
-                "access_token":  _make_token(admin_user),
+                "access_token":  token,
                 "refresh_token": rt,
                 "token_type":    "bearer",
                 "user":          admin_user
@@ -394,10 +412,12 @@ async def login(req: LoginRequest, request: Request):
         """, (user_row["id"], rt_jti))
         conn.commit()
 
+        token = _make_token(user_row)
+        response.set_cookie(key="access_token", value=token, max_age=86400 * 30, httponly=False, samesite="lax", path="/")
         return {
             "status":        "success",
             "message":       "Đăng nhập thành công.",
-            "access_token":  _make_token(user_row),
+            "access_token":  token,
             "refresh_token": rt,
             "token_type":    "bearer",
             "user":          _user_to_profile(user_row)
@@ -413,11 +433,19 @@ async def login(req: LoginRequest, request: Request):
 async def me(current: dict = Depends(get_current_user)):
     # Master Admin profile
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
+        sch_id = current.get("school_id")
+        if not sch_id:
+            conn = get_db()
+            try:
+                first_sch = conn.execute("SELECT id FROM schools ORDER BY id ASC LIMIT 1").fetchone()
+                sch_id = first_sch["id"] if first_sch else None
+            finally:
+                conn.close()
         return {
             "status": "success",
             "user": {
                 "id": current.get("user_id", 999999),
-                "school_id": current.get("school_id", 1),
+                "school_id": sch_id,
                 "username": current.get("username", "admin"),
                 "email": current.get("email", "admin@stemapp.vn"),
                 "role": "ADMIN",
@@ -457,13 +485,25 @@ async def me(current: dict = Depends(get_current_user)):
                 user_dict["children"] = [dict(ch) for ch in children_rows]
             elif user_dict.get("role") == "STUDENT":
                 stu_row = conn.execute("""
-                    SELECT s.id, s.class_id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, c.name as class_name
+                    SELECT s.id, s.class_id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, s.face_photo_url, c.name as class_name,
+                           COALESCE((SELECT COUNT(*) FROM student_face_samples sfs WHERE sfs.student_id=s.id AND sfs.school_id=s.school_id), 0) as face_samples_count
                     FROM students s
                     LEFT JOIN classes c ON s.class_id = c.id
                     WHERE s.user_id=? AND s.school_id=?
                 """, (current["user_id"], user_school_id)).fetchone()
+                if not stu_row and user_dict.get("student_code"):
+                    stu_row = conn.execute("""
+                        SELECT s.id, s.class_id, s.student_code, s.full_name, s.current_points, s.qr_token, s.face_approved, s.face_photo_url, c.name as class_name,
+                               COALESCE((SELECT COUNT(*) FROM student_face_samples sfs WHERE sfs.student_id=s.id AND sfs.school_id=s.school_id), 0) as face_samples_count
+                        FROM students s
+                        LEFT JOIN classes c ON s.class_id = c.id
+                        WHERE s.student_code=? AND s.school_id=?
+                    """, (user_dict["student_code"], user_school_id)).fetchone()
                 if stu_row:
-                    user_dict["student_profile"] = dict(stu_row)
+                    stu_data = dict(stu_row)
+                    user_dict["student_profile"] = stu_data
+                    user_dict["face_samples_count"] = stu_data.get("face_samples_count", 0)
+                    user_dict["face_photo_url"] = stu_data.get("face_photo_url")
             elif user_dict.get("role") == "TEACHER":
                 hr_class = conn.execute("""
                     SELECT id, name, grade_level FROM classes

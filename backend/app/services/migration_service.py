@@ -3,15 +3,16 @@ app/services/migration_service.py — Ensures schema columns exist for cameras, 
 """
 import sqlite3, os
 from pathlib import Path
-from app.config import DB_PATH, UPLOAD_DIR
+from app.config import DB_PATH, UPLOAD_DIR, BASE_DIR
 
 def run_migrations():
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (UPLOAD_DIR / "faces").mkdir(parents=True, exist_ok=True)
     
-    # Ensure edge faces directory exists too
-    edge_faces_dir = Path("/home/minhphuc/Diem-danh-STEM/edge/data/faces")
-    edge_faces_dir.mkdir(parents=True, exist_ok=True)
+    # Ensure edge faces directory exists too (if edge directory is present)
+    edge_faces_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+    if (BASE_DIR.parent / "edge").exists():
+        edge_faces_dir.mkdir(parents=True, exist_ok=True)
 
     conn = sqlite3.connect(str(DB_PATH))
     c = conn.cursor()

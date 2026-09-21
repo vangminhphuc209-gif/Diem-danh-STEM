@@ -187,6 +187,7 @@ def init_db():
         secret_key      TEXT UNIQUE NOT NULL,
         status          TEXT DEFAULT 'OFFLINE',   -- ONLINE | OFFLINE | ERROR
         uniform_check   INTEGER DEFAULT 1,        -- 1 = Bật nhận diện trang phục | 0 = Tắt
+        occlusion_check INTEGER DEFAULT 1,        -- 1 = Bật cảnh báo che khuất ống kính (Tamper Detection >= 60%) | 0 = Tắt
         direction       TEXT DEFAULT 'IN',        -- IN | OUT | BIDIRECTIONAL
         public_stream_url TEXT,                   -- HTTPS public stream link via Tailscale Funnel
         tailscale_enabled INTEGER DEFAULT 1,      -- 1 = Tự động xuất bản Tailscale HTTPS
@@ -410,6 +411,7 @@ def init_db():
         "ALTER TABLE posts ADD COLUMN category TEXT DEFAULT 'DISCUSSION'",
         "ALTER TABLE posts ADD COLUMN is_pinned INTEGER DEFAULT 0",
         "ALTER TABLE camera_stations ADD COLUMN uniform_check INTEGER DEFAULT 1",
+        "ALTER TABLE camera_stations ADD COLUMN occlusion_check INTEGER DEFAULT 1",
         "ALTER TABLE camera_stations ADD COLUMN public_stream_url TEXT",
         "ALTER TABLE camera_stations ADD COLUMN tailscale_enabled INTEGER DEFAULT 1",
     ]:
@@ -431,6 +433,12 @@ def init_db():
         for s in missing_stus:
             p_code = f"PH-{secrets.token_hex(3).upper()}"
             conn.execute("UPDATE students SET parent_invite_code=? WHERE id=?", (p_code, s["id"]))
+        # Populate invite_code for any classes that don't have one yet
+        missing_classes = conn.execute("SELECT id, name FROM classes WHERE invite_code IS NULL OR invite_code=''").fetchall()
+        for c_row in missing_classes:
+            clean_name = (c_row["name"] or "CLASS").replace(" ", "").upper()
+            c_code = f"INVITE_{clean_name}_{secrets.token_hex(4).upper()}"
+            conn.execute("UPDATE classes SET invite_code=? WHERE id=?", (c_code, c_row["id"]))
         conn.commit()
     except Exception:
         pass

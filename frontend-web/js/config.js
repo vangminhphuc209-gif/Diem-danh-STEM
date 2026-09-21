@@ -2,18 +2,17 @@
  * js/config.js — Client Application Configuration
  */
 
-const isLocalDev = [
-  'localhost',
-  '127.0.0.1',
-  '0.0.0.0'
-].includes(window.location.hostname) || window.location.port === '5173' || window.location.port === '3000';
+const isDevFrontendPort = ['5173', '3000'].includes(window.location.port);
+const isLocalHostname = ['localhost', '127.0.0.1', '0.0.0.0'].includes(window.location.hostname);
+const isLanHostname = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
+const isSeparateDevServer = isDevFrontendPort && (isLocalHostname || isLanHostname);
 
 export const STEM_CONFIG = {
-  API_BASE: isLocalDev
+  API_BASE: isSeparateDevServer
     ? `http://${window.location.hostname}:8000`
     : '',
 
-  WS_BASE: isLocalDev
+  WS_BASE: isSeparateDevServer
     ? `ws://${window.location.hostname}:8000`
     : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`,
 

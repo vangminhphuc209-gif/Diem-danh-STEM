@@ -52,17 +52,17 @@ class UniformRule(Enum):
 WEEKDAY_RULES = {
     0: UniformRule.TRANG_PHUC_DAN_TOC,
     1: UniformRule.AO_TRANG,
-    2: UniformRule.TU_DO_CO_CO,
+    2: UniformRule.AO_TRANG,               
     3: UniformRule.AO_TRANG,
     4: UniformRule.AO_DOAN,
-    5: UniformRule.NGHI,
+    5: UniformRule.AO_TRANG,
     6: UniformRule.NGHI,
 }
 
 # Hiển thị tiếng Việt
 RULE_DISPLAY = {
     UniformRule.TRANG_PHUC_DAN_TOC : "Trang phuc dan toc",
-    UniformRule.AO_TRANG           : "Ao trang",
+    UniformRule.AO_TRANG           : "Ao trang + Quan den",
     UniformRule.TU_DO_CO_CO        : "Tu do([áo có cổ])",
     UniformRule.AO_DOAN            : "Ao doan vien",
     UniformRule.NGHI               : "Ngay nghi",
@@ -85,6 +85,21 @@ class UniformChecker:
         self.output_details  = None
         self._load_model()
 
+        # ── Pose Estimator (YOLOv8-Pose) — khoi tao truoc color_analyzer ──
+        self.pose_estimator = None
+        try:
+            import sys
+            if str(BASE_DIR) not in sys.path:
+                sys.path.insert(0, str(BASE_DIR))
+            from pose_estimator import PoseEstimator
+            self.pose_estimator = PoseEstimator()
+            if self.pose_estimator.available:
+                print("[OK] YOLOv8-Pose Estimator da san sang — dung zone chinh xac.")
+            else:
+                print("[WARN] PoseEstimator khong kha dung — dung fixed-ratio fallback.")
+        except Exception as _pe_exc:
+            print(f"[WARN] Khong khoi tao duoc PoseEstimator ({_pe_exc}) — dung fallback.")
+
         # [fix] Khoi tao UniformColorAnalyzer 1 LAN duy nhat thay vi moi
         # lan goi predict() — truoc day tao moi instance moi 15 frame,
         # lang phi tai nguyen khong can thiet.
@@ -92,7 +107,7 @@ class UniformChecker:
             from uniform_color_analyzer import UniformColorAnalyzer
         except ImportError:
             from uniform.uniform_color_analyzer import UniformColorAnalyzer
-        self.color_analyzer = UniformColorAnalyzer()
+        self.color_analyzer = UniformColorAnalyzer(pose_estimator=self.pose_estimator)
 
         # ── HOG Person Detector ──
         self.person_detector = None
@@ -210,11 +225,6 @@ class UniformChecker:
             return self._result("nghi", 1.0, True, rule_text, "SKIP",
                                 "Cuoi tuan - Khong yeu cau trang phuc")
 
-        # ---- THU 4: TU DO CO CO -> SKIP ----
-        if today_rule == UniformRule.TU_DO_CO_CO:
-            return self._result("tu_do", 1.0, True, rule_text, "SKIP",
-                                "Thu 4: Tu do - Khong kiem tra tu dong")
-
         # ---- XAC DINH BODY BOX (HOG hoac override) ----
         if body_box is None:
             # Dung HOG person detector tu dong
@@ -316,11 +326,24 @@ class UniformChecker:
         result = self.predict(frame, body_box=body_box, weekday_override=weekday_override)
 
         status = result.get("status", "UNCLEAR")
+        msg    = result.get("message", "")
+        label  = result.get("label", "")
+        conf   = result.get("confidence", 0.0)
+
         if hasattr(track, "uniform_status"):
             track.uniform_status = status
             track.status_time = time.time()
+            if hasattr(track, "uniform_message"):
+                track.uniform_message = msg
+            if hasattr(track, "uniform_label"):
+                track.uniform_label = label
+            if hasattr(track, "uniform_conf"):
+                track.uniform_conf = conf
         elif isinstance(track, dict):
             track["uniform_status"] = status
+            track["uniform_message"] = msg
+            track["uniform_label"] = label
+            track["uniform_conf"] = conf
 
         return result
 
@@ -356,10 +379,22 @@ class UniformChecker:
             trk_id = getattr(trk, "id", None)
             current_status = getattr(trk, "uniform_status", None)
 
+            # [fix] Nếu học sinh đến gần hơn (body_box tăng >40%), reset để check lại
+            # Tránh trường hợp đã check UNCLEAR từ xa, rồi bỏ qua khi đến gần
+            body_box = getattr(trk, "body_box", None)
+            if body_box is not None and current_status is not None:
+                prev_area = getattr(trk, "_last_uniform_body_area", 0)
+                curr_area = body_box[2] * body_box[3]
+                if prev_area > 0 and curr_area > prev_area * 1.4:
+                    current_status = None  # Học sinh lại gần → buộc check lại trang phục
+
             # Optim: chạy kiểm tra nếu chưa check hoặc đến frame chu kỳ N
             should_check = (current_status is None) or (frame_count % check_interval == 0)
 
             if should_check:
+                # Lưu diện tích body_box hiện tại để so sánh lần sau
+                if body_box is not None:
+                    trk._last_uniform_body_area = body_box[2] * body_box[3]
                 res = self.predict_track(frame, trk, weekday_override=weekday_override)
                 if trk_id is not None:
                     results[trk_id] = res

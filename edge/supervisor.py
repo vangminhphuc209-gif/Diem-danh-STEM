@@ -208,6 +208,15 @@ class MultiCameraSupervisor:
             cmd.extend(["--secret", secret_key])
         if not self.gui_mode:
             cmd.append("--headless")
+        if bool(cam.get("uniform_check", True)):
+            cmd.append("--uniform")
+        else:
+            cmd.append("--no-uniform")
+
+        if bool(cam.get("occlusion_check", True)):
+            cmd.append("--occlusion-check")
+        else:
+            cmd.append("--no-occlusion-check")
 
         log_path = os.path.join(LOG_DIR, f"camera_{cam_id}.log")
 

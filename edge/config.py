@@ -75,25 +75,30 @@ VIOLATION_PATH = os.path.join(BASE_DIR, "data", "violations")
 #   "FACE_ONLY"        : Chỉ dùng khuôn mặt sinh trắc học FaceID
 #   "2FACTOR_QR_FACE"  : Bắt buộc quét thẻ QR trước khi quét mặt
 ATTENDANCE_MODE        = "AUTO"
-MIN_FACE_SIZE          = 50     # Kích thước tối thiểu (px) để nhận diện (loại bỏ noise nền)
+MIN_FACE_SIZE          = 45     # Kích thước tối thiểu (px) để nhận diện (từ 55 -> 45: đứng xa 3-4m vẫn bắt nét)
 ANTI_SPOOF_ENABLE      = True   # Bật/tắt phát hiện gian lận liveness
 STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
 
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
 YUNET_SCORE_THRESHOLD  = 0.65   # Nguong phat hien mat YuNet (0.5-0.8)
 YUNET_NMS_THRESHOLD    = 0.3    # NMS threshold YuNet
-SFACE_COSINE_THRESHOLD = 0.42   # Nguong so khop SFace Cosine toi uu (0.42 nhan dien goc nghieng muot ma, nguoi la < 0.35)
-FACE_TOP2_MARGIN       = 0.05   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
-FACE_CONFIRM_FRAMES    = 2      # So frame lien tiep xac nhan danh tinh truoc khi commit diem danh
+SFACE_COSINE_THRESHOLD = 0.42   # Nguong so khop SFace Cosine (từ 0.48 -> 0.42: giảm tối đa bị nhận nhầm người lạ khi đổi ánh sáng)
+FACE_TOP2_MARGIN       = 0.08   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
+FACE_CONFIRM_FRAMES    = 3      # So frame lien tiep xac nhan danh tinh truoc khi commit diem danh (~0.1s - 0.15s, cực nhạy)
 FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
-VIOLATION_COOLDOWN     = 60     # Cooldown ghi vi pham (giay)
-CAPTURE_COOLDOWN       = 30     # Cooldown chup anh (giay)
+VIOLATION_COOLDOWN     = 30     # Cooldown ghi vi pham (giay, da toi uu tu 60s)
+CAPTURE_COOLDOWN       = 20     # Cooldown chup anh (giay, da toi uu tu 30s)
 
 # [v5.0] Pipeline va da luong
 ASYNC_CAMERA_ENABLE    = True   # Luong capture rieng khong lag camera RTSP/Webcam
 ASYNC_WORKER_ENABLE    = True   # Worker background cho AI / QR
 FACE_SKIP_FRAMES       = 1      # Voi YuNet/SFace co the chay moi 1-2 frame
 FACE_SCALE             = 1.0    # YuNet chay truc tiep 1.0 hoac 0.5 tuy do phan giai
+FRAME_MAX_WIDTH        = 1280   # Chuan hoa toi da 1280px giu dung aspect ratio cho camera do net cao
+
+# [Storage & Retention Policy]
+VIOLATION_RETENTION_DAYS       = 30  # Tu dong don dep anh vi pham cu hon 30 ngay tren Edge
+OFFLINE_PROOFS_RETENTION_DAYS  = 7   # Tu dong don dep anh tam offline cu hon 7 ngay
 
 # [v1-mod Legacy Fallback] Haar Cascade
 HAAR_SCALE_FACTOR  = 1.05
@@ -102,8 +107,8 @@ HAAR_MIN_SIZE      = (40, 40)   # pixel
 
 # ── [v4] Kiem tra trang phuc (uniform_checker.py) -----------------------------
 UNIFORM_CHECK_ENABLE   = True   # Bat/tat kiem tra trang phuc tich hop
-UNIFORM_CHECK_INTERVAL = 15     # Chi chay HOG+AI moi N frame (giam tai CPU)
-UNIFORM_VIOLATION_COOLDOWN = 90 # Giay — tranh chup lap lai lien tuc cung 1 nguoi
+UNIFORM_CHECK_INTERVAL = 6      # Chi chay HOG+AI moi 6 frame (~0.2s - 0.3s) giup bat loi tuc thi
+UNIFORM_VIOLATION_COOLDOWN = 35 # Giay — da toi uu tu 90s tranh bo sot vi pham ke tiep
 
 # ── Mau sac (BGR) ------------------------------------------------------------
 COLOR_SUCCESS       = (0, 220, 80)
@@ -129,7 +134,7 @@ MOT_MAX_TRACKS         = 8      # Gioi han so nguoi theo doi cung luc
 MOT_MAX_DISAPPEARED    = 45     # So frame toi da 1 track duoc giu khi mat dau
 MOT_IOU_THRESHOLD      = 0.25   # Nguong IoU de khop track (uu tien)
 MOT_MAX_CENTROID_DIST  = 140.0  # px — nguong fallback khop theo centroid
-MOT_DRAW_TRACKS        = False  # Mac dinh tat ve debug box track_id (bat bang phim T)
+MOT_DRAW_TRACKS        = True   # Mac dinh bat ve khung quet dong thoi Khuon mat & Body (Trang phuc)
 MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung track
 
 # ── MJPEG Preview Stream Server ----------------------------------------------

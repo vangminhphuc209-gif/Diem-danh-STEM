@@ -17,7 +17,7 @@ from app.config import (
 )
 from app.database import init_db, cleanup_expired_tokens
 from app.services.cleanup_service import start_cleanup_scheduler, stop_cleanup_scheduler
-from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts, honor, parents
+from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts, honor, parents, users
 
 # ── Logging ──────────────────────────────────────
 logging.basicConfig(
@@ -60,7 +60,13 @@ has_wildcard = "*" in CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o for o in CORS_ORIGINS if o != "*"] if has_wildcard else CORS_ORIGINS,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|.*\.trycloudflare\.com|.*\.ts\.net)(:\d+)?$" if (has_wildcard or APP_DEBUG) else None,
+    allow_origin_regex=(
+        r"https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|"
+        r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+        r"192\.168\.\d{1,3}\.\d{1,3}|"
+        r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+        r".*\.trycloudflare\.com|.*\.ts\.net|.*edusams\.io\.vn)(:\d+)?$"
+    ) if (has_wildcard or APP_DEBUG) else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -97,6 +103,7 @@ app.include_router(notifications.router)
 app.include_router(posts.router)
 app.include_router(honor.router)
 app.include_router(parents.router)
+app.include_router(users.router)
 
 # ── Uploads (user-generated files only) ──────────
 if UPLOAD_DIR.exists():

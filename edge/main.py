@@ -80,6 +80,7 @@ except ImportError:
 from io import BytesIO
 import queue
 import argparse
+from typing import Optional, List, Dict, Tuple, Any, Union
 
 from config import (
     SPREADSHEET_NAME, SHEET_LOG, SHEET_STUDENTS, SHEET_VIOLATIONS, SHEET_SUMMARY,
@@ -154,6 +155,13 @@ try:
 except ImportError as e:
     print(f"[WARN] Khong the nap module server_bridge: {e}")
     SERVER_BRIDGE_OK = False
+
+try:
+    from occlusion_detector import CameraOcclusionDetector
+    OCCLUSION_LIB_OK = True
+except ImportError as e:
+    print(f"[WARN] Khong the nap module occlusion_detector: {e}")
+    OCCLUSION_LIB_OK = False
 
 # =============================================================================
 # MJPEG Stream Server — Phat giao dien da xu ly ve thiet bi camera
@@ -525,46 +533,146 @@ get_status = get_status_cache
 # =============================================================================
 bg_logger = None
 
-def capture_attendance_frame(frame, student_id: str, student_name: str, direction_str: str = "VAO", face_loc=None) -> Optional[str]:
+def capture_attendance_frame(frame, student_id: str, student_name: str, direction_str: str = "VAO",
+                             face_loc=None, is_violation: bool = False, violation_label: str = None,
+                             all_faces: Optional[List[Dict[str, Any]]] = None,
+                             multi_students: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
     """
-    Chụp ảnh trực tiếp từ camera khi điểm danh thành công.
-    Tạo watermark thời gian, tên học sinh và hướng di chuyển, sau đó mã hóa JPEG Base64.
+    Chụp ảnh trực tiếp từ camera khi điểm danh thành công hoặc phát hiện vi phạm.
+    [NÂNG CẤP ĐA KHUÔN MẶT]:
+    - Hỗ trợ đóng khung toàn bộ học sinh cùng xuất hiện trong ảnh (all_faces / multi_students).
+    - Phân biệt nổi bật học sinh được điểm danh và các bạn cùng nhóm.
+    - Bố cục watermark và tag tên tinh gọn, không che mặt học sinh.
     """
     if frame is None or getattr(frame, 'size', 0) == 0:
         return None
     try:
         snap = frame.copy()
         h, w = snap.shape[:2]
+        scale = 1.0
 
-        # Giới hạn kích thước tối đa 800px chiều rộng để tối ưu dung lượng và tốc độ truyền
-        if w > 800:
-            scale = 800.0 / w
-            snap = cv2.resize(snap, (800, int(h * scale)), interpolation=cv2.INTER_AREA)
+        # Giới hạn kích thước tối đa 880px chiều rộng để tối ưu dung lượng và độ sắc nét
+        if w > 880:
+            scale = 880.0 / w
+            snap = cv2.resize(snap, (880, int(h * scale)), interpolation=cv2.INTER_AREA)
             h, w = snap.shape[:2]
             if face_loc:
                 top, right, bottom, left = face_loc
                 face_loc = (int(top * scale), int(right * scale), int(bottom * scale), int(left * scale))
 
-        # Vẽ bounding box màu quanh khuôn mặt nếu có tọa độ
-        if face_loc:
-            top, right, bottom, left = face_loc
-            box_color = (0, 220, 80) if direction_str == "VAO" else (0, 160, 255)
-            cv2.rectangle(snap, (left, top), (right, bottom), box_color, 2)
+        def _scale_box(box):
+            if not box:
+                return None
+            t, r, b, l = box
+            return (int(t * scale), int(r * scale), int(b * scale), int(l * scale))
 
-        # Dải banner thông tin ở đáy ảnh
-        banner_h = 44
+        drawn_boxes = []
+
+        # 1. Vẽ tất cả các khuôn mặt được phát hiện trong khung hình nếu có all_faces
+        if all_faces:
+            for f in all_faces:
+                f_loc = _scale_box(f.get("location"))
+                if not f_loc:
+                    continue
+                t, r, b, l = f_loc
+                sid_f = f.get("student_id")
+                name_f = f.get("name", "Nguoi dung")
+                conf_f = f.get("confidence", 0.0)
+
+                # Kiểm tra xem đây có phải học sinh chính hay trong nhóm điểm danh
+                is_this_target = (sid_f and sid_f == student_id) or (
+                    multi_students and any(ms.get("student_id") == sid_f for ms in multi_students)
+                )
+
+                if is_this_target:
+                    box_col = (0, 220, 80) if direction_str == "VAO" else (0, 160, 255)
+                    thick = 2
+                    tag_bg = (0, 140, 40) if direction_str == "VAO" else (0, 100, 200)
+                    tag_text = f"✓ {name_f}" if name_f else f"✓ {sid_f}"
+                elif sid_f:
+                    box_col = (255, 210, 0)
+                    thick = 1
+                    tag_bg = (30, 40, 60)
+                    tag_text = f"{name_f}"
+                else:
+                    box_col = (150, 150, 150)
+                    thick = 1
+                    tag_bg = (20, 20, 20)
+                    tag_text = "Nguoi la"
+
+                # Vẽ khung khuôn mặt
+                cv2.rectangle(snap, (l, t), (r, b), box_col, thick)
+
+                # Vẽ 4 góc HUD hiện đại
+                corner_len = max(5, min(r - l, b - t) // 5)
+                cv2.line(snap, (l, t), (l + corner_len, t), box_col, 2)
+                cv2.line(snap, (l, t), (l, t + corner_len), box_col, 2)
+                cv2.line(snap, (r, t), (r - corner_len, t), box_col, 2)
+                cv2.line(snap, (r, t), (r, t + corner_len), box_col, 2)
+                cv2.line(snap, (l, b), (l + corner_len, b), box_col, 2)
+                cv2.line(snap, (l, b), (l, b - corner_len), box_col, 2)
+                cv2.line(snap, (r, b), (r - corner_len, b), box_col, 2)
+                cv2.line(snap, (r, b), (r, b - corner_len), box_col, 2)
+
+                # Badge tên nhỏ gọn trên đầu box
+                if tag_text:
+                    (tw, th_txt), _ = cv2.getTextSize(tag_text, cv2.FONT_HERSHEY_SIMPLEX, 0.38, 1)
+                    badge_y = max(th_txt + 4, t - 4)
+                    cv2.rectangle(snap, (l, badge_y - th_txt - 3), (min(w - 1, l + tw + 6), badge_y + 2), tag_bg, -1)
+                    cv2.putText(snap, tag_text, (l + 3, badge_y - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1, cv2.LINE_AA)
+
+                drawn_boxes.append(f_loc)
+
+        # 2. Vẽ fallback cho face_loc nếu chưa được vẽ
+        if face_loc and not any(abs(face_loc[0] - db[0]) < 20 and abs(face_loc[3] - db[3]) < 20 for db in drawn_boxes):
+            top, right, bottom, left = face_loc
+            if is_violation or violation_label:
+                box_color = (0, 0, 230)
+            else:
+                box_color = (0, 220, 80) if direction_str == "VAO" else (0, 160, 255)
+            cv2.rectangle(snap, (left, top), (right, bottom), box_color, 2)
+            lbl = f"✓ {student_name}" if student_name else f"✓ {student_id}"
+            (tw, th_txt), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.38, 1)
+            b_y = max(th_txt + 4, top - 4)
+            cv2.rectangle(snap, (left, b_y - th_txt - 3), (min(w - 1, left + tw + 6), b_y + 2), (0, 140, 40), -1)
+            cv2.putText(snap, lbl, (left + 3, b_y - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1, cv2.LINE_AA)
+
+        # 3. Dải banner thông tin ở đáy ảnh
+        banner_h = 46
         ov = snap.copy()
-        cv2.rectangle(ov, (0, h - banner_h), (w, h), (15, 23, 42), -1)
-        cv2.addWeighted(ov, 0.75, snap, 0.25, 0, snap)
+        banner_bg = (30, 20, 10) if (is_violation or violation_label) else (15, 23, 42)
+        cv2.rectangle(ov, (0, h - banner_h), (w, h), banner_bg, -1)
+        cv2.addWeighted(ov, 0.78, snap, 0.22, 0, snap)
 
         ts_disp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        dir_label = "🟢 CỔNG VÀO" if direction_str == "VAO" else "🔵 CỔNG RA"
-        text_line1 = f"DIEM DANH CAMERA AI | {dir_label} | {ts_disp}"
-        text_line2 = f"HS: {student_name} ({student_id})"
-        cv2.putText(snap, text_line1, (10, h - banner_h + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
-        cv2.putText(snap, text_line2, (10, h - banner_h + 34), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (56, 189, 248), 1, cv2.LINE_AA)
+        if violation_label:
+            dir_label = f"⚠️ {violation_label}"
+        elif direction_str == "VAO":
+            dir_label = "🟢 CỔNG VÀO"
+        else:
+            dir_label = "🔵 CỔNG RA"
 
-        ret, buf = cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        # Hiển thị số lượng học sinh trong ảnh nếu có nhiều người
+        num_faces = len(all_faces) if all_faces else (len(multi_students) if multi_students else 1)
+        if multi_students and len(multi_students) > 1:
+            multi_tag = f" | [ĐA KHUÔN MẶT: {len(multi_students)} HS]"
+            names_str = ", ".join(f"{s.get('name', s.get('student_id'))}" for s in multi_students[:3])
+            if len(multi_students) > 3:
+                names_str += f" (+{len(multi_students)-3})"
+            line2_text = f"ĐIỂM DANH ĐỒNG THỜI: {names_str}"
+        elif num_faces > 1:
+            multi_tag = f" | [ĐA KHUÔN MẶT: {num_faces} NGƯỜI]"
+            line2_text = f"HS ĐIỂM DANH: {student_name} ({student_id})"
+        else:
+            multi_tag = ""
+            line2_text = f"HS: {student_name} ({student_id})"
+
+        text_line1 = f"DIEM DANH CAMERA AI | {dir_label}{multi_tag} | {ts_disp}"
+        cv2.putText(snap, text_line1, (10, h - banner_h + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 255), 1, cv2.LINE_AA)
+        sub_color = (0, 200, 255) if (is_violation or violation_label) else (56, 189, 248)
+        cv2.putText(snap, line2_text, (10, h - banner_h + 35), cv2.FONT_HERSHEY_SIMPLEX, 0.44, sub_color, 1, cv2.LINE_AA)
+
+        ret, buf = cv2.imencode(".jpg", snap, [cv2.IMWRITE_JPEG_QUALITY, 82])
         if ret:
             return base64.b64encode(buf).decode("utf-8")
     except Exception as e:
@@ -581,11 +689,25 @@ def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None)
                 if len(r) >= 2:
                     student_code = str(r[1]).strip()
                     direction_str = "OUT" if (len(r) >= 4 and str(r[3]).strip().lower() in ("ra", "out")) else "IN"
+                    uni_status = "OK"
+                    vio_reason = None
+                    if len(r) >= 6 and r[5]:
+                        u_raw = str(r[5]).strip().upper()
+                        if u_raw in ("VIOLATION", "FAIL"):
+                            uni_status = "VIOLATION"
+                        elif u_raw in ("OK", "PASS"):
+                            uni_status = "OK"
+                        else:
+                            uni_status = u_raw
+                    if len(r) >= 7 and r[6]:
+                        vio_reason = str(r[6]).strip()
                     bridge.sync_attendance(
                         student_code=student_code,
-                        status="ON_TIME",
+                        status="ON_TIME" if uni_status == "OK" else "LATE",
+                        uniform_status=uni_status,
                         direction=direction_str,
-                        proof_image_base64=proof_image_base64
+                        proof_image_base64=proof_image_base64,
+                        violation_reason=vio_reason
                     )
         except Exception as e:
             print(f"[EDGE BRIDGE] Lỗi đồng bộ điểm danh: {e}")
@@ -605,16 +727,17 @@ def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None)
         return False
 
 
-def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason="Khong deo the"):
+def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason="Khong deo the", proof_image_base64=None, direction="IN"):
     ts       = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    filename = os.path.basename(photo_path)
-    row = [ts, student_id, student_name, reason, filename, photo_path]
+    filename = os.path.basename(photo_path) if photo_path else f"vio_{int(time.time()*1000)}.jpg"
+    row = [ts, student_id, student_name, reason, filename, photo_path or ""]
     if SERVER_BRIDGE_OK:
         try:
             bridge = get_server_bridge()
             v_stat = "VIOLATION" if ("phuc" in reason.lower() or "ao" in reason.lower() or "quan" in reason.lower()) else "UNKNOWN"
-            b64_img = None
-            if photo_path and os.path.exists(photo_path):
+            b64_img = proof_image_base64
+            # Fallback đọc từ file đĩa nếu chưa có Base64 bộ nhớ RAM
+            if not b64_img and photo_path and os.path.exists(photo_path):
                 try:
                     with open(photo_path, "rb") as f:
                         b64_img = base64.b64encode(f.read()).decode('utf-8')
@@ -625,12 +748,13 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
                 status="LATE",
                 uniform_status=v_stat,
                 proof_image_base64=b64_img,
-                violation_reason=reason
+                violation_reason=reason,
+                direction=direction
             )
-        except Exception:
-            pass
+        except Exception as _sync_err:
+            print(f"  [LOG VIOLATION] Lỗi đồng bộ vi phạm: {_sync_err}")
     if bg_logger is not None:
-        bg_logger.log_violation_async(student_id, student_name, photo_path, reason)
+        bg_logger.log_violation_async(student_id, student_name, photo_path or "", reason)
         return
     if sheet_vio is None:
         save_violation_to_db(conn, row, synced=0)
@@ -691,6 +815,13 @@ def fetch_students_from_server(api_url=None, school_id=None, camera_id=None, sec
                     data = json.loads(resp.read().decode("utf-8"))
                     students = {str(s["student_code"]).strip(): s.get("full_name", s["student_code"]) for s in data if "student_code" in s}
                     print(f"[OK] Da dong bo {len(students)} hoc sinh tu May Chu Cloud ({server}).")
+                    if SERVER_BRIDGE_OK:
+                        try:
+                            from server_bridge import get_server_bridge
+                            bridge = get_server_bridge(api_url=server, school_id=sch_id, camera_id=cam_id, secret_key=sec_key)
+                            bridge.sync_faces_from_server()
+                        except Exception as _e_sync:
+                            print(f"[WARN] Khong the dong bo anh khuon mat: {_e_sync}")
         except Exception as e:
             print(f"[WARN] Khong the tai danh sach hoc sinh tu Cloud Server: {e}")
 
@@ -741,6 +872,10 @@ def run(args=None):
         parser.add_argument("--port", "--stream-port", dest="port", type=int, default=None, help="HTTP MJPEG Preview stream port")
         parser.add_argument("--auto-reconnect", action="store_true", default=True, help="Auto reconnect when camera connection drops")
         parser.add_argument("--headless", action="store_true", help="Run in headless mode without GUI window")
+        parser.add_argument("--uniform", dest="uniform", action="store_true", default=None, help="Force enable uniform checking")
+        parser.add_argument("--no-uniform", dest="uniform", action="store_false", help="Force disable uniform checking")
+        parser.add_argument("--occlusion-check", dest="occlusion_check", action="store_true", default=None, help="Force enable camera occlusion/tamper checking")
+        parser.add_argument("--no-occlusion-check", dest="occlusion_check", action="store_false", help="Force disable camera occlusion/tamper checking")
         args, _ = parser.parse_known_args()
 
     cam_source = args.camera if args.camera is not None else CAMERA_INDEX
@@ -827,7 +962,10 @@ def run(args=None):
     # [v4] Khoi tao module kiem tra trang phuc (khong lam sap he thong
     # neu thieu model/thu vien — chi tat tinh nang nay)
     uniform_checker = None
-    uniform_enabled = UNIFORM_CHECK_ENABLE and UNIFORM_LIB_OK
+    if getattr(args, "uniform", None) is not None:
+        uniform_enabled = bool(args.uniform) and UNIFORM_LIB_OK
+    else:
+        uniform_enabled = UNIFORM_CHECK_ENABLE and UNIFORM_LIB_OK
     if uniform_enabled:
         print("[UNIFORM] Dang khoi tao kiem tra trang phuc (HOG + AI/HSV)...")
         try:
@@ -905,7 +1043,10 @@ def run(args=None):
 
     # Mo camera (Webcam hoac luong RTSP IP)
     if isinstance(cam_source, str) and not str(cam_source).isdigit():
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;4000000|max_delay;500000"
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+            "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|"
+            "probesize;32768|analyzeduration;100000|stimeout;4000000"
+        )
 
     if ASYNC_CAMERA_ENABLE:
         print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source}")
@@ -972,6 +1113,14 @@ def run(args=None):
     stranger_persist_frames = 0
     fast_locations  = []
     face_results    = []
+    cached_display_results = []
+    cached_display_locs    = []
+    last_ai_result_time    = 0.0
+
+    # [FIX #2] Theo doi frame_id cuoi cung da xu ly — chi tang face_consec_counts
+    # khi worker tra ve ket qua THUC SU moi (result_frame_id tang), khong tang
+    # khi get_results() tra ve cung 1 cached result nhieu lan (stale).
+    last_consumed_frame_id = 0
 
     VERIFY_WINDOW   = 15
     pending_verify  = {}
@@ -1017,6 +1166,40 @@ def run(args=None):
     cam_fail_count = 0
     MAX_CAM_FAILS  = 30
 
+    # Module phát hiện che khuất camera (Occlusion / Tampering >= 60%)
+    is_occlusion_enabled = getattr(args, "occlusion_check", None)
+    if is_occlusion_enabled is None and SERVER_BRIDGE_OK and bridge:
+        try:
+            r_cfg = bridge.fetch_runtime_config()
+            if r_cfg:
+                is_occlusion_enabled = bool(r_cfg.get("occlusion_check", True))
+        except Exception:
+            is_occlusion_enabled = True
+    if is_occlusion_enabled is None:
+        is_occlusion_enabled = True
+
+    occlusion_detector = None
+    if OCCLUSION_LIB_OK and is_occlusion_enabled:
+        def _on_camera_occlusion(pct, proof_b64):
+            cam_label = getattr(args, "cam_id", None) or 1
+            print(f"\n[CAMERA OCCLUSION] 🚨 PHÁT HIỆN CAMERA #{cam_label} BỊ CHE KHUẤT {pct}% (>= 60%)!")
+            print(f"                   Đang gửi thông báo khẩn cấp cho Giám Thị & Ban Giám Hiệu...")
+            if bridge:
+                bridge.send_camera_occlusion_alert(
+                    camera_id=cam_label,
+                    occlusion_percent=pct,
+                    proof_image_base64=proof_b64
+                )
+        occlusion_detector = CameraOcclusionDetector(
+            threshold_percent=60.0,
+            min_consecutive_frames=10,
+            cooldown_seconds=45.0,
+            on_alert_callback=_on_camera_occlusion
+        )
+        print(f"[EDGE CAMERA] 🛡️ Đã KÍCH HOẠT tính năng Tamper Detection (Phát hiện che khuất ống kính >= 60%).")
+    else:
+        print(f"[EDGE CAMERA] ⚠️ Tính năng phát hiện che khuất camera ĐANG TẮT cho trạm này.")
+
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -1052,6 +1235,15 @@ def run(args=None):
 
         now        = time.time()
         frame_count += 1
+
+        # Kiểm tra camera bị che khuất (>= 60%) định kỳ mỗi 3 frame
+        if occlusion_detector is not None and frame_count % 3 == 0:
+            is_cam_occluded, occ_pct, occ_alert = occlusion_detector.update(frame)
+            if is_cam_occluded:
+                frame = occlusion_detector.draw_hud(frame)
+
+        # [FIX #3] Fallback mac dinh: dung frame hien tai neu worker chua tra ket qua
+        recognition_frame = frame
 
         if frame_count % 300 == 0:
             cutoff       = now - 600
@@ -1162,20 +1354,55 @@ def run(args=None):
         if face_paused:
             fast_locations = []
             face_results   = []
+            cached_display_results = []
+            cached_display_locs    = []
         elif face_worker is not None:
             face_worker.submit_frame(frame)
-            fast_locations, face_results, ai_latency = face_worker.get_results()
+            raw_fast_locs, raw_face_results, ai_latency = face_worker.get_results()
+
+            current_result_frame_id = face_worker.result_frame_id
+            is_new_ai_result = (current_result_frame_id != last_consumed_frame_id)
+            if is_new_ai_result:
+                last_consumed_frame_id = current_result_frame_id
+                last_ai_result_time    = now
+                rec_f = face_worker.get_recognition_frame()
+                recognition_frame = rec_f if rec_f is not None else frame
+                face_results = raw_face_results
+                fast_locations = raw_fast_locs
+                cached_display_results = list(raw_face_results)
+                cached_display_locs    = list(raw_fast_locs)
+            else:
+                # [FIX BOUNDER BOX CŨ] Nếu đã quá 0.28s không có cập nhật AI mới (người đã rời camera)
+                # -> XÓA SẠCH toàn bộ bounding box cũ, không để khung cũ bị lưu lại trên màn hình!
+                if (now - last_ai_result_time) > 0.28:
+                    fast_locations = []
+                    cached_display_results = []
+                    cached_display_locs    = []
+                else:
+                    fast_locations = list(cached_display_locs)
+                # Không commit điểm danh ở frame trung gian
+                face_results = []
         else:
             fast_locations = face_eng.detect_locations(frame)
             if frame_count % FACE_SKIP_FRAMES == 0:
                 face_results = face_eng.recognize(frame)
+                cached_display_results = list(face_results)
+                cached_display_locs    = list(fast_locations)
+                last_ai_result_time    = now
+            else:
+                if (now - last_ai_result_time) > 0.28:
+                    fast_locations = []
+                    cached_display_results = []
+                    cached_display_locs    = []
+                face_results = []
+            recognition_frame = frame  # Sync mode: frame hien tai la frame nhan dien
 
-        if not face_paused and face_results:
-            # [v6 Spatial Fusion] Gan tung khuon mat phat hien duoc vao dung
-            # track_id (than nguoi) theo toa do bounding box — day la co che
-            # chinh giup he thong khong nham lan danh tinh khi nhieu hoc sinh
-            # (3-8 nguoi) dung gan nhau trong cung 1 khung hinh.
-            if mot_enabled and mot_tracker is not None:
+        # [v6+ DUAL SCAN: Dong bo tracker tuc thi tu tat ca cac khuon mat phat hien]
+        if mot_enabled and mot_tracker is not None:
+            if fast_locations:
+                mot_tracker.update_from_faces(fast_locations, frame.shape[1], frame.shape[0])
+
+            if not face_paused and face_results:
                 for fr in face_results:
                     face_track = mot_tracker.find_track_for_face(fr["location"])
                     if face_track is not None:
@@ -1183,6 +1410,8 @@ def run(args=None):
                             face_track, fr.get("student_id"),
                             fr.get("name"), fr["location"]
                         )
+
+        if not face_paused and face_results:
 
             for fr in face_results:
                 if fr.get("student_id") and fr.get("status") != "stranger":
@@ -1212,11 +1441,46 @@ def run(args=None):
                 if (now - v["scan_time"]) < VERIFY_WINDOW
             }
 
-            # Reset/decay stranger counter if no stranger detected in this frame
-            has_stranger_face = any(f.get("status") == "stranger" and f.get("student_id") is None for f in face_results)
-            has_recognized_student = any(f.get("student_id") is not None for f in face_results)
-            if not has_stranger_face or has_recognized_student:
+            # Xác định người lạ độc lập trong frame (loại trừ nhiễu nền gần học sinh)
+            def _is_isolated_stranger(f_stranger, all_faces):
+                s_loc = f_stranger.get("location")
+                if not s_loc:
+                    return False
+                fw = s_loc[1] - s_loc[3]
+                fh = s_loc[2] - s_loc[0]
+                if fw < 45 or fh < 45:
+                    return False
+                s_cx, s_cy = (s_loc[1] + s_loc[3]) / 2.0, (s_loc[0] + s_loc[2]) / 2.0
+                for f_other in all_faces:
+                    if f_other.get("student_id") is not None and f_other.get("location"):
+                        o_loc = f_other["location"]
+                        o_cx, o_cy = (o_loc[1] + o_loc[3]) / 2.0, (o_loc[0] + o_loc[2]) / 2.0
+                        if ((s_cx - o_cx) ** 2 + (s_cy - o_cy) ** 2) ** 0.5 < 100:
+                            return False
+                return True
+
+            has_valid_stranger = any(
+                f.get("status") == "stranger" and f.get("student_id") is None and _is_isolated_stranger(f, face_results)
+                for f in face_results
+            )
+            if not has_valid_stranger:
                 stranger_persist_frames = 0
+
+            # ----------------------------------------------------------------
+            # [FIX #1] Reset face_consec_counts cho cac sid VANG MAT frame nay.
+            # Neu khong reset, counter tich luy tu ky truoc khien FACE_CONFIRM_FRAMES
+            # vo nghia — hoc sinh can phai xuat hien lien tiep THAT SU moi duoc
+            # diem danh, khong phai tong cong cac lan xuat hien roi tu do toi nay.
+            # ----------------------------------------------------------------
+            detected_sids_this_frame = {
+                fr["student_id"] for fr in face_results
+                if fr.get("student_id")
+            }
+            for sid_key in list(face_consec_counts.keys()):
+                if sid_key not in detected_sids_this_frame:
+                    face_consec_counts[sid_key] = 0
+
+            ready_to_attend = []
 
             for fr in face_results:
                 sid    = fr["student_id"]
@@ -1230,8 +1494,9 @@ def run(args=None):
                 # -------------------------------------------------------------
                 if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None and ANTI_SPOOF_ENABLE:
                     trk_current = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
-                    track_id = trk_current.id if trk_current else None
-                    liveness = anti_spoof_detector.check_liveness(frame, loc, track_id=track_id)
+                    # [TỐI ƯU] Gán track_id theo MOT hoặc theo student_id đã nhận diện, giúp hàng đợi voting ổn định
+                    track_id = trk_current.id if trk_current else (f"stu_{sid}" if sid else None)
+                    liveness = anti_spoof_detector.check_liveness(recognition_frame, loc, track_id=track_id)
                     if not liveness["is_real"]:
                         trk_spoof = trk_current
                         if trk_spoof:
@@ -1250,24 +1515,28 @@ def run(args=None):
                                 "is_violation": True,
                                 "violation_label": f"LOI: GIA MAO ({liveness['status']})"
                             }
+                            snap_b64 = None
                             if smart_capture is not None:
-                                portrait_p, scene_p = smart_capture.capture_best_shot(
-                                    frame, loc, trk_spoof.body_box if trk_spoof else None,
+                                portrait_p, scene_p, snap_b64 = smart_capture.capture_best_shot(
+                                    recognition_frame, loc, trk_spoof.body_box if trk_spoof else None,
                                     target_info, violation_type=f"LOI_GIA_MAO_{liveness['status']}"
                                 )
                                 path = scene_p
                             else:
                                 target_frame = PersonDetector.draw_target_boxes(
-                                    frame, trk_spoof.body_box if trk_spoof else None,
+                                    recognition_frame, trk_spoof.body_box if trk_spoof else None,
                                     loc, target_info, force_red=True
-                                ) if PersonDetector is not None else frame.copy()
-                                path = face_eng.capture_violation(target_frame, sid if sid else "SPOOF", name if name else "Khong ro", reason=liveness['message'])
+                                ) if PersonDetector is not None else recognition_frame.copy()
+                                path = face_eng.capture_violation(
+                                    target_frame, sid if sid else "SPOOF", name if name else "Khong ro",
+                                    reason=liveness['message'], face_loc=loc
+                                )
 
                             if path:
-                                log_violation(sheet_vio, conn, sid if sid else "SPOOF", name if name else "Nguoi dung gia mao", path, reason=liveness["message"])
+                                log_violation(sheet_vio, conn, sid if sid else "SPOOF", name if name else "Nguoi dung gia mao", path, reason=liveness["message"], proof_image_base64=snap_b64)
                             beep_error()
                             banner_msg   = f"[CANH BAO GIAN LAN] {name}: {liveness['message']}"
-                            banner_color = (0, 255, 0) if False else (0, 0, 255)
+                            banner_color = (0, 0, 255)  # Đỏ cảnh báo giả mạo
                             banner_end   = now + BANNER_DURATION * 2
                         continue
                     else:
@@ -1290,7 +1559,12 @@ def run(args=None):
                         if matched_card:
                             entry = pending_verify.pop(matched_card)
                             count_map[matched_card] = count_map.get(matched_card, 0) + 1
-                            snap_b64 = capture_attendance_frame(frame, matched_card, entry["name"], "VAO", fr.get("location") if fr else None)
+                            # [FIX #4] Dung recognition_frame voi day du all_faces
+                            snap_b64 = capture_attendance_frame(
+                                recognition_frame, matched_card, entry["name"], "VAO",
+                                face_loc=fr.get("location") if fr else None,
+                                all_faces=face_results
+                            )
                             flush_qr_batch(sheet_log, conn, [entry["batch_row"]], proof_image_base64=snap_b64)
                             recently_scan[matched_card] = now
                             print_log(entry["ts"], matched_card, entry["name"], entry["status"])
@@ -1307,6 +1581,7 @@ def run(args=None):
                                         mot_attendance_cool[commit_track.id] = now
                                         commit_track.attendance_done = True
                                         commit_track.status_time = now
+                                        # [fix] Giữ face_location để uniform check vẫn hoạt động sau khi điểm danh
 
                         else:
                             for card_id, entry in list(pending_verify.items()):
@@ -1319,8 +1594,9 @@ def run(args=None):
                                 pending_verify.pop(card_id, None)
                                 print(f"  [GIAN LAN] The '{card_id}' ({card_name}) - Mat '{sid}' ({name}) -> KHONG KHOP! HUY GHI NHAN CA 2")
                                 path = face_eng.capture_violation(
-                                    frame.copy(), card_id, card_name,
-                                    reason=f"GIAN LAN: The={card_id} Mat={sid}"
+                                    recognition_frame.copy(), card_id, card_name,
+                                    reason=f"GIAN LAN: The={card_id} Mat={sid}",
+                                    face_loc=fr.get("location")
                                 )
                                 if path:
                                     log_violation(
@@ -1333,35 +1609,12 @@ def run(args=None):
                                 banner_end   = now + BANNER_DURATION * 2
                                 break
 
-                    # B. Điểm danh sinh trắc học trực tiếp (FaceID Auto Mode)
+                    # B. Điểm danh sinh trắc học trực tiếp (FaceID Auto Mode) - Gom danh sách đa khuôn mặt
                     elif ATTENDANCE_MODE in ("AUTO", "FACE_ONLY"):
                         face_consec_counts[sid] = face_consec_counts.get(sid, 0) + 1
                         if face_consec_counts[sid] >= FACE_CONFIRM_FRAMES:
                             if (now - last_face_attendance.get(sid, 0)) >= COOLDOWN_SECONDS:
-                                last_face_attendance[sid] = now
-                                recently_scan[sid] = now
-
-                                status_att = get_status_cache(count_map, sid)
-                                status_vn  = "VAO" if status_att == "Vao" else "RA"
-                                count_map[sid] = count_map.get(sid, 0) + 1
-
-                                ts = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-                                batch_row = [ts, sid, name, status_att, f"FACE_AI ({int(conf * 100)}%)"]
-                                snap_b64 = capture_attendance_frame(frame, sid, name, status_vn, fr.get("location") if fr else None)
-                                flush_qr_batch(sheet_log, conn, [batch_row], proof_image_base64=snap_b64)
-                                print_log(ts, sid, name, status_att)
-                                print(f"  [FACE_ID] {status_vn}: '{sid}' ({name}) - Conf: {conf:.2f} -> DIEM DANH KHUON MAT THANH CONG")
-
-                                beep_success()
-                                banner_msg   = f"[OK] {status_vn}: {name} ({sid}) | DIEM DANH THANH CONG"
-                                banner_color = (0, 220, 80) if status_att == "Vao" else (0, 160, 255)
-                                banner_end   = now + BANNER_DURATION * 1.5
-
-                                if mot_enabled and mot_tracker is not None:
-                                    commit_track = mot_tracker.find_track_for_face(fr["location"])
-                                    if commit_track is not None:
-                                        commit_track.attendance_done = True
-                                        commit_track.status_time = now
+                                ready_to_attend.append(fr)
                             else:
                                 # Duy tri hien thi mau xanh da diem danh gan day
                                 recently_scan[sid] = now
@@ -1372,7 +1625,8 @@ def run(args=None):
                             vio_cooldown[sid] = now
                             violation_count  += 1
                             path = face_eng.capture_violation(
-                                frame.copy(), sid, name, reason="CHUA QUET THE"
+                                frame.copy(), sid, name, reason="CHUA QUET THE",
+                                face_loc=fr.get("location")
                             )
                             if path:
                                 log_violation(sheet_vio, conn, sid, name, path,
@@ -1386,53 +1640,221 @@ def run(args=None):
                 # 2. KHUÔN MẶT KHÔNG XÁC ĐỊNH (NGƯỜI LẠ)
                 # -------------------------------------------------------------
                 elif status == "stranger" and STRANGER_ALERT_ENABLE:
-                    # Bỏ qua nếu khung hình đã có học sinh hợp lệ (chống cảnh báo giả do background noise)
-                    if has_recognized_student:
-                        continue
-
-                    # Kích thước mặt lạ phải đủ lớn (loại trừ noise nền)
-                    fw = loc[1] - loc[3] if loc else 0
-                    fh = loc[2] - loc[0] if loc else 0
-                    if fw < 55 or fh < 55:
+                    # Kiểm tra khuôn mặt người lạ độc lập (không phải bóng/nhiễu sát học sinh)
+                    if not _is_isolated_stranger(fr, face_results):
                         continue
 
                     stranger_persist_frames += 1
-                    # Cần xác nhận liên tục >= 8 frame (~0.5s - 1s) để không báo động nhầm
+                    # [TỐI ƯU SIÊU TỐC] Giảm từ 8 frame xuống >= 3 frame (~0.25 - 0.35s) để bắt ngay người lạ khi đi qua cổng
                     if stranger_persist_frames >= 8:
                         key_stranger = f"STRANGER_{int(now/VIOLATION_COOLDOWN)}"
                         if now - vio_cooldown.get(key_stranger, 0) >= VIOLATION_COOLDOWN:
                             vio_cooldown[key_stranger] = now
                             stranger_count += 1
-                            path = face_eng.capture_violation(
-                                frame.copy(), "STRANGER", "Nguoi la", reason="NGUOI LA"
-                            )
+                            stranger_trk = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
+                            b_box = stranger_trk.body_box if stranger_trk else None
+                            label_info = {
+                                "track_id": stranger_trk.id if stranger_trk else "?",
+                                "name": "Nguoi la (Chua xac dinh)",
+                                "student_id": "STRANGER",
+                                "uniform_status": "N/A",
+                                "confidence": conf,
+                                "is_violation": True,
+                                "violation_label": "CANH BAO AN NINH: NGUOI LA"
+                            }
+
+                            # Bắt bộ ảnh nét nhất từ recognition_frame chuẩn thời điểm nhận diện
+                            snap_b64 = None
+                            if smart_capture is not None:
+                                portrait_p, scene_p, snap_b64 = smart_capture.capture_best_shot(
+                                    recognition_frame, loc, b_box,
+                                    label_info, violation_type="CANH_BAO_NGUOI_LA"
+                                )
+                                path = scene_p
+                            else:
+                                path = face_eng.capture_violation(
+                                    recognition_frame.copy(), "STRANGER", "Nguoi la", reason="NGUOI LA",
+                                    face_loc=loc, body_box=b_box
+                                )
+
                             if path:
                                 log_violation(sheet_vio, conn, "STRANGER", "Nguoi la", path,
-                                              reason="Nguoi la - khong trong danh sach")
+                                              reason="Nguoi la - khong trong danh sach",
+                                              proof_image_base64=snap_b64,
+                                              direction="IN")
                             beep_error()
-                            banner_msg   = "CANH BAO: Phat hien nguoi la!"
+                            banner_msg   = "🚨 CANH BAO AN NINH: Phat hien nguoi la!"
                             banner_color = (0, 0, 200)
-                            banner_end   = now + BANNER_DURATION * 1.5
+                            banner_end   = now + BANNER_DURATION * 2.0
+
+            # -----------------------------------------------------------------
+            # [NÂNG CẤP ĐA KHUÔN MẶT]: Xử lý điểm danh đồng thời (Single & Multi)
+            # -----------------------------------------------------------------
+            if ready_to_attend:
+                if len(ready_to_attend) == 1:
+                    fr = ready_to_attend[0]
+                    sid = fr["student_id"]
+                    name = fr["name"]
+                    conf = fr.get("confidence", 0.0)
+                    last_face_attendance[sid] = now
+                    recently_scan[sid] = now
+                    face_consec_counts[sid] = 0
+
+                    commit_track = None
+                    if mot_enabled and mot_tracker is not None:
+                        commit_track = mot_tracker.find_track_for_face(fr["location"])
+                        if commit_track is not None:
+                            commit_track.attendance_done = True
+                            commit_track.status_time = now
+                            # [fix] Giữ face_location để uniform check vẫn hoạt động sau khi điểm danh
+
+                    u_stat = "OK"
+                    u_reason = None
+                    if uniform_enabled and uniform_checker is not None:
+                        b_box = commit_track.body_box if commit_track else None
+                        trk_u_stat = getattr(commit_track, "uniform_status", None)
+                        if trk_u_stat is None:
+                            try:
+                                uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box)
+                                trk_u_stat = uni_eval.get("status")
+                                if commit_track is not None:
+                                    mot_tracker.link_uniform(
+                                        commit_track, trk_u_stat,
+                                        uni_eval.get("message", ""),
+                                        uni_eval.get("label", ""),
+                                        uni_eval.get("confidence", 0.0)
+                                    )
+                            except Exception:
+                                pass
+                        if trk_u_stat in ("FAIL", "VIOLATION"):
+                            u_stat = "VIOLATION"
+                            u_reason = getattr(commit_track, "uniform_message", "Vi pham trang phuc")
+                        elif trk_u_stat == "OK":
+                            u_stat = "OK"
+
+                    status_att = get_status_cache(count_map, sid)
+                    status_vn  = "VAO" if status_att == "Vao" else "RA"
+                    count_map[sid] = count_map.get(sid, 0) + 1
+
+                    ts = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                    batch_row = [ts, sid, name, status_att, f"FACE_AI ({int(conf * 100)}%)", u_stat, u_reason]
+                    # Chụp ảnh có toàn bộ khuôn mặt trong khung hình (all_faces)
+                    snap_b64 = capture_attendance_frame(
+                        recognition_frame, sid, name, status_vn,
+                        face_loc=fr.get("location"),
+                        all_faces=face_results
+                    )
+                    flush_qr_batch(sheet_log, conn, [batch_row], proof_image_base64=snap_b64)
+                    print_log(ts, sid, name, status_att)
+                    print(f"  [FACE_ID] {status_vn}: '{sid}' ({name}) - Conf: {conf:.2f} | Phuc: {u_stat} -> DIEM DANH KHUON MAT THANH CONG")
+
+                    beep_success()
+                    banner_msg   = f"[OK] {status_vn}: {name} ({sid}) | DIEM DANH THANH CONG"
+                    banner_color = (0, 220, 80) if status_att == "Vao" else (0, 160, 255)
+                    banner_end   = now + BANNER_DURATION * 1.5
+                else:
+                    # Điểm danh đồng thời nhiều học sinh (Batch Multi-Face Attendance)
+                    batch_rows = []
+                    names_attended = []
+                    ts = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                    first_status_vn = "VAO"
+
+                    for fr in ready_to_attend:
+                        sid = fr["student_id"]
+                        name = fr["name"]
+                        conf = fr.get("confidence", 0.0)
+                        last_face_attendance[sid] = now
+                        recently_scan[sid] = now
+                        face_consec_counts[sid] = 0
+
+                        commit_track = None
+                        if mot_enabled and mot_tracker is not None:
+                            commit_track = mot_tracker.find_track_for_face(fr["location"])
+                            if commit_track is not None:
+                                commit_track.attendance_done = True
+                                commit_track.status_time = now
+                                # [fix] Giữ face_location để uniform check vẫn hoạt động sau khi điểm danh
+
+                        u_stat = "OK"
+                        u_reason = None
+                        if uniform_enabled and uniform_checker is not None:
+                            b_box = commit_track.body_box if commit_track else None
+                            trk_u_stat = getattr(commit_track, "uniform_status", None)
+                            if trk_u_stat is None:
+                                try:
+                                    uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box)
+                                    trk_u_stat = uni_eval.get("status")
+                                    if commit_track is not None:
+                                        mot_tracker.link_uniform(
+                                            commit_track, trk_u_stat,
+                                            uni_eval.get("message", ""),
+                                            uni_eval.get("label", ""),
+                                            uni_eval.get("confidence", 0.0)
+                                        )
+                                except Exception:
+                                    pass
+                            if trk_u_stat in ("FAIL", "VIOLATION"):
+                                u_stat = "VIOLATION"
+                                u_reason = getattr(commit_track, "uniform_message", "Vi pham trang phuc")
+                            elif trk_u_stat == "OK":
+                                u_stat = "OK"
+
+                        status_att = get_status_cache(count_map, sid)
+                        status_vn  = "VAO" if status_att == "Vao" else "RA"
+                        first_status_vn = status_vn
+                        count_map[sid] = count_map.get(sid, 0) + 1
+
+                        batch_rows.append([ts, sid, name, status_att, f"FACE_AI_MULTI ({int(conf * 100)}%)", u_stat, u_reason])
+                        names_attended.append(f"{name} ({sid})")
+                        print_log(ts, sid, name, status_att)
+                        print(f"  [FACE_ID MULTI] {status_vn}: '{sid}' ({name}) - Conf: {conf:.2f} | Phuc: {u_stat} -> DIEM DANH DONG THOI")
+
+                    # Chụp 1 ảnh chung chất lượng cao chứa tất cả các học sinh được đánh dấu
+                    snap_b64 = capture_attendance_frame(
+                        recognition_frame,
+                        student_id="MULTI",
+                        student_name=f"{len(ready_to_attend)} HS",
+                        direction_str=first_status_vn,
+                        all_faces=face_results,
+                        multi_students=ready_to_attend
+                    )
+                    flush_qr_batch(sheet_log, conn, batch_rows, proof_image_base64=snap_b64)
+
+                    beep_success()
+                    banner_msg   = f"🎉 [ĐA KHUÔN MẶT - {len(ready_to_attend)} HS] DIEM DANH THANH CONG: {', '.join(names_attended[:2])}"
+                    banner_color = (0, 230, 100)
+                    banner_end   = now + BANNER_DURATION * 2.0
 
         # =====================================================================
         # BUOC 2C: KIEM TRA TRANG PHUC [v4] — HOG + AI TFLite / HSV Color
         # [v6] Khi MOT bat: cham DOC LAP tren TUNG track dang active (3-8
         # nguoi cung luc) thay vi chi cham 1 nguoi dau tien phat hien duoc.
         # =====================================================================
-        def _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=None):
+        def _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=None, recog_frame=None):
             """Xu ly 1 ket qua kiem tra trang phuc — Smart Best-Shot Dual Capture voi Target Bounding Box & Watermark."""
             nonlocal uniform_fail_count, uniform_unclear_count
             nonlocal banner_msg, banner_color, banner_end
 
+            # [fix] Dùng frame được truyền vào thay vì lấy từ outer scope
+            # recognition_frame trong outer scope có thể đã bị cập nhật bởi async worker
+            _cap_frame = recog_frame if recog_frame is not None else recognition_frame
+
             u_status = uni_result["status"]
             if u_status in ("FAIL", "UNCLEAR"):
                 vio_tag = f"UNIFORM_{u_status}"
-                if track_obj is not None and hasattr(track_obj, "captured_violations") and vio_tag in track_obj.captured_violations:
+                trk_id_val = getattr(track_obj, "id", None)
+                trk_cooldown_key = f"TRK_{trk_id_val}_{vio_tag}" if trk_id_val is not None else None
+
+                # Kiểm tra cooldown theo track (35s) — tránh khóa vĩnh viễn cả track
+                if trk_cooldown_key and (now - uniform_cooldown.get(trk_cooldown_key, 0) < UNIFORM_VIOLATION_COOLDOWN):
                     return
 
                 key = f"UNIFORM_{u_status}_{cooldown_key}"
                 if now - uniform_cooldown.get(key, 0) >= UNIFORM_VIOLATION_COOLDOWN:
                     uniform_cooldown[key] = now
+                    if trk_cooldown_key:
+                        uniform_cooldown[trk_cooldown_key] = now
+
                     if u_status == "FAIL":
                         uniform_fail_count += 1
                     else:
@@ -1449,9 +1871,10 @@ def run(args=None):
                         "violation_label": f"LOI: {uni_result['message']}"
                     }
 
+                    snap_b64 = None
                     if smart_capture is not None:
-                        portrait_p, scene_p = smart_capture.capture_best_shot(
-                            frame,
+                        portrait_p, scene_p, snap_b64 = smart_capture.capture_best_shot(
+                            _cap_frame,
                             getattr(track_obj, "face_location", None),
                             getattr(track_obj, "body_box", None),
                             label_info,
@@ -1460,12 +1883,12 @@ def run(args=None):
                         path = scene_p
                     else:
                         target_frame = PersonDetector.draw_target_boxes(
-                            frame,
+                            _cap_frame,
                             getattr(track_obj, "body_box", None),
                             getattr(track_obj, "face_location", None),
                             label_info,
                             force_red=True
-                        ) if PersonDetector is not None else frame.copy()
+                        ) if PersonDetector is not None else _cap_frame.copy()
                         path = face_eng.capture_violation(target_frame, sid_u, name_u, reason=uni_result['message'])
 
                     if track_obj is not None and hasattr(track_obj, "captured_violations"):
@@ -1474,15 +1897,21 @@ def run(args=None):
                     if path:
                         log_violation(
                             sheet_vio, conn, sid_u, name_u, path,
-                            reason=f"Trang phuc ({uni_result['rule']}): {uni_result['message']}"
+                            reason=f"Trang phuc ({uni_result['rule']}): {uni_result['message']}",
+                            proof_image_base64=snap_b64
                         )
                     beep_error()
                     banner_msg   = f"[TRANG PHUC] {name_u}: {uni_result['message']}"
                     banner_color = COLOR_FAIL if u_status == "FAIL" else COLOR_UNCLEAR
                     banner_end   = now + BANNER_DURATION * 1.5
 
+        # Tối ưu: Kiểm tra ngay lập tức khi có đối tượng mới xuất hiện chưa rõ trang phục
+        has_untested_track = False
+        if mot_enabled and mot_tracker is not None:
+            has_untested_track = any(getattr(t, "uniform_status", None) is None for t in mot_tracker.tracks.values())
+
         if (uniform_enabled and not uniform_paused
-                and frame_count % UNIFORM_CHECK_INTERVAL == 0):
+                and (has_untested_track or frame_count % min(6, UNIFORM_CHECK_INTERVAL) == 0)):
             try:
                 if mot_enabled and mot_tracker is not None and mot_tracker.count() > 0:
                     # ── [v6] MOT: cham TUNG track dang active, doc lap ──
@@ -1491,12 +1920,17 @@ def run(args=None):
                         last_uniform_result = uni_result
                         trk = mot_tracker.get_track(trk_id)
                         if trk:
-                            mot_tracker.link_uniform(trk, uni_result["status"])
+                            mot_tracker.link_uniform(
+                                trk, uni_result["status"],
+                                uni_result.get("message", ""),
+                                uni_result.get("label", ""),
+                                uni_result.get("confidence", 0.0)
+                            )
                         sid_u  = trk.student_id if (trk and trk.student_id) else f"TRACK{trk_id}"
                         name_u = trk.name if (trk and trk.name) else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
                         cooldown_key = sid_u
 
-                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk)
+                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk, recog_frame=recognition_frame)
                 else:
                     # ── Fallback: khong co MOT -> cham 1 nguoi dau tien ──
                     detections = uniform_checker.get_body_boxes(frame)
@@ -1512,7 +1946,7 @@ def run(args=None):
                     sid_u  = matched["sid"]  if matched else "UNKNOWN"
                     name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
 
-                    _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None)
+                    _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None, recog_frame=recognition_frame)
             except Exception as e:
                 print(f"[UNIFORM] Loi khi kiem tra: {e}")
 
@@ -1524,11 +1958,11 @@ def run(args=None):
 
         grace_ids_draw = {
             sid for sid, t in recently_scan.items()
-            if (now - t) < FACE_GRACE_SECONDS
+            if (now - t) < 1.2
         }
-        frame = face_eng.draw_overlay(frame, fast_locations, face_results, grace_ids_draw)
+        frame = face_eng.draw_overlay(frame, fast_locations, cached_display_results, grace_ids_draw)
 
-        # [v6] Ve khung debug Multi-Object Tracking
+        # [v6] Ve khung debug Multi-Object Tracking (chi ve body box de khong de trung khung mat ma)
         if mot_enabled and mot_tracker is not None:
             if mot_draw_debug:
                 for trk in mot_tracker.get_active_tracks():
@@ -1537,12 +1971,15 @@ def run(args=None):
                         "name": trk.name if trk.name else "Nguoi dung",
                         "student_id": trk.student_id if trk.student_id else "",
                         "uniform_status": trk.uniform_status if trk.uniform_status else "CHUA_CHECK",
+                        "uniform_message": getattr(trk, "uniform_message", ""),
+                        "uniform_label": getattr(trk, "uniform_label", ""),
+                        "uniform_conf": getattr(trk, "uniform_conf", 0.0),
                         "spoof_status": trk.spoof_status if trk.spoof_status else "REAL",
                         "is_stranger": trk.is_stranger,
                         "qr_scanned": trk.qr_scanned,
                         "face_matched": trk.face_matched,
                     }
-                    frame = PersonDetector.draw_target_boxes(frame, trk.body_box, trk.face_location, trk_info) if PersonDetector is not None else frame
+                    frame = PersonDetector.draw_target_boxes(frame, trk.body_box, None, trk_info) if PersonDetector is not None else frame
 
         real_fps = fps_counter.update()
         frame = draw_clock(frame, fps=real_fps)

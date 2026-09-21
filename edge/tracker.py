@@ -103,11 +103,14 @@ class TrackState:
         "id", "body_box", "centroid",
         "student_id", "name",
         "qr_scanned", "face_matched",
-        "uniform_status", "is_stranger",
+        "uniform_status", "uniform_message", "uniform_label", "uniform_conf",
+        "uniform_history",
+        "is_stranger",
         "is_spoof", "spoof_status", "last_uniform_check_frame",
         "captured_violations",
         "status_time", "last_seen", "hits",
         "face_location", "attendance_done",
+        "_last_uniform_body_area",
     )
 
     def __init__(self, track_id: int, body_box: BoxType):
@@ -121,12 +124,17 @@ class TrackState:
         self.qr_scanned: bool = False
         self.face_matched: bool = False
         self.uniform_status: Optional[str] = None   # OK/FAIL/UNCLEAR/SKIP
+        self.uniform_message: str = ""
+        self.uniform_label: str = ""
+        self.uniform_conf: float = 0.0
+        self.uniform_history: list = []
         self.is_stranger: bool = False
         self.is_spoof: bool = False
         self.spoof_status: Optional[str] = None
         self.last_uniform_check_frame: int = 0
         self.captured_violations: set = set()
         self.status_time: float = time.time()
+        self._last_uniform_body_area: int = 0
 
         # ── Trang thai noi bo cua tracker ──
         self.last_seen: float = time.time()
@@ -160,6 +168,9 @@ class TrackState:
         self.qr_scanned = False
         self.face_matched = False
         self.uniform_status = None
+        self.uniform_message = ""
+        self.uniform_label = ""
+        self.uniform_conf = 0.0
         self.is_stranger = False
         self.is_spoof = False
         self.spoof_status = None
@@ -189,7 +200,7 @@ class MultiObjectTracker:
     """
 
     def __init__(self,
-                 max_disappeared: int = 45,
+                 max_disappeared: int = 15,
                  iou_threshold: float = 0.25,
                  max_centroid_dist: float = 140.0,
                  max_tracks: int = 8):
@@ -279,8 +290,13 @@ class MultiObjectTracker:
 
         # ── Track khong xuat hien frame nay -> tang bo dem mat dau ──
         for tid in unmatched_tracks:
+            trk = self.tracks.get(tid)
+            if trk is not None:
+                # [FIX BOUNDER BOX] Khong con thay trong frame -> xoa ngay face_location cu
+                trk.face_location = None
             self.disappeared[tid] = self.disappeared.get(tid, 0) + 1
-            if self.disappeared[tid] > self.max_disappeared:
+            limit = 6 if (trk and trk.attendance_done) else self.max_disappeared
+            if self.disappeared[tid] > limit:
                 self.tracks.pop(tid, None)
                 self.disappeared.pop(tid, None)
 
@@ -314,6 +330,47 @@ class MultiObjectTracker:
                     best, best_d = trk, d
         return best
 
+    def update_from_faces(self, face_locations: List[Tuple[int, int, int, int]],
+                          frame_w: int, frame_h: int) -> Dict[int, TrackState]:
+        """
+        [NANG CAP DUAL-SCAN] Dong bo tracker tuc thi tu danh sach khuon mat.
+        Moi khuon mat phat hien lap tuc tao hoac cap nhat Body Box (than nguoi / vung ao)
+        giup kiem tra trang phuc va nhan dien mat chay dong thoi 100% tu frame dau tien.
+        """
+        if not face_locations:
+            return self.tracks
+
+        now = time.time()
+        for loc in face_locations:
+            top, right, bottom, left = loc
+            fw = max(1, right - left)
+            fh = max(1, bottom - top)
+
+            # Uoc tinh than nguoi dua tren nhan trac hoc (vai rong ~2.6 mat, than cao ~6.0 mat)
+            body_w = int(fw * 2.6)
+            body_h = int(fh * 6.0)
+            body_x = max(0, left + fw // 2 - body_w // 2)
+            body_y = max(0, top - int(fh * 0.2))
+            body_w = min(body_w, frame_w - body_x)
+            body_h = min(body_h, frame_h - body_y)
+            body_box = (body_x, body_y, body_w, body_h)
+
+            trk = self.find_track_for_face(loc)
+            if trk is not None:
+                trk.face_location = loc
+                trk.body_box = body_box
+                trk.centroid = _centroid(body_box)
+                trk.last_seen = now
+                trk.hits += 1
+                self.disappeared[trk.id] = 0
+            else:
+                if len(self.tracks) < self.max_tracks:
+                    tid = self._register(body_box)
+                    t = self.tracks[tid]
+                    t.face_location = loc
+
+        return self.tracks
+
     def find_track_for_face(self, face_location) -> Optional[TrackState]:
         """
         face_location: (top, right, bottom, left) — dung dinh dang tra ve
@@ -325,7 +382,22 @@ class MultiObjectTracker:
         """
         top, right, bottom, left = face_location
         cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
-        return self.find_track_for_point((cx, cy))
+
+        # 1. Kiem tra theo diem tam nam trong body_box
+        trk = self.find_track_for_point((cx, cy))
+        if trk is not None:
+            return trk
+
+        # 2. Fallback: Kiem tra khoang cach toi face_location truoc do cua track
+        best, best_d = None, 120.0
+        for t in self.tracks.values():
+            if t.face_location is not None:
+                ft, fr, fb, fl = t.face_location
+                fcx, fcy = (fl + fr) / 2.0, (ft + fb) / 2.0
+                d = _dist((cx, cy), (fcx, fcy))
+                if d < best_d:
+                    best, best_d = t, d
+        return best
 
     def find_track_for_qr(self, qr_rect) -> Optional[TrackState]:
         """
@@ -386,9 +458,37 @@ class MultiObjectTracker:
         track.status_time = time.time()
 
     @staticmethod
-    def link_uniform(track: TrackState, status: str) -> None:
-        """Gan ket qua kiem tra trang phuc (OK/FAIL/UNCLEAR/SKIP) vao track."""
-        track.uniform_status = status
+    def link_uniform(track: TrackState, status: str, message: str = "", label: str = "", conf: float = 0.0) -> None:
+        """Gan ket qua kiem tra trang phuc voi co che Temporal Voting 3-frame."""
+        if not hasattr(track, "uniform_history") or track.uniform_history is None:
+            track.uniform_history = []
+        track.uniform_history.append((status, message, label, conf))
+        if len(track.uniform_history) > 5:
+            track.uniform_history.pop(0)
+
+        # Bầu chọn đa số qua các lần đánh giá gần nhất (Temporal Voting)
+        statuses = [item[0] for item in track.uniform_history]
+        fail_votes = statuses.count("FAIL")
+        ok_votes = statuses.count("OK")
+        unclear_votes = statuses.count("UNCLEAR")
+
+        if fail_votes >= 2:
+            final_status = "FAIL"
+            final_msg = next((item[1] for item in reversed(track.uniform_history) if item[0] == "FAIL"), message)
+        elif ok_votes >= 2:
+            final_status = "OK"
+            final_msg = next((item[1] for item in reversed(track.uniform_history) if item[0] == "OK"), message)
+        elif len(statuses) >= 2 and unclear_votes >= 1:
+            final_status = "UNCLEAR"
+            final_msg = message or "Chua ro trang phuc"
+        else:
+            final_status = status
+            final_msg = message
+
+        track.uniform_status = final_status
+        track.uniform_message = final_msg
+        track.uniform_label = label
+        track.uniform_conf = conf
         track.status_time = time.time()
 
     @staticmethod
@@ -420,7 +520,17 @@ class MultiObjectTracker:
     # TIEN ICH
     # -------------------------------------------------------------------
     def get_active_tracks(self) -> List[TrackState]:
-        return list(self.tracks.values())
+        """Tra ve danh sach track dang hien dien THUC SU trong frame.
+        Loai bo track da bien mat hoac da diem danh xong > 1.2s de tranh che man hinh."""
+        now = time.time()
+        active = []
+        for tid, trk in self.tracks.items():
+            if self.disappeared.get(tid, 0) > 0:
+                continue
+            if trk.attendance_done and (now - trk.status_time > 1.2):
+                continue
+            active.append(trk)
+        return active
 
     def get_track(self, track_id: int) -> Optional[TrackState]:
         return self.tracks.get(track_id)

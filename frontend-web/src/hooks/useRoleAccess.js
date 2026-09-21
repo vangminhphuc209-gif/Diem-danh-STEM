@@ -33,6 +33,7 @@ export const ROLE_TABS = {
   ],
   SCHOOL_ADMIN: [
     { id: 'feed', label: 'Bảng Tin Trường', icon: Home },
+    { id: 'members', label: 'Quản Lý Thành Viên', icon: Users },
     { id: 'announcements', label: 'Ghim Thông Báo Toàn Trường', icon: Megaphone },
     { id: 'approvals', label: 'Duyệt Thành Viên Mới', icon: Users, badgeKey: 'pendingRequests' },
     { id: 'ai_cameras', label: 'Hệ Thống AI Camera', icon: Camera },

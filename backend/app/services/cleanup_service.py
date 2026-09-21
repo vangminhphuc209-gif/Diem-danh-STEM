@@ -106,18 +106,43 @@ def cleanup_old_attendance_data(
                 except Exception as e:
                     log.warning(f"[Cleanup] Không thể xóa file tranh chấp {file_path}: {e}")
 
-        # 3. Cập nhật Database
+        # 3. Tìm ảnh trong bảng security_alerts cũ (ảnh người lạ / cảnh báo an ninh)
+        cursor_alerts = conn.execute(
+            """
+            SELECT id, proof_image_url 
+            FROM security_alerts 
+            WHERE date_only <= ? AND proof_image_url IS NOT NULL AND proof_image_url != ''
+            """,
+            (cutoff_date,)
+        )
+        for row in cursor_alerts.fetchall():
+            file_path = _resolve_upload_file_path(row["proof_image_url"])
+            if file_path and file_path.exists():
+                try:
+                    size = file_path.stat().st_size
+                    file_path.unlink()
+                    deleted_photos += 1
+                    freed_bytes += size
+                except Exception as e:
+                    log.warning(f"[Cleanup] Không thể xóa file cảnh báo an ninh {file_path}: {e}")
+
+        # 4. Cập nhật Database
         if del_records:
-            # Xóa sạch cả dòng lịch sử điểm danh
+            # Xóa sạch cả dòng lịch sử điểm danh và cảnh báo an ninh cũ
             res = conn.execute("DELETE FROM attendance_logs WHERE date_only <= ?", (cutoff_date,))
             records_affected = res.rowcount
+            conn.execute("DELETE FROM security_alerts WHERE date_only <= ?", (cutoff_date,))
         else:
-            # Chỉ xóa link ảnh, giữ nguyên dữ liệu text để xuất báo cáo chuyên cần
+            # Chỉ xóa link ảnh, giữ nguyên dữ liệu text để xuất báo cáo
             res = conn.execute(
                 "UPDATE attendance_logs SET proof_image_url = NULL WHERE date_only <= ? AND proof_image_url IS NOT NULL",
                 (cutoff_date,)
             )
             records_affected = res.rowcount
+            conn.execute(
+                "UPDATE security_alerts SET proof_image_url = NULL WHERE date_only <= ? AND proof_image_url IS NOT NULL",
+                (cutoff_date,)
+            )
 
         conn.commit()
 

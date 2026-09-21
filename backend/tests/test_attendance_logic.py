@@ -446,3 +446,169 @@ def test_student_previously_absent_updated_to_present_when_scanned_with_error(cl
     finally:
         conn.close()
 
+
+def test_multi_session_attendance_rules(client, auth_header):
+    """Kiểm tra phân định chính xác ca Sáng, Chiều, Tối và cập nhật quy định ngay lập tức."""
+    ts = int(time.time() * 1000)
+    secret = f"cam_sessions_{ts}"
+    student_code = f"STU-SESS-{ts}"
+    student_code_pm = f"STU-PM-{ts}"
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    conn = get_db()
+    try:
+        rules = {
+            "morning_enabled": True,
+            "morning_name": "Chính khóa buổi sáng",
+            "morning_from": "06:00",
+            "morning_on_time": "07:15",
+            "morning_late_until": "07:30",
+            "morning_checkout": "11:30",
+            "morning_uniform_check": True,
+            "morning_late_deduct": 3,
+
+            "afternoon_enabled": True,
+            "afternoon_name": "Buổi chiều",
+            "afternoon_from": "12:30",
+            "afternoon_on_time": "13:15",
+            "afternoon_late_until": "13:30",
+            "afternoon_checkout": "17:00",
+            "afternoon_uniform_check": True,
+            "afternoon_late_deduct": 2,
+
+            "evening_enabled": True,
+            "evening_name": "Tự học buổi tối",
+            "evening_from": "18:00",
+            "evening_on_time": "18:45",
+            "evening_late_until": "19:15",
+            "evening_checkout": "21:30",
+            "evening_uniform_check": False,
+            "evening_late_deduct": 1,
+
+            "late_deduct_points": 2,
+            "violation_deduct_points": 3
+        }
+        conn.execute("UPDATE schools SET rules_config=? WHERE id=1", (json.dumps(rules),))
+        conn.execute("""
+            INSERT INTO camera_stations (school_id, name, secret_key, stream_type, status)
+            VALUES (1, 'Trạm Đa Ca', ?, 'WEBCAM', 'ONLINE')
+        """, (secret,))
+        conn.execute("""
+            INSERT INTO students (school_id, student_code, full_name, current_points, is_active)
+            VALUES (1, ?, 'Học Sinh Đa Ca', 100, 1)
+        """, (student_code,))
+        conn.execute("""
+            INSERT INTO students (school_id, student_code, full_name, current_points, is_active)
+            VALUES (1, ?, 'Học Sinh Ca Tối', 100, 1)
+        """, (student_code_pm,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. Quét vào ca Chiều lúc 13:20 (Muộn hơn 13:15)
+    res_afternoon = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": student_code,
+        "timestamp": f"{today_str}T13:20:00",
+        "check_type": "FACE_AI",
+        "direction": "IN"
+    })
+    assert res_afternoon.status_code == 200
+    data_a = res_afternoon.json()
+    assert data_a["check_status"] == "LATE"
+    assert "buổi chiều" in (data_a.get("violation_details") or "").lower()
+
+    # 2. Quét ra ca Chiều lúc 16:45 (Trước 17:00 -> Về sớm)
+    res_checkout = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": student_code,
+        "timestamp": f"{today_str}T16:45:00",
+        "check_type": "FACE_AI",
+        "direction": "OUT"
+    })
+    assert res_checkout.status_code == 200
+    data_out = res_checkout.json()
+    assert "tan học buổi chiều" in (data_out.get("violation_details") or "").lower()
+
+    # 3. Quét ca Tối lúc 19:00: Trễ (19:00 > 18:45) nhưng đồng phục gửi VIOLATION
+    # Do evening_uniform_check = False, vi phạm đồng phục tự động đổi thành OK,
+    # chỉ bị trừ 1 điểm trễ (theo evening_late_deduct = 1) thay vì bị trừ đồng phục!
+    res_evening = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": student_code_pm,
+        "timestamp": f"{today_str}T19:00:00",
+        "check_type": "FACE_AI",
+        "direction": "IN",
+        "status": "LATE",
+        "uniform_status": "VIOLATION"
+    })
+    assert res_evening.status_code == 200
+    data_e = res_evening.json()
+    assert data_e["check_status"] == "LATE"
+    assert data_e["uniform_status"] == "OK"  # Đã chuyển thành OK vì ca tối không bắt buộc
+    assert data_e["points_deducted"] == 1    # Chỉ trừ 1 điểm theo evening_late_deduct
+
+    # 4. Kiểm tra cập nhật cấu hình tức thì qua API PUT /api/v1/schools/1/config/rules
+    new_rules = {
+        "morning_enabled": True,
+        "morning_name": "Sáng VIP",
+        "morning_from": "06:00",
+        "morning_on_time": "07:00",
+        "morning_late_until": "07:30",
+        "morning_checkout": "11:30",
+        "morning_uniform_check": True,
+        "morning_late_deduct": 5,
+
+        "afternoon_enabled": True,
+        "afternoon_name": "Chiều",
+        "afternoon_from": "12:30",
+        "afternoon_on_time": "13:15",
+        "afternoon_late_until": "13:30",
+        "afternoon_checkout": "17:00",
+        "afternoon_uniform_check": True,
+        "afternoon_late_deduct": 2,
+
+        "evening_enabled": True,
+        "evening_name": "Tối",
+        "evening_from": "18:00",
+        "evening_on_time": "18:45",
+        "evening_late_until": "19:15",
+        "evening_checkout": "21:30",
+        "evening_uniform_check": True,  # Bật quét đồng phục buổi tối
+        "evening_late_deduct": 4,       # Tăng trừ điểm tối lên 4
+
+        "late_deduct_points": 5,
+        "violation_deduct_points": 3,
+        "uniform_check": True,
+        "min_points_warning": 80,
+        "absent_deduct_points": 5
+    }
+    update_res = client.put("/api/v1/schools/1/config/rules", json=new_rules, headers=auth_header)
+    assert update_res.status_code == 200
+
+    # Quét lại ca Tối với học sinh mới: bây giờ evening_uniform_check đã được bật, VIOLATION giữ nguyên!
+    stu_new = f"STU-NEW-{ts}"
+    conn = get_db()
+    try:
+        conn.execute("INSERT INTO students (school_id, student_code, full_name, current_points, is_active) VALUES (1, ?, 'HS Mới', 100, 1)", (stu_new,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_evening2 = client.post("/api/v1/s/1/attendance/sync", json={
+        "station_secret_key": secret,
+        "student_code": stu_new,
+        "timestamp": f"{today_str}T19:00:00",
+        "check_type": "FACE_AI",
+        "direction": "IN",
+        "status": "LATE",
+        "uniform_status": "VIOLATION"
+    })
+    assert res_evening2.status_code == 200
+    data_e2 = res_evening2.json()
+    assert data_e2["check_status"] == "LATE"
+    assert data_e2["uniform_status"] == "VIOLATION"  # Giữ nguyên VIOLATION vì đã bật
+    # Trừ: 4 (late) + 3 (uniform) = 7
+    assert data_e2["points_deducted"] == 7
+
+

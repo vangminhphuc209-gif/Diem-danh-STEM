@@ -94,14 +94,14 @@ async def init_biometric_session(req: BiometricSessionInit):
             "session_token": session_id,
             "school_id": req.school_id,
             "student_code": st_code,
-            "required_sweep_angle": "BIOMETRIC_SWEEP",
+            "required_sweep_angle": "BIOMETRIC_SWEEP_5_POSES",
+            "target_samples_count": 5,
             "angle_targets": [
-                {"type": "FAR_LEFT",  "yaw_range": [-75, -45], "required_shots": 2},
-                {"type": "MID_LEFT",  "yaw_range": [-45, -20], "required_shots": 1},
-                {"type": "CENTER",    "yaw_range": [-10,  10], "required_shots": 2},
-                {"type": "MID_RIGHT", "yaw_range": [ 20,  45], "required_shots": 1},
-                {"type": "FAR_RIGHT", "yaw_range": [ 45,  75], "required_shots": 2},
-                {"type": "TILT",      "pitch_range": [-15, 15], "required_shots": 1}
+                {"type": "CENTER",    "name": "Chính Diện", "yaw_range": [-14,  14], "pitch_range": [-18,  18], "required_shots": 1},
+                {"type": "LEFT",      "name": "Nghiêng Trái", "yaw_range": [-45, -12], "pitch_range": [-22,  22], "required_shots": 1},
+                {"type": "RIGHT",     "name": "Nghiêng Phải", "yaw_range": [ 12,  45], "pitch_range": [-22,  22], "required_shots": 1},
+                {"type": "TILT_UP",   "name": "Ngước Lên", "yaw_range": [-22,  22], "pitch_range": [  8,  45], "required_shots": 1},
+                {"type": "TILT_DOWN", "name": "Cúi Nhẹ", "yaw_range": [-22,  22], "pitch_range": [-45,  -6], "required_shots": 1}
             ]
         }
     finally:
@@ -211,6 +211,8 @@ async def upload_biometric_samples(
         best_center_url = None
         best_left_path = None
         best_right_path = None
+        best_tilt_up_path = None
+        best_tilt_down_path = None
         best_tilt_path = None
         min_yaw_diff = 999.0
 
@@ -262,13 +264,18 @@ async def upload_biometric_samples(
                 "url": img_rel_url
             })
 
-            if "LEFT" in s.angle_type.upper():
+            angle_type_str = s.angle_type.upper()
+            if "LEFT" in angle_type_str:
                 best_left_path = file_path
-            elif "RIGHT" in s.angle_type.upper():
+            elif "RIGHT" in angle_type_str:
                 best_right_path = file_path
-            elif "TILT" in s.angle_type.upper():
+            elif "TILT_UP" in angle_type_str or "UP" in angle_type_str:
+                best_tilt_up_path = file_path
+            elif "TILT_DOWN" in angle_type_str or "DOWN" in angle_type_str:
+                best_tilt_down_path = file_path
+            elif "TILT" in angle_type_str:
                 best_tilt_path = file_path
-            elif "CENTER" in s.angle_type.upper() or abs(s.yaw_angle) < min_yaw_diff:
+            elif "CENTER" in angle_type_str or abs(s.yaw_angle) < min_yaw_diff:
                 min_yaw_diff = abs(s.yaw_angle)
                 best_center_path = file_path
                 best_center_url = img_rel_url
@@ -286,8 +293,10 @@ async def upload_biometric_samples(
             avatar_main_path = UPLOAD_DIR / "faces" / f"{student_code}.jpg"
             shutil.copyfile(str(best_center_path), str(avatar_main_path))
 
-            edge_faces_dir = Path(__file__).resolve().parent.parent.parent.parent / "edge" / "data" / "faces"
-            if edge_faces_dir.exists():
+            from app.config import BASE_DIR
+            edge_faces_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+            if edge_faces_dir.parent.exists():
+                edge_faces_dir.mkdir(parents=True, exist_ok=True)
                 try:
                     shutil.copyfile(str(best_center_path), str(edge_faces_dir / f"{student_code}.jpg"))
                     if best_left_path and best_left_path.exists():
@@ -296,6 +305,12 @@ async def upload_biometric_samples(
                     if best_right_path and best_right_path.exists():
                         shutil.copyfile(str(best_right_path), str(edge_faces_dir / f"{student_code}_right.jpg"))
                         shutil.copyfile(str(best_right_path), str(UPLOAD_DIR / "faces" / f"{student_code}_right.jpg"))
+                    if best_tilt_up_path and best_tilt_up_path.exists():
+                        shutil.copyfile(str(best_tilt_up_path), str(edge_faces_dir / f"{student_code}_tilt_up.jpg"))
+                        shutil.copyfile(str(best_tilt_up_path), str(UPLOAD_DIR / "faces" / f"{student_code}_tilt_up.jpg"))
+                    if best_tilt_down_path and best_tilt_down_path.exists():
+                        shutil.copyfile(str(best_tilt_down_path), str(edge_faces_dir / f"{student_code}_tilt_down.jpg"))
+                        shutil.copyfile(str(best_tilt_down_path), str(UPLOAD_DIR / "faces" / f"{student_code}_tilt_down.jpg"))
                     if best_tilt_path and best_tilt_path.exists():
                         shutil.copyfile(str(best_tilt_path), str(edge_faces_dir / f"{student_code}_tilt.jpg"))
                         shutil.copyfile(str(best_tilt_path), str(UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg"))

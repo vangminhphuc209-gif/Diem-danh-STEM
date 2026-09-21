@@ -120,3 +120,23 @@ def test_class_discussion_and_comments(client, student_auth):
     comments = res_c_list.json()["data"]
     assert len(comments) >= 1
     assert comments[0]["content"] == "Mình cũng đang làm phần mạch cảm biến ánh sáng này!"
+
+
+def test_student_parent_invite_code_and_class_metadata(client, student_auth):
+    headers = student_auth["headers"]
+    class_id = student_auth["class_id"]
+    invite_code = student_auth["invite_code"]
+
+    # 1. Join class
+    res_join = client.post("/api/v1/s/1/classes/join", json={"invite_code": invite_code}, headers=headers)
+    assert res_join.status_code == 200
+
+    # 2. Check student parent invite code endpoint returns class metadata
+    res_code = client.get("/api/v1/s/1/students/me/parent-invite-code", headers=headers)
+    assert res_code.status_code == 200
+    data = res_code.json()
+    assert data["status"] == "success"
+    assert data["parent_invite_code"].startswith("PH-")
+    assert data["class_name"] == "10A_TEST"
+    assert data["grade_level"] == 10
+

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && cp -r dist/assets/* assets/ && cp -r app dist/app && cp -r assets/css assets/js assets/models dist/assets/",
+    "build": "vite build && cp config.js manifest.webmanifest manifest.json sw.js dist/ && cp -r dist/assets/* assets/ && cp -r app dist/app && cp -r assets/css assets/js assets/icons dist/assets/",
     "preview": "vite preview"
   },
   "dependencies": {

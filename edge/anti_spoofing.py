@@ -80,9 +80,9 @@ class AntiSpoofingDetector:
     def __init__(self,
                  model_path: Optional[str] = None,
                  auto_download: bool = True,
-                 history_len: int = 12,
-                 spoof_vote_ratio: float = 0.65,
-                 min_history_frames: int = 5):
+                 history_len: int = 16,
+                 spoof_vote_ratio: float = 0.75,
+                 min_history_frames: int = 8):
 
         self.history_len = history_len
         self.spoof_vote_ratio = spoof_vote_ratio
@@ -222,20 +222,26 @@ class AntiSpoofingDetector:
         pred_class = int(np.argmax(scores))
 
         reasons = []
-        if pred_class == 1 and p_real >= 0.50:
+        # Ưu tiên REAL nếu Real là cao nhất hoặc xác suất thật đạt mức hợp lý (>= 0.45)
+        if pred_class == 1 or p_real >= 0.45:
             is_spoof = False
             status = "REAL"
             confidence = p_real
-        elif pred_class == 0:
+        elif pred_class == 0 and p_paper >= 0.65 and p_real < 0.35:
             is_spoof = True
             status = "SPOOF_PHOTO"
             confidence = p_paper
             reasons.append(f"Deep Learning: Ảnh in giấy (Conf={p_paper*100:.1f}%)")
-        else:
+        elif pred_class == 2 and p_screen >= 0.65 and p_real < 0.35:
             is_spoof = True
             status = "SPOOF_SCREEN"
             confidence = p_screen
             reasons.append(f"Deep Learning: Màn hình thiết bị (Conf={p_screen*100:.1f}%)")
+        else:
+            # Vùng lưỡng lự (góc nghiêng, chuyển động nhẹ): Xem là REAL để tránh làm gián đoạn học sinh
+            is_spoof = False
+            status = "REAL"
+            confidence = p_real
 
         details = {"paper": round(p_paper, 3), "real": round(p_real, 3), "screen": round(p_screen, 3)}
         return is_spoof, status, confidence, reasons, details
@@ -288,7 +294,7 @@ class AntiSpoofingDetector:
             is_spoof = True
             status = "SPOOF_SCREEN"
             reasons.append(f"Phản xạ bóng kính ({glare_ratio*100:.1f}%)")
-        elif lap_var < self.blur_threshold:
+        elif lap_var < 5.0 and mean_sat < 18.0:
             is_spoof = True
             status = "SPOOF_PHOTO"
             reasons.append(f"Ảnh in phẳng/mờ (Var={lap_var:.1f})")

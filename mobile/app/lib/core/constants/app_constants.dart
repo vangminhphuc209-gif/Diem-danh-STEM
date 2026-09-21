@@ -47,6 +47,17 @@ class AppConstants {
   static const String storageFaceImages = 'face_images/';
   static const String storageViolations = 'violations/';
 
+  // ── Backend REST API ───────────────────────────────────────────────────────
+  /// Base URL của Backend FastAPI REST API
+  /// - Android Emulator: 'http://10.0.2.2:8000'
+  /// - iOS Simulator / Desktop: 'http://localhost:8000'
+  /// - Production / LAN: domain VPS hoặc IP máy chủ
+  static const String defaultApiBaseUrl = 'http://10.0.2.2:8000';
+  static const String keyApiBaseUrl     = 'api_base_url';
+  static const String keySchoolId       = 'school_id';
+  static const String keyRefreshToken   = 'refresh_token';
+  static const String keyUseRestApi     = 'use_rest_api';
+
   // ── Secure Storage Keys ───────────────────────────────────────────────────
   static const String keyUserId     = 'user_id';
   static const String keyUserRole   = 'user_role';

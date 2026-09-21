@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useRoleAccess } from '../../hooks/useRoleAccess';
 import { AdminPendingRequests } from '../admin/AdminPendingRequests';
+import { SchoolMemberManagement } from '../admin/SchoolMemberManagement';
 import { StudentQRCard } from '../student/StudentQRCard';
 import { ParentChildTimeline } from '../parent/ParentChildTimeline';
 import { ClassHub } from '../classes/ClassHub';
@@ -493,6 +494,11 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
         <AdminPendingRequests schoolId={schoolId} />
       )}
 
+      {/* ── Members Management Tab ── */}
+      {activeTab === 'members' && (
+        <SchoolMemberManagement schoolId={schoolId} />
+      )}
+
       {/* ── Feed Tab ── */}
       {activeTab === 'feed' && (
         <div className="space-y-4">
@@ -545,7 +551,7 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
       )}
 
       {/* ── Fallback for other tabs ── */}
-      {!['approvals','feed','attendance_history','child_attendance','classes','honor'].includes(activeTab) && (
+      {!['approvals','members','feed','attendance_history','child_attendance','classes','honor'].includes(activeTab) && (
         <div className="bg-white/[0.03] border border-white/[0.07] rounded-2xl p-8 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto">
             <Calendar className="w-7 h-7 text-indigo-400" />

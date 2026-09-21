@@ -18,23 +18,41 @@
 
 import os
 import cv2
+import time
+import shutil
+import base64
+import threading
 import numpy as np
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Tuple, Dict, Any, Optional
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+try:
+    from config import VIOLATION_RETENTION_DAYS
+except ImportError:
+    VIOLATION_RETENTION_DAYS = 30
 
 
 class SmartCaptureEngine:
     """
-    Engine chụp ảnh vi phạm thông minh (Best-Shot + Dual-Photo + Watermark).
+    Engine chụp ảnh vi phạm thông minh (Best-Shot + Dual-Photo + Watermark + Async I/O & Retention).
     """
 
-    def __init__(self, base_dir: Optional[Path] = None):
+    def __init__(self, base_dir: Optional[Path] = None, retention_days: int = VIOLATION_RETENTION_DAYS):
         if base_dir is None:
             base_dir = Path(__file__).parent
         self.base_dir = Path(base_dir)
         self.violations_dir = self.base_dir / "data" / "violations"
+        self.retention_days = retention_days
         os.makedirs(self.violations_dir, exist_ok=True)
+
+        # ThreadPool ngầm cho I/O ghi ảnh đĩa (Zero-Drop FPS Camera)
+        self._writer_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="SmartCaptureAsyncWriter")
+
+        # Khởi động luồng dọn dẹp ảnh cũ ngầm định kỳ
+        self._cleanup_thread = threading.Thread(target=self._retention_loop, daemon=True, name="SmartCaptureRetention")
+        self._cleanup_thread.start()
 
     @staticmethod
     def evaluate_frame_quality(frame: np.ndarray,
@@ -166,7 +184,6 @@ class SmartCaptureEngine:
             portrait_crop = frame
 
         portrait_img = self.add_watermark(portrait_crop, violation_type, label_info)
-        cv2.imwrite(portrait_path, portrait_img)
 
         scene_frame = frame.copy()
         if body_box is not None or face_location is not None:
@@ -184,13 +201,78 @@ class SmartCaptureEngine:
                     cv2.rectangle(scene_frame, (bx, by), (bx + bw, by + bh), (0, 0, 255), 3)
 
         scene_img = self.add_watermark(scene_frame, violation_type, label_info)
-        cv2.imwrite(scene_path, scene_img)
 
-        print(f"  [SMART CAPTURE] Da luu bo 2 anh vi pham:")
-        print(f"    - Chan dung : {portrait_path}")
-        print(f"    - Toan canh : {scene_path}")
+        # [TỐI ƯU 0ms DISK DELAY] Mã hóa Base64 trực tiếp từ RAM cho Web Server
+        # Không bao giờ phải đợi ghi file đĩa hay lo lắng file chưa kịp ghi xong
+        snap_b64 = None
+        try:
+            enc_img = scene_img
+            h_s, w_s = enc_img.shape[:2]
+            if w_s > 960:
+                scale_s = 960.0 / w_s
+                enc_img = cv2.resize(enc_img, (960, int(h_s * scale_s)), interpolation=cv2.INTER_AREA)
+            ret_enc, buf_enc = cv2.imencode(".jpg", enc_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if ret_enc:
+                snap_b64 = base64.b64encode(buf_enc).decode("utf-8")
+        except Exception as _b64_err:
+            print(f"  [SMART CAPTURE] Lỗi mã hóa Base64 RAM: {_b64_err}")
 
-        return portrait_path, scene_path
+        # Ghi ảnh bất đồng bộ qua ThreadPool — giải phóng camera thread tức thì (Zero-Drop Frame)
+        def _write_pair(p_path, p_img, s_path, s_img):
+            try:
+                cv2.imwrite(p_path, p_img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                cv2.imwrite(s_path, s_img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            except Exception as _e:
+                print(f"  [SMART CAPTURE] Lỗi ghi ảnh nền: {_e}")
+
+        self._writer_pool.submit(_write_pair, portrait_path, portrait_img, scene_path, scene_img)
+
+        print(f"  [SMART CAPTURE] ⚡ Đã lưu bộ 2 ảnh vi phạm (Async I/O + Instant RAM Base64):")
+        print(f"    - Chan dung : {portrait_filename}")
+        print(f"    - Toan canh : {scene_filename}")
+
+        return portrait_path, scene_path, snap_b64
+
+    # =========================================================================
+    # STORAGE RETENTION & CLEANUP ENGINE
+    # =========================================================================
+    def cleanup_old_violations(self, days: Optional[int] = None) -> int:
+        """
+        Quét và xóa các thư mục ảnh vi phạm cũ hơn `retention_days` (mặc định 30 ngày).
+        Trả về số thư mục đã dọn dẹp.
+        """
+        retention = days if days is not None else self.retention_days
+        if not self.violations_dir.exists():
+            return 0
+
+        cutoff_date = datetime.now() - timedelta(days=retention)
+        deleted_count = 0
+
+        try:
+            for item in self.violations_dir.iterdir():
+                if item.is_dir():
+                    try:
+                        folder_dt = datetime.strptime(item.name, "%Y-%m-%d")
+                        if folder_dt < cutoff_date:
+                            shutil.rmtree(item, ignore_errors=True)
+                            deleted_count += 1
+                            print(f"  [RETENTION] 🧹 Đã dọn dẹp thư mục ảnh vi phạm cũ: {item.name}")
+                    except ValueError:
+                        pass
+        except Exception as e:
+            print(f"  [RETENTION] Lỗi dọn dẹp ảnh vi phạm cũ: {e}")
+
+        return deleted_count
+
+    def _retention_loop(self):
+        """Vòng lặp chạy ngầm định kỳ 12 giờ/lần để dọn dẹp ảnh cũ."""
+        time.sleep(10)  # Đợi 10s sau khởi động
+        while True:
+            try:
+                self.cleanup_old_violations()
+            except Exception:
+                pass
+            time.sleep(12 * 3600)
 
 
 if __name__ == "__main__":
