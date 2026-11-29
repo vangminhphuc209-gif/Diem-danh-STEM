@@ -10,6 +10,12 @@ edge/supervisor.py — Bộ điều phối và giám sát đa camera AI trung t�
 """
 import os
 import sys
+if sys.platform.startswith("win"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 import time
 import json
 import sqlite3
@@ -205,7 +211,7 @@ class MultiCameraSupervisor:
             "--auto-reconnect"
         ]
         if secret_key:
-            cmd.extend(["--secret", secret_key])
+            cmd.append(f"--secret={secret_key}")
         if not self.gui_mode:
             cmd.append("--headless")
         if bool(cam.get("uniform_check", True)):

@@ -55,16 +55,15 @@ class CameraStreamService:
         return target_port
 
     @staticmethod
-    async def probe_camera_port(target_port: int, max_retries: int = 3) -> bool:
-        """Kiểm tra cổng stream của camera có đang phản hồi không."""
-        for _ in range(max_retries):
-            try:
-                async with httpx.AsyncClient(timeout=1.0) as probe_client:
-                    res = await probe_client.get(f"http://127.0.0.1:{target_port}/")
-                    if res.status_code in (200, 301, 302):
-                        return True
-            except Exception:
-                await asyncio.sleep(0.3)
+    async def probe_camera_port(target_port: int, max_retries: int = 1) -> bool:
+        """Kiểm tra cổng stream của camera có đang phản hồi không (non-blocking fast check)."""
+        try:
+            async with httpx.AsyncClient(timeout=0.25) as probe_client:
+                res = await probe_client.get(f"http://127.0.0.1:{target_port}/")
+                if res.status_code in (200, 301, 302):
+                    return True
+        except Exception:
+            pass
         return False
 
     @staticmethod

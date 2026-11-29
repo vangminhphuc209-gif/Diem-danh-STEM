@@ -105,6 +105,7 @@ class ColorCheckResult:
     pants_dark_ratio: float  # Ti le pixels toi mau o vung quan
     message: str
     debug_colors: dict   # Thong tin debug
+    has_badge: bool = True        # Phat hien huy hieu / the hoc sinh nguc trai
 
 
 # ==================== CLASS CHINH ====================
@@ -308,13 +309,22 @@ class UniformColorAnalyzer:
         white_mask = cv2.bitwise_or(white_mask1, white_mask2)
         white_ratio = float(np.sum(white_mask > 0)) / total_pixels
 
-        # --- Kiem tra MAU XANH DUONG (Ao Doan) ---
+        # --- Kiem tra MAU XANH DUONG (Ao Doan / Ao Thanh nien Viet Nam) ---
         blue_mask = cv2.inRange(
             hsv,
             np.array([BLUE_H_MIN, BLUE_S_MIN, BLUE_V_MIN]),
             np.array([BLUE_H_MAX, 255,        255])
         )
         blue_ratio = float(np.sum(blue_mask > 0)) / total_pixels
+
+        # --- Kiem tra MAU CO DO SAO VANG (Ao Co Do) ---
+        red_mask1 = cv2.inRange(hsv, np.array([0, 70, 50]), np.array([12, 255, 255]))
+        red_mask2 = cv2.inRange(hsv, np.array([168, 70, 50]), np.array([179, 255, 255]))
+        red_mask = cv2.bitwise_or(red_mask1, red_mask2)
+        red_ratio = float(np.sum(red_mask > 0)) / total_pixels
+
+        yellow_mask = cv2.inRange(hsv, np.array([18, 70, 80]), np.array([38, 255, 255]))
+        yellow_ratio = float(np.sum(yellow_mask > 0)) / total_pixels
 
         # --- KIEM TRA MAU XUNG DOT (CONFLICT COLORS) ---
         # Mau sac dam: Saturation > 65 va Value > 50 (do, vang, cam, tim, xanh la...)
@@ -330,6 +340,8 @@ class UniformColorAnalyzer:
         # Quyet dinh mau chinh voi do chinh xac cao:
         if white_ratio >= MIN_PIXEL_RATIO and conflict_ratio <= 0.35:
             detected = "trang"
+        elif red_ratio >= 0.24:
+            detected = "co_do"
         elif blue_ratio >= 0.28:
             detected = "xanh_duong"
         elif white_ratio >= 0.20:
@@ -341,6 +353,8 @@ class UniformColorAnalyzer:
             "detected"      : detected,
             "white_ratio"   : round(white_ratio, 3),
             "blue_ratio"    : round(blue_ratio, 3),
+            "red_ratio"     : round(red_ratio, 3),
+            "yellow_ratio"  : round(yellow_ratio, 3),
             "conflict_ratio": round(conflict_ratio, 3),
             "dominant_hsv"  : tuple(int(x) for x in mean_hsv),
         }
@@ -406,8 +420,10 @@ class UniformColorAnalyzer:
         is_pants_dark = pants["is_dark"]
 
         debug = {
-            "white_ratio"     : shirt["white_ratio"],
-            "blue_ratio"      : shirt["blue_ratio"],
+            "white_ratio"     : shirt.get("white_ratio", 0.0),
+            "blue_ratio"      : shirt.get("blue_ratio", 0.0),
+            "red_ratio"       : shirt.get("red_ratio", 0.0),
+            "yellow_ratio"    : shirt.get("yellow_ratio", 0.0),
             "dark_pants_ratio": pants["dark_ratio"],
             "mean_pants_value": pants["mean_value"],
             "shirt_hsv_mean"  : shirt["dominant_hsv"],
@@ -416,8 +432,8 @@ class UniformColorAnalyzer:
             "_used_pose"      : pants.get("_used_pose", False),
         }
 
-        # ----- THU 3 (weekday=1), THU 4 (weekday=2) va THU 5 (weekday=3): AO TRANG + QUAN DEN/TOI -----
-        if weekday in (1, 2, 3):
+        # ----- THU 3 (weekday=1) va THU 5 (weekday=3): AO TRANG DONG PHUC, QUAN DAI MAU DEN -----
+        if weekday in (1, 3):
             is_shirt_ok = shirt_color in ("trang",)
             is_pants_ok = is_pants_dark
 
@@ -427,27 +443,25 @@ class UniformColorAnalyzer:
                     shirt_color="Trang", pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"OK: Ao trang + quan den ({pants['dark_ratio']*100:.0f}% toi)",
+                    message=f"OK: Ao trang dong phuc, quan dai mau den ({pants['dark_ratio']*100:.0f}% toi)",
                     debug_colors=debug
                 )
             elif is_shirt_ok and is_waist_up:
-                # Ao trang hop le nhung chua thay quan (chua xac dinh duoc quan do ngoai khung)
                 return ColorCheckResult(
                     status="OK", is_shirt_ok=True, is_pants_ok=True,
                     shirt_color="Trang", pants_color="khong_xac_dinh",
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message="OK: Ao trang (Quan: Khong xac dinh - ngoai khung)",
+                    message="OK: Ao trang dong phuc (Quan: Khong xac dinh - ngoai khung)",
                     debug_colors=debug
                 )
             elif not is_shirt_ok and is_waist_up:
-                # Ao khong dung va chua xac dinh duoc quan -> Chi bao loi ao
                 return ColorCheckResult(
                     status="FAIL", is_shirt_ok=False, is_pants_ok=True,
                     shirt_color=shirt_color, pants_color="khong_xac_dinh",
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"SAI AO: Can ao trang (phat hien: {shirt_color}) - Quan: Khong xac dinh",
+                    message=f"SAI AO: Can ao trang dong phuc (phat hien: {shirt_color}) - Quan: Khong xac dinh",
                     debug_colors=debug
                 )
             elif not is_shirt_ok and not is_pants_ok:
@@ -456,7 +470,7 @@ class UniformColorAnalyzer:
                     shirt_color=shirt_color, pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message="SAI: Can ao trang + quan den/toi mau",
+                    message="SAI: Can ao trang dong phuc + quan dai mau den",
                     debug_colors=debug
                 )
             elif not is_shirt_ok:
@@ -465,7 +479,7 @@ class UniformColorAnalyzer:
                     shirt_color=shirt_color, pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"SAI AO: Can ao trang (phat hien: {shirt_color})",
+                    message=f"SAI AO: Can ao trang dong phuc (phat hien: {shirt_color})",
                     debug_colors=debug
                 )
             else:  # quan sai
@@ -474,7 +488,68 @@ class UniformColorAnalyzer:
                     shirt_color="Trang", pants_color=pants_desc,
                     shirt_ratio=shirt["white_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"SAI QUAN: Quan phai mau den/toi (hien tai: {pants_desc})",
+                    message=f"SAI QUAN: Quan phai mau den (hien tai: {pants_desc})",
+                    debug_colors=debug
+                )
+
+        # ----- THU 4 (weekday=2): AO CO DO SAO VANG, QUAN DAI TOI MAU -----
+        elif weekday == 2:
+            is_shirt_ok = shirt_color in ("co_do",)
+            is_pants_ok = is_pants_dark
+            red_pct = shirt.get("red_ratio", 0.0) * 100
+
+            if is_shirt_ok and is_pants_ok:
+                return ColorCheckResult(
+                    status="OK", is_shirt_ok=True, is_pants_ok=True,
+                    shirt_color="Co do sao vang", pants_color=pants_desc,
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"OK: Ao co do sao vang, quan dai toi mau ({red_pct:.0f}% do)",
+                    debug_colors=debug
+                )
+            elif is_shirt_ok and is_waist_up:
+                return ColorCheckResult(
+                    status="OK", is_shirt_ok=True, is_pants_ok=True,
+                    shirt_color="Co do sao vang", pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message="OK: Ao co do sao vang (Quan: Khong xac dinh - ngoai khung)",
+                    debug_colors=debug
+                )
+            elif not is_shirt_ok and is_waist_up:
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=False, is_pants_ok=True,
+                    shirt_color=shirt_color, pants_color="khong_xac_dinh",
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"SAI AO: Can ao co do sao vang (phat hien: {shirt_color}) - Quan: Khong xac dinh",
+                    debug_colors=debug
+                )
+            elif not is_shirt_ok and not is_pants_ok:
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=False, is_pants_ok=False,
+                    shirt_color=shirt_color, pants_color=pants_desc,
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message="SAI: Can ao co do sao vang + quan dai toi mau",
+                    debug_colors=debug
+                )
+            elif not is_shirt_ok:
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=False, is_pants_ok=is_pants_dark,
+                    shirt_color=shirt_color, pants_color=pants_desc,
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"SAI AO: Can ao co do sao vang (chi co {red_pct:.0f}% do)",
+                    debug_colors=debug
+                )
+            else:
+                return ColorCheckResult(
+                    status="FAIL", is_shirt_ok=True, is_pants_ok=False,
+                    shirt_color="Co do sao vang", pants_color=pants_desc,
+                    shirt_ratio=shirt.get("red_ratio", 0.0),
+                    pants_dark_ratio=pants["dark_ratio"],
+                    message=f"SAI QUAN: Quan phai toi mau (hien tai: {pants_desc})",
                     debug_colors=debug
                 )
 
@@ -489,7 +564,7 @@ class UniformColorAnalyzer:
                     shirt_color="Xanh duong", pants_color=pants_desc,
                     shirt_ratio=shirt["blue_ratio"],
                     pants_dark_ratio=pants["dark_ratio"],
-                    message=f"OK: Ao doan xanh + quan toi ({shirt['blue_ratio']*100:.0f}% xanh)",
+                    message=f"OK: Ao Thanh nien Viet Nam, quan dai toi mau ({shirt['blue_ratio']*100:.0f}% xanh)",
                     debug_colors=debug
                 )
             elif is_shirt_ok and is_waist_up:
@@ -544,9 +619,8 @@ class UniformColorAnalyzer:
 
         # ----- CAC NGAY KHAC: SKIP -----
         else:
-            day_names = {0: "Thu 2 (dan toc - AI xu ly)",
-                         2: "Thu 4 (tu do co co)",
-                         5: "Thu 7 (nghi)", 6: "CN (nghi)"}
+            day_names = {0: "Thu 2 (Trang phuc truyen thong cua dan toc)",
+                         5: "Thu 7 (Nghi)", 6: "CN (Nghi)"}
             msg = day_names.get(weekday, "Khong yeu cau")
             return ColorCheckResult(
                 status="SKIP", is_shirt_ok=True, is_pants_ok=True,

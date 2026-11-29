@@ -17,6 +17,7 @@ DAC DIEM NOI BAT v5.0:
 """
 
 import os
+import sys
 import re
 import cv2
 import numpy as np
@@ -536,12 +537,12 @@ class FaceEngine:
                 if (bottom - top) < int(MIN_FACE_SIZE) or (right - left) < int(MIN_FACE_SIZE):
                     continue
 
-                # 1. Kiem tra hinh hoc Landmark: Khoang cach 2 mat phai du lon de tranh mat qua nghieng / quay ngang
+                # 1. Kiem tra hinh hoc Landmark: Cho phep nhan dien mat nghieng goc ngang toi 65-70 do
                 eye_dx = float(face[4] - face[6])
                 eye_dy = float(face[5] - face[7])
                 eye_dist = (eye_dx * eye_dx + eye_dy * eye_dy) ** 0.5
-                if eye_dist < (0.18 * bw):
-                    # Mat qua nghieng goc ngang (profile > 65 do) hoac 1 mat bi che khuat -> Bo qua de tranh nhan nham
+                if eye_dist < (0.06 * bw):
+                    # Mat quay ngang qua sau (> 75 do) hoac ca hai mat deu bi che khuat hoan toan -> Bo qua tranh nhan nham
                     continue
 
                 aligned = self.recognizer.alignCrop(frame_bgr, face)
@@ -1074,7 +1075,10 @@ class ThreadedCamera:
                 "probesize;32768|analyzeduration;100000|stimeout;4000000"
             )
 
-        self.cap = cv2.VideoCapture(self.src)
+        if isinstance(self.src, int) and sys.platform.startswith("win"):
+            self.cap = cv2.VideoCapture(self.src, cv2.CAP_DSHOW)
+        else:
+            self.cap = cv2.VideoCapture(self.src)
         # Bắt buộc khóa CAP_PROP_BUFFERSIZE = 1 cho TẤT CẢ các luồng camera (cả IP RTSP và USB)
         try:
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)

@@ -61,6 +61,12 @@ from datetime import datetime, date
 import time
 import base64
 import sys
+if sys.platform.startswith("win"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 import os
 import csv
 import json
@@ -703,7 +709,7 @@ def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None)
                         vio_reason = str(r[6]).strip()
                     bridge.sync_attendance(
                         student_code=student_code,
-                        status="ON_TIME" if uni_status == "OK" else "LATE",
+                        status="ON_TIME",
                         uniform_status=uni_status,
                         direction=direction_str,
                         proof_image_base64=proof_image_base64,
@@ -734,9 +740,11 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
     if SERVER_BRIDGE_OK:
         try:
             bridge = get_server_bridge()
-            v_stat = "VIOLATION" if ("phuc" in reason.lower() or "ao" in reason.lower() or "quan" in reason.lower()) else "UNKNOWN"
+            is_spoof = any(k in reason.lower() for k in ("gia mao", "spoof", "moiré", "screen", "bóng kính", "2d", "phang"))
+            v_spoof = "FAILED" if is_spoof else "PASSED"
+            v_status = "ALERT" if is_spoof else "ON_TIME"
+            v_stat = "VIOLATION" if ("phuc" in reason.lower() or "ao" in reason.lower() or "quan" in reason.lower() or "the" in reason.lower() or "phu hieu" in reason.lower() or "huy hieu" in reason.lower()) else "UNKNOWN"
             b64_img = proof_image_base64
-            # Fallback đọc từ file đĩa nếu chưa có Base64 bộ nhớ RAM
             if not b64_img and photo_path and os.path.exists(photo_path):
                 try:
                     with open(photo_path, "rb") as f:
@@ -745,8 +753,9 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
                     pass
             bridge.sync_attendance(
                 student_code=str(student_id).strip(),
-                status="LATE",
+                status=v_status,
                 uniform_status=v_stat,
+                spoof_status=v_spoof,
                 proof_image_base64=b64_img,
                 violation_reason=reason,
                 direction=direction
@@ -863,6 +872,20 @@ def fetch_students_from_server(api_url=None, school_id=None, camera_id=None, sec
 # =============================================================================
 def run(args=None):
     if args is None:
+        # Pre-process sys.argv to prevent argparse from choking on secret keys starting with '-'
+        sanitized_argv = []
+        skip_next = False
+        for idx, a in enumerate(sys.argv[1:]):
+            if skip_next:
+                skip_next = False
+                continue
+            if a in ("--secret", "--secret_key", "--secret-key") and (idx + 1) < len(sys.argv[1:]):
+                next_val = sys.argv[1:][idx + 1]
+                sanitized_argv.append(f"--secret={next_val}")
+                skip_next = True
+            else:
+                sanitized_argv.append(a)
+
         parser = argparse.ArgumentParser(description="STEM FaceID & Attendance Edge Engine")
         parser.add_argument("--camera", "-c", type=str, default=None, help="Camera index (0, 1) or RTSP stream URL (e.g. rtsp://user:pass@ip:554/live)")
         parser.add_argument("--school", "-s", "--school_id", "--school-id", dest="school", type=int, default=None, help="School ID")
@@ -876,7 +899,33 @@ def run(args=None):
         parser.add_argument("--no-uniform", dest="uniform", action="store_false", help="Force disable uniform checking")
         parser.add_argument("--occlusion-check", dest="occlusion_check", action="store_true", default=None, help="Force enable camera occlusion/tamper checking")
         parser.add_argument("--no-occlusion-check", dest="occlusion_check", action="store_false", help="Force disable camera occlusion/tamper checking")
-        args, _ = parser.parse_known_args()
+        args, _ = parser.parse_known_args(sanitized_argv)
+
+    # Tự động nạp hoặc bổ sung secret_key / cam_id từ DB cục bộ nếu thiếu
+    _db_stem_cand = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "data", "stem_platform.db")
+    if os.path.isfile(_db_stem_cand):
+        try:
+            import sqlite3
+            _db_conn = sqlite3.connect(_db_stem_cand)
+            if args.cam_id is None:
+                _cam_row = _db_conn.execute(
+                    "SELECT id, secret_key, school_id FROM camera_stations WHERE (status != 'DISABLED' OR status IS NULL) ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if _cam_row:
+                    args.cam_id = int(_cam_row[0])
+                    if args.secret is None:
+                        args.secret = str(_cam_row[1])
+                    if args.school is None and _cam_row[2]:
+                        args.school = int(_cam_row[2])
+            elif args.secret is None:
+                _sec_row = _db_conn.execute(
+                    "SELECT secret_key FROM camera_stations WHERE id=?", (args.cam_id,)
+                ).fetchone()
+                if _sec_row and _sec_row[0]:
+                    args.secret = str(_sec_row[0])
+            _db_conn.close()
+        except Exception:
+            pass
 
     cam_source = args.camera if args.camera is not None else CAMERA_INDEX
     if isinstance(cam_source, str):
@@ -1052,7 +1101,10 @@ def run(args=None):
         print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source}")
         cap = ThreadedCamera(cam_source, width=1280, height=720)
     else:
-        cap = cv2.VideoCapture(cam_source)
+        if isinstance(cam_source, int) and sys.platform.startswith("win"):
+            cap = cv2.VideoCapture(cam_source, cv2.CAP_DSHOW)
+        else:
+            cap = cv2.VideoCapture(cam_source)
         if not cap.isOpened():
             print(f"[!!] Khong mo duoc camera (source={cam_source}).")
             sys.exit(1)
@@ -1223,7 +1275,14 @@ def run(args=None):
                     except Exception:
                         pass
                     time.sleep(2.0)
-                    cap = cv2.VideoCapture(cam_source)
+                    if isinstance(cam_source, int) and sys.platform.startswith("win"):
+                        cap = cv2.VideoCapture(cam_source, cv2.CAP_DSHOW)
+                    else:
+                        cap = cv2.VideoCapture(cam_source)
+                    if isinstance(cam_source, int):
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+                        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                     cam_fail_count = 0
                     continue
                 else:
@@ -1488,6 +1547,7 @@ def run(args=None):
                 status = fr["status"]
                 loc    = fr["location"]
                 conf   = fr.get("confidence", 0.0)
+                raw_face = fr.get("raw_face")
 
                 # -------------------------------------------------------------
                 # 0. KIỂM TRA LIVENESS (ANTI-SPOOFING)
@@ -1496,7 +1556,8 @@ def run(args=None):
                     trk_current = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
                     # [TỐI ƯU] Gán track_id theo MOT hoặc theo student_id đã nhận diện, giúp hàng đợi voting ổn định
                     track_id = trk_current.id if trk_current else (f"stu_{sid}" if sid else None)
-                    liveness = anti_spoof_detector.check_liveness(recognition_frame, loc, track_id=track_id)
+                    lm_pts = raw_face[4:14] if (raw_face is not None and len(raw_face) >= 14) else None
+                    liveness = anti_spoof_detector.check_liveness(recognition_frame, loc, track_id=track_id, landmarks=lm_pts)
                     if not liveness["is_real"]:
                         trk_spoof = trk_current
                         if trk_spoof:
@@ -2027,6 +2088,12 @@ def run(args=None):
         if not args.headless:
             cv2.imshow("He Thong Diem Danh  v5.0 Pro", frame)
             key = cv2.waitKey(1) & 0xFF
+            try:
+                if cv2.getWindowProperty("He Thong Diem Danh  v5.0 Pro", cv2.WND_PROP_VISIBLE) < 1:
+                    print("\n[CAMERA] Cua so camera da duoc nguoi dung dong.")
+                    break
+            except Exception:
+                pass
         else:
             time.sleep(0.001)
             key = 0xFF

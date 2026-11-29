@@ -172,6 +172,8 @@ export function StudentQRCard({ currentUser }) {
     ? qrToken
     : `EDUSAMS:${schoolId}:${studentCode}`;
 
+  const avatarUrl = currentUser?.avatar_url || currentUser?.face_photo_url || currentUser?.student_profile?.face_photo_url;
+
   const todayRecord = history[0];
 
   return (
@@ -183,8 +185,12 @@ export function StudentQRCard({ currentUser }) {
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.15),transparent_70%)] pointer-events-none" />
           {/* Avatar + name */}
           <div className="relative flex flex-col items-center gap-2 mb-5">
-            <div className="w-14 h-14 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-xl font-extrabold shadow-lg shadow-blue-500/30">
-              {fullName.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) || 'HS'}
+            <div className="w-16 h-16 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-xl font-extrabold shadow-lg shadow-blue-500/30 overflow-hidden border-2 border-white/20">
+              {avatarUrl ? (
+                <img src={avatarUrl} alt={fullName} className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+              ) : (
+                fullName.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) || 'HS'
+              )}
             </div>
             <div>
               <h3 className="text-base font-bold text-white">{fullName}</h3>

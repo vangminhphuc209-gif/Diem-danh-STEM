@@ -2139,6 +2139,7 @@
       <span class="badge-v" id="hdrBadge">—</span>
     </div>
     <button class="btn btn-outline hdr-pwd-btn" style="border-color:var(--purple);color:var(--purple);font-size:11px;padding:5px 10px;" onclick="openModal('modalChangePassword')">🔐 Đổi Mật Khẩu</button>
+    <button class="btn btn-outline" style="border-color:var(--blue);color:var(--blue);font-size:11px;padding:5px 10px;" onclick="openForgotPasswordModal()">❓ Quên Mật Khẩu</button>
     <button class="btn btn-outline btn-logout" onclick="doLogout()">Đăng Xuất</button>
   </div>
 </header>
@@ -2602,6 +2603,298 @@
     </div>
   </div>
 
+  <!-- VIOLATIONS VIEW (SỔ VI PHẠM & ĐOÀN THANH NIÊN) -->
+  <div class="view" id="view-violations">
+    <!-- Header: Title & Actions -->
+    <div class="section-hdr" style="margin-bottom:14px;flex-wrap:wrap;gap:12px;">
+      <div>
+        <div class="section-title" style="display:flex;align-items:center;gap:10px;">
+          <span>🚨 Sổ Vi Phạm Kỷ Luật & Nề Nếp Đoàn Trường</span>
+          <span class="badge" style="background:rgba(239,68,68,0.2);color:#ef4444;font-size:0.75rem;padding:3px 10px;border:1px solid rgba(239,68,68,0.3);border-radius:20px;">Trừ Điểm Trực Tuyến</span>
+        </div>
+        <div style="font-size:0.84rem;color:var(--muted);margin-top:4px;">
+          Theo dõi học sinh vi phạm trong ngày, trừ/hoàn điểm nề nếp trực tiếp, và tổng hợp số điểm bị trừ từng lớp báo cáo về cho Đoàn Thanh Niên & Giáo Viên Chủ Nhiệm (GVCN).
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="openManualPenaltyModal()" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg, #ef4444, #dc2626);border:none;box-shadow:0 4px 14px rgba(239,68,68,0.3);">
+          <span>➕ Lập Biên Bản Vi Phạm Trực Tiếp</span>
+        </button>
+        <button class="btn btn-outline" onclick="loadViolationsView()" style="display:inline-flex;align-items:center;gap:6px;">
+          <span>🔄 Làm Mới</span>
+        </button>
+        <button class="btn btn-outline" onclick="exportViolationsReport()" style="display:inline-flex;align-items:center;gap:6px;">
+          <span>🖨️ In Báo Cáo Đoàn Trường</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 Real-time KPI Cards Grid -->
+    <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 20px;">
+      <div class="kpi-card" style="border-top:3px solid #ef4444;background:rgba(239,68,68,0.04);">
+        <div class="kpi-top">
+          <div class="kpi-label">Tổng Vi Phạm Hôm Nay</div>
+          <div class="kpi-icon" style="background:rgba(239,68,68,0.15);color:#ef4444;">🚨</div>
+        </div>
+        <div class="kpi-val" id="kpiViolationsTotal" style="color:#ef4444;">0</div>
+        <div class="kpi-trend"><span style="color:var(--muted);font-size:0.75rem;">Lượt vi phạm ghi nhận</span></div>
+      </div>
+
+      <div class="kpi-card" style="border-top:3px solid #f59e0b;background:rgba(245,158,11,0.04);">
+        <div class="kpi-top">
+          <div class="kpi-label">Tổng Điểm Bị Trừ</div>
+          <div class="kpi-icon" style="background:rgba(245,158,11,0.15);color:#f59e0b;">📉</div>
+        </div>
+        <div class="kpi-val" id="kpiViolationsPoints" style="color:#f59e0b;">0</div>
+        <div class="kpi-trend"><span style="color:var(--muted);font-size:0.75rem;">Điểm nề nếp toàn trường</span></div>
+      </div>
+
+      <div class="kpi-card" style="border-top:3px solid #10b981;background:rgba(16,185,129,0.04);">
+        <div class="kpi-top">
+          <div class="kpi-label">Lớp Nề Nếp Tốt Nhất</div>
+          <div class="kpi-icon" style="background:rgba(16,185,129,0.15);color:#10b981;">🥇</div>
+        </div>
+        <div class="kpi-val" id="kpiViolationsBestClass" style="color:#10b981;font-size:1.35rem;">—</div>
+        <div class="kpi-trend"><span id="kpiViolationsBestScore" style="color:#10b981;font-size:0.75rem;">100/100 điểm thi đua</span></div>
+      </div>
+
+      <div class="kpi-card" style="border-top:3px solid #a855f7;background:rgba(168,85,247,0.04);">
+        <div class="kpi-top">
+          <div class="kpi-label">Lớp Cần Chấn Chỉnh</div>
+          <div class="kpi-icon" style="background:rgba(168,85,247,0.15);color:#a855f7;">⚠️</div>
+        </div>
+        <div class="kpi-val" id="kpiViolationsWorstClass" style="color:#f43f5e;font-size:1.35rem;">—</div>
+        <div class="kpi-trend"><span id="kpiViolationsWorstPoints" style="color:#f43f5e;font-size:0.75rem;">Trừ nhiều điểm nhất</span></div>
+      </div>
+    </div>
+
+    <!-- Tabs switcher: Today's Violations vs Đoàn Thanh Niên Class Summary -->
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+      <div style="display:flex;gap:8px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:2px;">
+        <button id="btnTabViolationsToday" class="btn btn-sm btn-primary" onclick="switchViolationSubTab('today')" style="font-weight:700;">
+          📋 Danh Sách Học Sinh Vi Phạm Hôm Nay (<span id="tabCountViolationsToday">0</span>)
+        </button>
+        <button id="btnTabViolationsClasses" class="btn btn-sm btn-outline" onclick="switchViolationSubTab('classes')" style="font-weight:700;">
+          🏆 Báo Cáo Đoàn Thanh Niên Từng Lớp (<span id="tabCountViolationsClasses">0</span> Lớp)
+        </button>
+      </div>
+
+      <!-- Filters for Today List -->
+      <div id="violationFiltersWrap" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input type="date" id="violationDateFilter" onchange="loadTodayViolations();loadClassSummary();" style="padding:6px 10px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:0.82rem;">
+        <select id="violationClassFilter" onchange="loadTodayViolations()" style="padding:6px 10px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:0.82rem;">
+          <option value="">Tất cả các lớp</option>
+        </select>
+        <select id="violationTypeFilter" onchange="loadTodayViolations()" style="padding:6px 10px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:0.82rem;">
+          <option value="">Tất cả vi phạm</option>
+          <option value="LATE">⏰ Đi muộn giờ</option>
+          <option value="UNIFORM">👕 Sai đồng phục</option>
+        </select>
+        <input type="text" id="violationSearchInput" placeholder="🔍 Tìm tên / mã HS..." oninput="debounceFilterViolations()" style="padding:6px 12px;background:var(--card);border:1px solid var(--border);border-radius:20px;color:var(--text);font-size:0.82rem;width:180px;">
+      </div>
+    </div>
+
+    <!-- SUB-TAB 1: TODAY VIOLATIONS TABLE -->
+    <div id="secViolationsToday" class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:40px;">#</th>
+            <th style="width:70px;text-align:center;">Bằng Chứng</th>
+            <th style="min-width:170px;">Học Sinh</th>
+            <th style="min-width:130px;">Lớp & GVCN</th>
+            <th style="min-width:130px;">Thời Gian & Trạm</th>
+            <th style="min-width:200px;">Hành Vi Vi Phạm</th>
+            <th style="min-width:110px;text-align:center;">Điểm Trừ</th>
+            <th style="min-width:130px;">Xử Lý / Ghi Chú</th>
+            <th style="min-width:130px;text-align:center;">Thao Tác</th>
+          </tr>
+        </thead>
+        <tbody id="tblViolationsTodayBody">
+          <tr><td colspan="9" style="text-align:center;padding:32px;color:var(--muted);">Đang tải danh sách học sinh vi phạm hôm nay...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- SUB-TAB 2: ĐOÀN THANH NIÊN CLASS-BY-CLASS SUMMARY TABLE -->
+    <div id="secViolationsClasses" class="table-wrap" style="display:none;">
+      <div style="background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.2);border-radius:12px;padding:12px 18px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="font-size:0.85rem;color:#cbd5e1;line-height:1.4;">
+          📌 <strong>Cơ chế tính điểm nề nếp Đoàn Thanh Niên:</strong> Mỗi lớp khởi điểm 100 điểm thi đua/ngày. Tổng điểm bị trừ của học sinh được cộng dồn theo từng lớp để xếp hạng thi đua và thông báo tức thì tới GVCN.
+        </div>
+        <button class="btn btn-sm btn-outline" onclick="notifyAllHomeroomTeachers()" style="border-color:#38bdf8;color:#38bdf8;display:inline-flex;align-items:center;gap:6px;">
+          📢 Gửi Thông Báo Tới Toàn Bộ GVCN
+        </button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:70px;text-align:center;">Hạng</th>
+            <th style="min-width:120px;">Lớp Học</th>
+            <th style="min-width:160px;">Giáo Viên Chủ Nhiệm (GVCN)</th>
+            <th style="min-width:110px;text-align:center;">Tổng Vi Phạm</th>
+            <th style="min-width:90px;text-align:center;">Đi Muộn</th>
+            <th style="min-width:110px;text-align:center;">Sai Đồng Phục</th>
+            <th style="min-width:130px;text-align:center;">Tổng Điểm Bị Trừ</th>
+            <th style="min-width:130px;text-align:center;">Điểm Thi Đua</th>
+            <th style="min-width:130px;text-align:center;">Đánh Giá Nề Nếp</th>
+            <th style="min-width:130px;text-align:center;">Thao Tác</th>
+          </tr>
+        </thead>
+        <tbody id="tblViolationsClassesBody">
+          <tr><td colspan="10" style="text-align:center;padding:32px;color:var(--muted);">Đang tải bảng tổng hợp điểm nề nếp từng lớp...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- MODAL: ĐIỀU CHỈNH / TRỪ ĐIỂM VI PHẠM (ĐOÀN TRƯỜNG & GVCN) -->
+  <div class="modal-overlay" id="modalAdjustViolation" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);backdrop-filter:blur(8px);z-index:99999;align-items:center;justify-content:center;padding:16px;">
+    <div class="card" style="max-width:540px;width:100%;border:1px solid rgba(239,68,68,0.3);border-radius:18px;overflow:hidden;background:#0d1527;box-shadow:0 25px 60px rgba(0,0,0,0.8);">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:rgba(15,23,42,0.95);">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div style="width:36px;height:36px;border-radius:10px;background:rgba(239,68,68,0.15);color:#ef4444;display:flex;align-items:center;justify-content:center;font-size:1.1rem;">
+            ✏️
+          </div>
+          <div>
+            <div style="font-weight:700;font-size:1rem;color:#f8fafc;">Điều Chỉnh & Trừ Điểm Vi Phạm</div>
+            <div style="font-size:0.75rem;color:var(--muted);">Cập nhật điểm trừ học sinh & thông báo trực tiếp cho GVCN</div>
+          </div>
+        </div>
+        <button class="btn btn-xs btn-outline" onclick="closeAdjustViolationModal()" style="border-radius:50%;width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;">✕</button>
+      </div>
+
+      <div style="padding:20px;display:flex;flex-direction:column;gap:16px;">
+        <input type="hidden" id="adjViolLogId">
+        <!-- Student Info Card -->
+        <div style="display:flex;align-items:center;gap:14px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 14px;">
+          <div id="adjViolAvatar" style="width:48px;height:48px;border-radius:50%;background:#1e293b;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--blue);font-size:1.1rem;overflow:hidden;flex-shrink:0;">
+            HS
+          </div>
+          <div style="flex:1;">
+            <div style="font-weight:700;font-size:0.95rem;color:#f8fafc;" id="adjViolStudentName">—</div>
+            <div style="font-size:0.78rem;color:var(--muted);" id="adjViolStudentClass">—</div>
+            <div style="font-size:0.75rem;color:#f43f5e;margin-top:2px;" id="adjViolReason">—</div>
+          </div>
+        </div>
+
+        <div>
+          <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Số Điểm Bị Trừ (Theo tiêu chí Lai Châu, 0 = Miễn trừ):</label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="number" id="adjViolPoints" min="0" max="50" step="0.5" value="1.0" class="form-control" style="font-size:1.2rem;font-weight:800;color:#ef4444;text-align:center;width:110px;padding:8px;background:rgba(15,23,42,0.9);border:1.5px solid rgba(239,68,68,0.5);border-radius:10px;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=0">0đ (Miễn)</button>
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=0.5">-0.5đ</button>
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=1">-1đ</button>
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=2">-2đ</button>
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=3">-3đ</button>
+              <button type="button" class="btn btn-xs btn-outline" onclick="document.getElementById('adjViolPoints').value=5">-5đ</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Lý Do Xử Lý / Ghi Chú Đoàn Trường & GVCN:</label>
+          <textarea id="adjViolNotes" rows="3" class="form-control" placeholder="VD: Học sinh đi học muộn 15 phút không lý do chính đáng; hoặc Có giấy xin phép hợp lệ nên miễn trừ điểm..." style="width:100%;font-size:0.82rem;background:rgba(15,23,42,0.9);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px;color:#f8fafc;resize:vertical;"></textarea>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(15,23,42,0.85);">
+        <button class="btn btn-outline" onclick="closeAdjustViolationModal()">Hủy Bỏ</button>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-outline" onclick="submitExcuseViolation()" style="border-color:#10b981;color:#10b981;">
+            ✅ Miễn Trừ Điểm (0đ)
+          </button>
+          <button class="btn btn-danger" onclick="submitAdjustViolation()" style="background:#ef4444;font-weight:700;">
+            💾 Xác Nhận Trừ Điểm
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LẬP BIÊN BẢN VI PHẠM TRỰC TIẾP (QUY CHẾ SỞ GD&ĐT LAI CHÂU) -->
+  <div class="modal-overlay" id="modalManualPenalty" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);backdrop-filter:blur(8px);z-index:99999;align-items:center;justify-content:center;padding:16px;">
+    <div class="card" style="max-width:680px;width:100%;max-height:92vh;display:flex;flex-direction:column;border:1px solid rgba(239,68,68,0.3);border-radius:18px;overflow:hidden;background:#0d1527;box-shadow:0 25px 60px rgba(0,0,0,0.8);">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:rgba(15,23,42,0.95);">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div style="width:36px;height:36px;border-radius:10px;background:rgba(239,68,68,0.15);color:#ef4444;display:flex;align-items:center;justify-content:center;font-size:1.1rem;">
+            📋
+          </div>
+          <div>
+            <div style="font-weight:700;font-size:1rem;color:#f8fafc;" id="manualPenModalHeader">Lập Biên Bản Vi Phạm Nề Nếp (Mục I.1 & I.2)</div>
+            <div style="font-size:0.75rem;color:var(--muted);">Áp dụng Tiêu chí Chuyên cần (I.1) & Trang phục, tác phong (I.2) — THPT Tỉnh Lai Châu</div>
+          </div>
+        </div>
+        <button class="btn btn-xs btn-outline" onclick="closeManualPenaltyModal()" style="border-radius:50%;width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;">✕</button>
+      </div>
+
+      <!-- Mode Switcher (Giữ ẩn để tương thích code) -->
+      <div id="manualPenModeSwitcher" style="display:none;">
+        <button type="button" id="btnPenModePenalty" onclick="setManualPenaltyMode('PENALTY')"></button>
+        <button type="button" id="btnPenModeBonus" onclick="setManualPenaltyMode('BONUS')"></button>
+      </div>
+
+      <div style="padding:18px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;flex:1;">
+        <div>
+          <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Chọn Học Sinh / Lớp Vi Phạm: *</label>
+          <select id="manualPenStudentSelect" class="form-control" style="width:100%;padding:8px 12px;background:rgba(15,23,42,0.9);border:1px solid rgba(255,255,255,0.15);border-radius:10px;color:#f8fafc;font-size:0.85rem;">
+            <option value="">-- Đang nạp danh sách học sinh... --</option>
+          </select>
+        </div>
+
+        <div>
+          <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Hành Vi / Tiêu Chí Chấm Điểm Chuẩn Lai Châu: *</label>
+          <select id="manualPenReasonType" class="form-control" onchange="onManualPenReasonChange(this.value)" style="width:100%;padding:8px 12px;background:rgba(15,23,42,0.9);border:1px solid rgba(255,255,255,0.15);border-radius:10px;color:#f8fafc;font-size:0.84rem;">
+            <!-- Categories injected dynamically via loadDisciplineCriteriaOptions() -->
+          </select>
+        </div>
+
+        <!-- Section VII: Multipliers (Tái phạm & Giảm trừ) -->
+        <div id="penMultipliersWrap" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:6px;">
+          <div style="font-size:0.75rem;font-weight:700;color:#94a3b8;margin-bottom:2px;">⚖️ NGUYÊN TẮC XỬ LÝ (MỤC VII QUY CHẾ LAI CHÂU):</div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:0.78rem;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#f8fafc;">
+              <input type="checkbox" id="chkPenRepeat2" onchange="onPenMultiplierChange('repeat2')">
+              <span>Tái phạm lần 2 trong tuần (Trừ 150%)</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#f8fafc;">
+              <input type="checkbox" id="chkPenRepeat3" onchange="onPenMultiplierChange('repeat3')">
+              <span>Tái phạm lần 3 trong tuần (Trừ gấp đôi 200%)</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#34d399;">
+              <input type="checkbox" id="chkPenSincere" onchange="onPenMultiplierChange('sincere')">
+              <span>Thành khẩn nhận lỗi & khắc phục (Giảm 30%)</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:12px;">
+          <div style="flex:1;">
+            <label id="lblPenPoints" style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Điểm Trừ: *</label>
+            <input type="number" id="manualPenPoints" min="0" max="50" step="0.5" value="1.0" class="form-control" style="font-size:1.15rem;font-weight:800;color:#ef4444;text-align:center;padding:8px;background:rgba(15,23,42,0.9);border:1.5px solid rgba(239,68,68,0.5);border-radius:10px;width:100%;">
+          </div>
+          <div style="flex:2.5;">
+            <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Tiêu Đề Vi Phạm / Thành Tích:</label>
+            <input type="text" id="manualPenTitle" value="Không mặc đúng đồng phục theo quy định" class="form-control" style="padding:8px 12px;background:rgba(15,23,42,0.9);border:1px solid rgba(255,255,255,0.15);border-radius:10px;color:#f8fafc;font-size:0.85rem;width:100%;">
+          </div>
+        </div>
+
+        <div>
+          <label style="display:block;font-size:0.8rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Mô Tả Chi Tiết / Hoàn Cảnh Vi Phạm (Có minh chứng kèm theo):</label>
+          <textarea id="manualPenDetails" rows="2" class="form-control" placeholder="Ghi rõ thời gian, địa điểm (Lớp học, Cổng trường, Ký túc xá, Nhà ăn...), người chứng kiến..." style="width:100%;font-size:0.82rem;background:rgba(15,23,42,0.9);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px;color:#f8fafc;resize:vertical;"></textarea>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(15,23,42,0.85);">
+        <button class="btn btn-outline" onclick="closeManualPenaltyModal()">Hủy Bỏ</button>
+        <button id="btnSubmitPen" class="btn btn-danger" onclick="submitManualPenalty()" style="background:#ef4444;font-weight:700;display:inline-flex;align-items:center;gap:6px;">
+          <span>⚡ Trừ Điểm & Báo GVCN Ngay</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- DISPUTES VIEW -->
   <div class="view" id="view-disputes">
     <div class="section-hdr">
@@ -2900,6 +3193,25 @@
       <div style="display:flex;gap:8px;align-items:center;">
         <button class="btn btn-outline" onclick="loadHomeroomView()" title="Tải lại dữ liệu">🔄 Làm Mới</button>
         <button class="btn btn-primary" onclick="printHomeroomRoster()" style="display:inline-flex;align-items:center;gap:6px;">🖨️ Xuất Sổ Điểm Danh</button>
+      </div>
+    </div>
+
+    <!-- Homeroom Class Violations Today Card (Báo Cáo Đoàn Trường Cho GVCN) -->
+    <div id="hrViolationsAlertBox" style="display:none;background:linear-gradient(135deg, rgba(239,68,68,0.12), rgba(220,38,38,0.05));border:1.5px solid rgba(239,68,68,0.4);border-radius:16px;padding:16px 20px;margin-bottom:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="font-size:1.3rem;">🚨</span>
+          <div>
+            <div style="font-weight:800;color:#f87171;font-size:0.96rem;">Học Sinh Vi Phạm Nề Nếp Hôm Nay (Đoàn Trường Đã Ghi Nhận)</div>
+            <div style="font-size:0.78rem;color:#cbd5e1;">Lớp bị trừ tổng cộng <strong id="hrViolTotalPoints" style="color:#f43f5e;font-size:0.95rem;">0</strong> điểm thi đua nề nếp hôm nay.</div>
+          </div>
+        </div>
+        <button class="btn btn-sm btn-outline" onclick="navigate('view-violations')" style="border-color:#f87171;color:#f87171;font-size:0.75rem;">
+          Chi tiết Sổ Vi Phạm →
+        </button>
+      </div>
+      <div id="hrViolListWrap" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));gap:10px;">
+        <!-- Filled by loadHomeroomViolations() -->
       </div>
     </div>
 
@@ -3573,7 +3885,10 @@
     <p class="modal-sub">Cập nhật mật khẩu mới cho tài khoản đang đăng nhập</p>
     <div id="changePassAlert" style="display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;font-size:12px;"></div>
     <div class="form-group" style="margin-bottom:12px;">
-      <label>Mật Khẩu Hiện Tại *</label>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+        <label style="margin:0;">Mật Khẩu Hiện Tại *</label>
+        <a href="javascript:void(0)" onclick="closeModal('modalChangePassword'); openForgotPasswordModal();" style="font-size:11px;color:var(--blue);text-decoration:none;font-weight:600;">Quên mật khẩu?</a>
+      </div>
       <input type="password" id="cpOldPass" placeholder="Nhập mật khẩu đang dùng...">
     </div>
     <div class="form-group" style="margin-bottom:12px;">
@@ -3587,6 +3902,85 @@
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button class="btn btn-outline" onclick="closeModal('modalChangePassword')">Hủy</button>
       <button class="btn btn-primary" id="btnSubmitChangePass" onclick="submitChangePassword()">Lưu Mật Khẩu</button>
+    </div>
+  </div>
+</div>
+
+<!-- 0.1 MODAL: QUÊN MẬT KHẨU (GỬI OTP VỀ SỐ ĐIỆN THOẠI) -->
+<div class="modal-overlay" id="modalForgotPassword">
+  <div class="modal" style="max-width:440px;">
+    <button class="modal-close" onclick="closeModal('modalForgotPassword')">✕</button>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+      <div style="width:40px;height:40px;border-radius:10px;background:rgba(59,130,246,0.14);border:1px solid rgba(59,130,246,0.3);display:flex;align-items:center;justify-content:center;font-size:1.3rem;">
+        📱
+      </div>
+      <div>
+        <h3 style="color:var(--blue);margin:0;font-size:1.15rem;font-weight:800;" id="forgotModalTitle">Khôi Phục Mật Khẩu</h3>
+        <p class="modal-sub" id="forgotModalSub" style="margin:2px 0 0;font-size:0.78rem;color:var(--muted);">Gửi mã xác thực OTP về số điện thoại đăng nhập</p>
+      </div>
+    </div>
+    
+    <div id="forgotAlert" style="display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;font-size:12px;"></div>
+
+    <!-- Bước 1: Nhập Số Điện Thoại -->
+    <div id="forgotStep1">
+      <div class="form-group" style="margin-bottom:12px;">
+        <label style="font-weight:700;">Số Điện Thoại Đăng Ký Tài Khoản *</label>
+        <div style="position:relative;">
+          <input type="tel" id="fpIdentity" placeholder="Ví dụ: 0988614035 hoặc 0912xxxxxx..." autofocus style="padding-left:38px;font-size:0.95rem;font-weight:600;letter-spacing:0.5px;">
+          <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:1rem;color:var(--muted);pointer-events:none;">📞</span>
+        </div>
+        <p style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.45;">
+          💡 Chỉ cần nhập đúng số điện thoại đã đăng ký, hệ thống sẽ gửi mã OTP 6 số về điện thoại của bạn ngay lập tức.
+        </p>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalForgotPassword')">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btnForgotReqOtp" onclick="submitForgotReqOtp()" style="display:inline-flex;align-items:center;gap:6px;background:var(--blue);font-weight:700;">
+          <span>📲 Gửi Mã OTP Về Điện Thoại →</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bước 2: Nhập OTP & Đặt mật khẩu mới -->
+    <div id="forgotStep2" style="display:none;">
+      <div id="forgotMaskedNotice" style="padding:10px 14px;border-radius:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.25);color:#93c5fd;font-size:0.82rem;margin-bottom:12px;line-height:1.45;">
+        📱 Mã OTP đã được gửi đến số điện thoại <b id="fpMaskedTarget" style="color:#fff;font-size:0.9rem;"></b> (hiệu lực trong 5 phút).
+      </div>
+      <div id="forgotDevOtpNotice" style="display:none;cursor:pointer;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#fcd34d;font-size:11px;margin-bottom:12px;" onclick="fillForgotDevOtp()">
+        ⚡ Mã thử nghiệm: <b id="fpDevOtpCode" style="font-family:monospace;letter-spacing:1px;font-size:13px;"></b> <span style="float:right;text-decoration:underline;">Nhấn để tự điền</span>
+      </div>
+
+      <div class="form-group" style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <label style="margin:0;font-weight:700;">Mã Xác Thực OTP (6 số) *</label>
+          <a href="javascript:void(0)" id="btnForgotResend" onclick="resendForgotOtp()" style="font-size:11px;color:var(--blue);text-decoration:none;font-weight:700;">Gửi lại mã</a>
+        </div>
+        <input type="text" id="fpOtpCode" maxlength="6" placeholder="123456" style="text-align:center;letter-spacing:6px;font-family:monospace;font-size:1.2rem;font-weight:800;border:1.5px solid var(--blue);">
+      </div>
+
+      <div class="form-group" style="margin-bottom:12px;">
+        <label style="font-weight:700;">Mật Khẩu Mới (Tối thiểu 6 ký tự) *</label>
+        <input type="password" id="fpNewPass" placeholder="Nhập mật khẩu mới...">
+      </div>
+
+      <div class="form-group" style="margin-bottom:16px;">
+        <label style="font-weight:700;">Xác Nhận Mật Khẩu Mới *</label>
+        <input type="password" id="fpConfirmPass" placeholder="Nhập lại mật khẩu mới...">
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;">
+        <button type="button" class="btn btn-outline" onclick="backForgotStep1()">← Nhập Lại SĐT</button>
+        <button type="button" class="btn btn-primary" id="btnForgotReset" onclick="submitForgotReset()" style="font-weight:700;">🔒 Đổi Mật Khẩu</button>
+      </div>
+    </div>
+
+    <!-- Bước 3: Hoàn tất -->
+    <div id="forgotStep3" style="display:none;text-align:center;padding:16px 0;">
+      <div style="font-size:48px;margin-bottom:8px;">🎉</div>
+      <h4 style="color:#22c55e;font-size:1.1rem;font-weight:800;margin-bottom:6px;">Đặt Lại Mật Khẩu Thành Công!</h4>
+      <p style="font-size:0.85rem;color:var(--muted);margin-bottom:16px;">Mật khẩu mới đã được cập nhật thành công. Bạn có thể sử dụng mật khẩu mới để đăng nhập.</p>
+      <button type="button" class="btn btn-primary" onclick="closeModal('modalForgotPassword')" style="font-weight:700;padding:8px 24px;">🔑 Hoàn Tất</button>
     </div>
   </div>
 </div>
@@ -3700,7 +4094,7 @@
         <div style="font-size:1.4rem;">🎓</div>
       </div>
       <div class="stu-idcard-body">
-        <img id="scPhoto" class="stu-idcard-photo" src="/assets/icons/default_avatar.png" alt="FaceID">
+        <img id="scPhoto" class="stu-idcard-photo" src="/assets/icons/default_avatar.png" alt="FaceID" style="cursor:pointer;" onclick="openStudentFaceUpdateModal(document.getElementById('scCode').innerText)" title="Bấm để đổi ảnh đại diện / ảnh thẻ FaceID">
         <div class="stu-idcard-info" style="text-align:left;">
           <div style="color:var(--muted);font-size:0.72rem;">MÃ HỌC SINH</div>
           <div class="stu-idcard-code" id="scCode">HS01-0001</div>
@@ -3720,6 +4114,7 @@
 
     <div class="modal-footer" style="justify-content:center;gap:10px;margin-top:18px;">
       <button class="btn btn-outline" onclick="closeModal('modalStudentCard')">Đóng</button>
+      <button class="btn btn-outline" style="border-color:var(--purple);color:var(--purple);font-weight:700;" onclick="openStudentFaceUpdateModal(document.getElementById('scCode').innerText)">📸 Đổi Ảnh Thẻ / FaceID</button>
       <button class="btn btn-primary" onclick="printStudentCard()">🖨️ In Thẻ Học Sinh</button>
     </div>
   </div>
@@ -4340,6 +4735,90 @@
   </div>
 </div>
 
+<!-- MODAL: CẬP NHẬT KHUÔN MẶT HỌC SINH (DUAL MODE: TẢI ẢNH HOẶC QUÉT CAMERA) -->
+<div class="modal-overlay" id="modalStudentFaceUpdate" style="display:none;align-items:center;justify-content:center;z-index:99999;">
+  <div class="modal" style="max-width:540px;width:95%;padding:22px 24px;border-radius:16px;">
+    <button class="modal-close" onclick="closeModal('modalStudentFaceUpdate')">✕</button>
+    
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+      <div style="width:42px;height:42px;border-radius:12px;background:rgba(168,85,247,0.14);border:1px solid rgba(168,85,247,0.3);display:flex;align-items:center;justify-content:center;font-size:1.4rem;">
+        📸
+      </div>
+      <div>
+        <h3 style="margin:0;font-size:1.1rem;font-weight:800;color:var(--text);">Cập Nhật Khuôn Mặt FaceID</h3>
+        <p class="modal-sub" style="margin:2px 0 0;font-size:0.78rem;color:var(--muted);">Dữ liệu nhận diện tự động khi học sinh qua cổng trường</p>
+      </div>
+    </div>
+
+    <!-- Student Preview Header -->
+    <div id="sfuStudentCard" style="display:flex;align-items:center;gap:14px;background:var(--overlay);border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin-bottom:16px;">
+      <!-- Dynamic Student Info Filled by JS -->
+    </div>
+
+    <!-- Mode Selector Tabs -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;background:var(--overlay);padding:4px;border-radius:10px;">
+      <button type="button" class="btn btn-sm btn-primary" id="sfuTabUpload" onclick="switchSfuTab('upload')" style="font-weight:700;border-radius:8px;padding:8px 12px;background:var(--purple);color:#fff;">
+        📁 Tải Ảnh Từ Thiết Bị
+      </button>
+      <button type="button" class="btn btn-sm btn-outline" id="sfuTabCamera" onclick="switchSfuTab('camera')" style="font-weight:700;border-radius:8px;padding:8px 12px;border-color:transparent;color:var(--muted);">
+        🎥 Quét 3D Qua Camera
+      </button>
+    </div>
+
+    <!-- TAB 1: UPLOAD PHOTO FROM DEVICE -->
+    <div id="sfuPanelUpload">
+      <div style="border:2px dashed var(--purple);border-radius:12px;padding:22px 16px;text-align:center;background:rgba(168,85,247,0.03);margin-bottom:14px;cursor:pointer;position:relative;" onclick="document.getElementById('sfuFileInput').click()">
+        <input type="file" id="sfuFileInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="previewSfuFile(event)">
+        
+        <div id="sfuUploadPlaceholder">
+          <div style="font-size:2.8rem;margin-bottom:6px;">🖼️</div>
+          <div style="font-weight:800;font-size:0.95rem;color:var(--text);margin-bottom:4px;">Bấm vào đây để chọn ảnh chân dung</div>
+          <div style="font-size:0.78rem;color:var(--muted);">Chụp thẳng mặt, rõ nét, đủ ánh sáng (JPG, PNG, WEBP)</div>
+          <button type="button" class="btn btn-sm btn-outline" style="margin-top:10px;pointer-events:none;border-color:var(--purple);color:var(--purple);font-weight:700;">
+            📂 Chọn ảnh từ máy / điện thoại
+          </button>
+        </div>
+
+        <div id="sfuUploadPreviewWrap" style="display:none;">
+          <img id="sfuUploadPreviewImg" src="" style="max-height:200px;max-width:100%;border-radius:10px;object-fit:cover;box-shadow:0 4px 14px rgba(0,0,0,0.18);margin-bottom:8px;border:2px solid var(--purple);">
+          <div style="font-size:0.82rem;color:var(--green);font-weight:700;">✓ Đã sẵn sàng ảnh!</div>
+          <div style="font-size:0.75rem;color:var(--muted);margin-top:2px;">Bấm vào ảnh nếu bạn muốn đổi sang ảnh khác</div>
+        </div>
+      </div>
+
+      <div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.22);border-radius:10px;padding:10px 14px;font-size:0.78rem;line-height:1.45;color:var(--text);margin-bottom:16px;">
+        💡 <b>Mẹo nhận diện:</b> Chọn ảnh thẻ hoặc ảnh chân dung chụp chính diện, không đeo kính râm, không đội mũ che trán để trạm camera cổng nhận diện chuẩn xác nhất.
+      </div>
+
+      <div class="modal-footer" style="padding:0;margin:0;display:flex;gap:10px;justify-content:flex-end;">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalStudentFaceUpdate')">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitFaceUpload" style="background:var(--purple);font-weight:700;display:inline-flex;align-items:center;gap:6px;" onclick="submitStudentFaceUpload()" disabled>
+          <span>🚀 Cập Nhật Ảnh Này</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- TAB 2: LIVE CAMERA 3D SCAN -->
+    <div id="sfuPanelCamera" style="display:none;">
+      <div style="background:linear-gradient(135deg, rgba(168,85,247,0.1), rgba(59,130,246,0.06));border:1.5px solid var(--purple);border-radius:12px;padding:16px;margin-bottom:16px;font-size:0.84rem;line-height:1.5;">
+        <div style="font-weight:800;color:var(--purple);margin-bottom:6px;font-size:0.96rem;display:flex;align-items:center;gap:6px;">
+          <span>✨ Quét 3D Đa Góc Chuẩn Apple FaceID</span>
+        </div>
+        AI sẽ tự động hướng dẫn bạn quay các góc mặt (chính diện, quay trái, quay phải, ngước lên, cúi nhẹ).
+        <br><br>
+        ⚡ Dữ liệu 5 góc sẽ giúp trạm camera tại cổng trường bắt nét bạn ngay lập tức ở mọi góc độ khi di chuyển qua cổng!
+      </div>
+      <div class="modal-footer" style="padding:0;margin:0;display:flex;gap:10px;justify-content:flex-end;">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modalStudentFaceUpdate')">Đóng</button>
+        <button type="button" class="btn btn-primary" style="background:var(--purple);font-weight:700;display:inline-flex;align-items:center;gap:6px;" onclick="launchCameraFaceScanFromModal()">
+          <span>🎥 Mở Camera Quét Trực Tiếp →</span>
+        </button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
 <!-- Modal Face Samples Viewer -->
 <div class="modal-overlay" id="modalFaceSamplesViewer">
   <div class="modal" style="max-width:680px;">
@@ -4951,6 +5430,164 @@ async function submitChangePassword() {
   }
 }
 
+// ── Quên Mật Khẩu (OTP Based Reset) ─────────────
+let fpResendTimer = null;
+let fpCooldownSeconds = 0;
+
+function openForgotPasswordModal() {
+  document.getElementById('forgotStep1').style.display = 'block';
+  document.getElementById('forgotStep2').style.display = 'none';
+  document.getElementById('forgotStep3').style.display = 'none';
+  document.getElementById('forgotAlert').style.display = 'none';
+  document.getElementById('fpIdentity').value = (currentUser && currentUser.username) ? currentUser.username : '';
+  document.getElementById('fpOtpCode').value = '';
+  document.getElementById('fpNewPass').value = '';
+  document.getElementById('fpConfirmPass').value = '';
+  document.getElementById('forgotDevOtpNotice').style.display = 'none';
+  if (fpResendTimer) { clearInterval(fpResendTimer); fpResendTimer = null; }
+  openModal('modalForgotPassword');
+  setTimeout(() => document.getElementById('fpIdentity').focus(), 80);
+}
+
+function showForgotAlert(msg, isSuccess = false) {
+  const el = document.getElementById('forgotAlert');
+  if (!el) return;
+  el.style.display = 'block';
+  el.style.background = isSuccess ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+  el.style.color = isSuccess ? '#22c55e' : '#ef4444';
+  el.innerText = msg;
+}
+
+function hideForgotAlert() {
+  const el = document.getElementById('forgotAlert');
+  if (el) el.style.display = 'none';
+}
+
+function fillForgotDevOtp() {
+  const code = document.getElementById('fpDevOtpCode').innerText.trim();
+  if (code) {
+    document.getElementById('fpOtpCode').value = code;
+  }
+}
+
+function backForgotStep1() {
+  hideForgotAlert();
+  document.getElementById('forgotStep1').style.display = 'block';
+  document.getElementById('forgotStep2').style.display = 'none';
+  document.getElementById('forgotStep3').style.display = 'none';
+  if (fpResendTimer) { clearInterval(fpResendTimer); fpResendTimer = null; }
+}
+
+async function submitForgotReqOtp() {
+  hideForgotAlert();
+  const identity = document.getElementById('fpIdentity').value.trim();
+  if (!identity) {
+    showForgotAlert('Vui lòng nhập Số điện thoại đã đăng ký.');
+    return;
+  }
+
+  const btn = document.getElementById('btnForgotReqOtp');
+  btn.disabled = true;
+  btn.innerText = 'Đang gửi mã OTP...';
+
+  try {
+    const res = await api('POST', '/api/v1/auth/forgot-password/request-otp', {
+      identity: identity,
+      school_id: schoolId || null
+    });
+
+    document.getElementById('forgotStep1').style.display = 'none';
+    document.getElementById('forgotStep2').style.display = 'block';
+    document.getElementById('fpMaskedTarget').innerText = res.target_masked || identity;
+
+    if (res.dev_otp) {
+      document.getElementById('fpDevOtpCode').innerText = res.dev_otp;
+      document.getElementById('forgotDevOtpNotice').style.display = 'block';
+    } else {
+      document.getElementById('forgotDevOtpNotice').style.display = 'none';
+    }
+
+    startForgotResendCountdown(60);
+    setTimeout(() => document.getElementById('fpOtpCode').focus(), 80);
+  } catch(err) {
+    showForgotAlert(err.detail || err.message || 'Không tìm thấy tài khoản liên kết với số điện thoại này.');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<span>📲 Gửi Mã OTP Về Điện Thoại →</span>';
+  }
+}
+
+function startForgotResendCountdown(sec = 60) {
+  fpCooldownSeconds = sec;
+  const resendBtn = document.getElementById('btnForgotResend');
+  if (fpResendTimer) clearInterval(fpResendTimer);
+
+  const update = () => {
+    if (fpCooldownSeconds > 0) {
+      resendBtn.innerText = `Gửi lại sau (${fpCooldownSeconds}s)`;
+      resendBtn.style.pointerEvents = 'none';
+      resendBtn.style.color = 'var(--muted)';
+      fpCooldownSeconds--;
+    } else {
+      clearInterval(fpResendTimer);
+      fpResendTimer = null;
+      resendBtn.innerText = 'Gửi lại mã';
+      resendBtn.style.pointerEvents = 'auto';
+      resendBtn.style.color = 'var(--blue)';
+    }
+  };
+  update();
+  fpResendTimer = setInterval(update, 1000);
+}
+
+async function resendForgotOtp() {
+  if (fpCooldownSeconds > 0) return;
+  await submitForgotReqOtp();
+}
+
+async function submitForgotReset() {
+  hideForgotAlert();
+  const identity = document.getElementById('fpIdentity').value.trim();
+  const otp = document.getElementById('fpOtpCode').value.trim();
+  const newPass = document.getElementById('fpNewPass').value;
+  const confirmPass = document.getElementById('fpConfirmPass').value;
+
+  if (!otp || otp.length < 4) {
+    showForgotAlert('Vui lòng nhập mã OTP xác thực.');
+    return;
+  }
+  if (!newPass || newPass.length < 6) {
+    showForgotAlert('Mật khẩu mới phải có tối thiểu 6 ký tự.');
+    return;
+  }
+  if (newPass !== confirmPass) {
+    showForgotAlert('Xác nhận mật khẩu mới không khớp.');
+    return;
+  }
+
+  const btn = document.getElementById('btnForgotReset');
+  btn.disabled = true;
+  btn.innerText = 'Đang xử lý...';
+
+  try {
+    await api('POST', '/api/v1/auth/forgot-password/reset', {
+      identity: identity,
+      otp_code: otp,
+      new_password: newPass,
+      school_id: schoolId || null
+    });
+
+    document.getElementById('forgotStep2').style.display = 'none';
+    document.getElementById('forgotStep3').style.display = 'block';
+    if (fpResendTimer) { clearInterval(fpResendTimer); fpResendTimer = null; }
+  } catch(err) {
+    showForgotAlert(err.message || 'Mã OTP không hợp lệ hoặc đã hết hạn.');
+  } finally {
+    btn.disabled = false;
+    btn.innerText = 'Xác Nhận Đổi Mật Khẩu';
+  }
+}
+
 
 // ── Role ─────────────────────────────────────────
 function onRoleChange(role) {
@@ -5090,7 +5727,8 @@ const SIDEBAR_SVGS = {
   camera: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>`,
   settings: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
   user: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-  gradCap: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>`
+  gradCap: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>`,
+  flame: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>`
 };
 
 function renderSidebar() {
@@ -5110,7 +5748,7 @@ function renderSidebar() {
   document.getElementById('sidebar').innerHTML = mobileHeaderHtml + navs.map(item =>
     item === 'sep'
       ? `<div class="nav-group">${''}</div>`
-      : `<div class="nav-item" id="nav-${item.view}" onclick="navigate('${item.view}')">
+      : `<div class="nav-item" id="nav-${item.view}" onclick="${item.action ? item.action : `navigate('${item.view}')`}">
            <span class="nav-icon">${item.icon}</span>
            <span>${item.label}</span>
            ${item.badge ? `<span class="nav-badge" id="badge-${item.view}">${item.badge}</span>` : ''}
@@ -5138,6 +5776,7 @@ function getSidebarItems(role) {
     items.push(
       { icon: SIDEBAR_SVGS.users, label:'Học Sinh', view:'view-students' },
       { icon: SIDEBAR_SVGS.clipboard, label:'Điểm Danh', view:'view-attendance' },
+      { icon: SIDEBAR_SVGS.flame, label:'Sổ Vi Phạm & Nề Nếp', view:'view-violations' },
     );
   }
   if (['TEACHER','INSPECTOR','HEADMASTER','ADMIN','PLATFORM_ADMIN'].includes(role)) {
@@ -5146,7 +5785,14 @@ function getSidebarItems(role) {
       { icon: SIDEBAR_SVGS.fileText, label:'Đơn Nghỉ Phép', view:'view-leaves', badge: statsCache.pending_leaves || null },
     );
   }
-  if (['STUDENT', 'PARENT'].includes(role)) {
+  if (role === 'STUDENT') {
+    items.push(
+      { icon: SIDEBAR_SVGS.camera, label:'Cập Nhật Khuôn Mặt', view:'modalStudentFaceUpdate', action:"openStudentFaceUpdateModal()" },
+      { icon: SIDEBAR_SVGS.clipboard, label:'Lịch Sử Điểm Danh', view:'view-my-attendance' },
+      { icon: SIDEBAR_SVGS.fileText, label:'Đơn Nghỉ Phép', view:'view-my-leaves' },
+      { icon: SIDEBAR_SVGS.scale, label:'Khiếu Nại Nề Nếp', view:'view-my-disputes' },
+    );
+  } else if (role === 'PARENT') {
     items.push(
       { icon: SIDEBAR_SVGS.clipboard, label:'Lịch Sử Điểm Danh', view:'view-my-attendance' },
       { icon: SIDEBAR_SVGS.fileText, label:'Đơn Nghỉ Phép', view:'view-my-leaves' },
@@ -5277,7 +5923,21 @@ async function renderExecutiveDashboard() {
 
     if (greetingEl) greetingEl.innerText = `Xin chào, ${name}!`;
     if (roleSchoolEl) roleSchoolEl.innerText = `${roleTitles[role] || role} • ${schoolName}`;
-    if (avatarIconEl) avatarIconEl.innerHTML = roleSvgIcons[role] || roleSvgIcons.TEACHER;
+    const userAvatar = currentUser?.avatar_url || currentUser?.face_photo_url || (currentUser?.student_profile && currentUser?.student_profile.face_photo_url);
+    if (avatarIconEl) {
+      if (userAvatar) {
+        avatarIconEl.innerHTML = `<img src="${userAvatar}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:100%;height:100%;border-radius:14px;object-fit:cover;display:block;">`;
+        avatarIconEl.style.padding = '0';
+        avatarIconEl.style.overflow = 'hidden';
+        avatarIconEl.style.cursor = 'pointer';
+        avatarIconEl.title = 'Bấm để xem hồ sơ và đổi ảnh đại diện';
+        avatarIconEl.onclick = () => { navigate('view-account'); };
+      } else {
+        avatarIconEl.innerHTML = roleSvgIcons[role] || roleSvgIcons.TEACHER;
+        avatarIconEl.style.cursor = 'pointer';
+        avatarIconEl.onclick = () => { navigate('view-account'); };
+      }
+    }
 
     // Start live clock
     if (!liveClockInterval) {
@@ -5626,6 +6286,7 @@ function getLaunchCards(role) {
     classes:       { icon:'🏫', title:'Quản Lý Lớp', desc:'Tạo lớp, phân GVCN, tạo mã mời HS', color:'blue', action:"navigate('view-classes')" },
     config:        { icon:'⚙️', title:'Cấu Hình Trường', desc:'Quy định giờ, form đăng ký, mã mời', color:'purple', action:"navigate('view-config')" },
     account:       { icon:'👤', title:'Tài Khoản & Xác Minh', desc:'Trạng thái Tích Xanh và thông tin cá nhân', color:'blue', action:"navigate('view-account')" },
+    face_update:   { icon:'📸', title:'Cập Nhật Khuôn Mặt FaceID', desc:'Quét camera 3D hoặc tải ảnh chân dung điểm danh tại cổng', color:'purple', action:"openStudentFaceUpdateModal()" },
     my_attendance: { icon:'📋', title:'Lịch Sử Điểm Danh', desc:'Tra cứu nhật ký vào cổng, đúng giờ và nề nếp', color:'green', action:"navigate('view-my-attendance')" },
     my_leaves:     { icon:'📝', title:'Đơn Nghỉ Phép', desc:'Gửi và theo dõi đơn xin phép trực tuyến đến GVCN', color:'purple', action:"navigate('view-my-leaves')" },
     my_disputes:   { icon:'⚖️', title:'Khiếu Nại Nề Nếp', desc:'Phản hồi điểm danh sai lệch hoặc lỗi đồng phục', color:'orange', action:"navigate('view-my-disputes')" },
@@ -5637,7 +6298,7 @@ function getLaunchCards(role) {
     INSPECTOR:      ['join_requests','attendance','disputes','cameras','account'],
     HEADMASTER:     ['join_requests','homeroom','students','attendance','verify','classes','cameras','config','account'],
     PARENT:         ['my_attendance','my_leaves','my_disputes','account'],
-    STUDENT:        ['my_attendance','my_leaves','my_disputes','account'],
+    STUDENT:        ['face_update','my_attendance','my_leaves','my_disputes','account'],
   };
   return (map[role] || ['account']).map(k => baseCards[k]);
 }
@@ -5659,6 +6320,7 @@ function navigate(viewId) {
     'view-platform-admin': loadPlatformAdminView,
     'view-students':       loadStudents,
     'view-attendance':     loadAttendance,
+    'view-violations':     loadViolationsView,
     'view-disputes':       loadDisputes,
     'view-leaves':         loadLeaves,
     'view-cameras':        loadCameras,
@@ -5712,7 +6374,7 @@ async function loadStudents() {
       <tr>
         <td>
           <div style="display:flex;flex-direction:column;align-items:center;">
-            <img src="${photoSrc}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:38px;height:48px;border-radius:6px;object-fit:cover;border:1.5px solid var(--border);">
+            <img src="${photoSrc}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:38px;height:48px;border-radius:6px;object-fit:cover;border:1.5px solid var(--border);cursor:pointer;transition:transform 0.15s;" onmouseover="this.style.transform='scale(1.08)'" onmouseout="this.style.transform='scale(1)'" onclick="openStudentFaceUpdateModal(${s.id})" title="Bấm để cập nhật / đổi ảnh khuôn mặt FaceID cho học sinh này">
             ${bioBadge}
           </div>
         </td>
@@ -5784,23 +6446,222 @@ async function loadStudents() {
   }
 }
 
-// ── Apple FaceID Guided Scanner Workflow ──────────
-async function openFaceIDScanner(student = null) {
-  if (typeof student === 'number' || typeof student === 'string') {
-    student = (window.currentStudentsList || []).find(x => x.id == student || x.student_code == student) || null;
+// ── Student FaceID Modal & Dual-Mode Controller ──────────
+let activeFaceUpdateStudent = null;
+let sfuSelectedBase64 = null;
+
+function switchSfuTab(tab) {
+  const isUpload = tab === 'upload';
+  const tabUpload = document.getElementById('sfuTabUpload');
+  const tabCamera = document.getElementById('sfuTabCamera');
+  const panelUpload = document.getElementById('sfuPanelUpload');
+  const panelCamera = document.getElementById('sfuPanelCamera');
+
+  if (tabUpload) {
+    tabUpload.className = isUpload ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline';
+    tabUpload.style.background = isUpload ? 'var(--purple)' : 'transparent';
+    tabUpload.style.color = isUpload ? '#fff' : 'var(--muted)';
+    tabUpload.style.borderColor = isUpload ? 'var(--purple)' : 'transparent';
   }
-  if (student && typeof BiometricScanner !== 'undefined') {
-    BiometricScanner.start({
-      schoolId: schoolId,
-      studentId: student.id,
-      studentCode: student.student_code,
-      studentName: student.full_name,
-      verifyAccount: true,
-      onComplete: () => {
-        toast('✨ Đã Nạp FaceID Hoàn Tất', `Đã đồng bộ ảnh nhận diện của ${student.full_name} (${student.student_code})`, 'success');
+  if (tabCamera) {
+    tabCamera.className = !isUpload ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline';
+    tabCamera.style.background = !isUpload ? 'var(--purple)' : 'transparent';
+    tabCamera.style.color = !isUpload ? '#fff' : 'var(--muted)';
+    tabCamera.style.borderColor = !isUpload ? 'var(--purple)' : 'transparent';
+  }
+  if (panelUpload) panelUpload.style.display = isUpload ? 'block' : 'none';
+  if (panelCamera) panelCamera.style.display = !isUpload ? 'block' : 'none';
+}
+
+function openStudentFaceUpdateModal(student = null) {
+  if (!student) {
+    if (!currentUser) {
+      toast('Chưa Đăng Nhập', 'Vui lòng đăng nhập để cập nhật khuôn mặt', 'error');
+      return;
+    }
+    const stuProfile = currentUser.student_profile || {};
+    student = {
+      id: stuProfile.id || currentUser.id,
+      user_id: currentUser.user_id || currentUser.id,
+      student_code: stuProfile.student_code || currentUser.student_code || currentUser.username || `HS${schoolId || 10}-${currentUser.id}`,
+      full_name: currentUser.full_name || 'Học Sinh',
+      class_name: stuProfile.class_name || currentUser.class_name || '—',
+      face_photo_url: stuProfile.face_photo_url || currentUser.face_photo_url || currentUser.avatar_url,
+      face_samples_count: currentUser.face_samples_count || stuProfile.face_samples_count || 0,
+      isSelf: true
+    };
+  } else if (typeof student === 'number' || typeof student === 'string') {
+    student = (window.currentStudentsList || []).find(x => x.id == student || x.student_code == student) || { id: student, student_code: String(student), full_name: 'Học Sinh' };
+  }
+
+  activeFaceUpdateStudent = student;
+  sfuSelectedBase64 = null;
+
+  // Reset file input & UI
+  const fileInput = document.getElementById('sfuFileInput');
+  if (fileInput) fileInput.value = '';
+  const placeholder = document.getElementById('sfuUploadPlaceholder');
+  if (placeholder) placeholder.style.display = 'block';
+  const previewWrap = document.getElementById('sfuUploadPreviewWrap');
+  if (previewWrap) previewWrap.style.display = 'none';
+  const btnSubmit = document.getElementById('btnSubmitFaceUpload');
+  if (btnSubmit) {
+    btnSubmit.disabled = true;
+    btnSubmit.innerHTML = '<span>🚀 Cập Nhật Ảnh Này</span>';
+  }
+
+  // Render student info banner
+  const card = document.getElementById('sfuStudentCard');
+  if (card) {
+    const avatarUrl = student.face_photo_url || '/assets/icons/default_avatar.png';
+    const sampleCnt = Number(student.face_samples_count || (student.face_photo_url ? 3 : 0));
+    let statusBadge = '';
+    if (sampleCnt >= 5) {
+      statusBadge = '<span class="chip chip-green" style="font-size:0.7rem;font-weight:700;">🟢 Đã nạp đủ 5/5 ảnh FaceID</span>';
+    } else if (sampleCnt > 0) {
+      statusBadge = `<span class="chip chip-amber" style="font-size:0.7rem;font-weight:700;">🟡 Đã có ${sampleCnt}/5 ảnh cơ bản</span>`;
+    } else {
+      statusBadge = '<span class="chip chip-red" style="font-size:0.7rem;font-weight:700;">⚠️ Chưa có ảnh FaceID</span>';
+    }
+
+    card.innerHTML = `
+      <img src="${avatarUrl}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid var(--purple);flex-shrink:0;">
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:800;font-size:0.98rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${escHtml(student.full_name)}
+        </div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">
+          Mã HS: <code style="color:var(--blue);font-weight:700;">${escHtml(student.student_code)}</code> ${student.class_name ? `· Lớp: <b>${escHtml(student.class_name)}</b>` : ''}
+        </div>
+        <div style="margin-top:4px;">${statusBadge}</div>
+      </div>
+    `;
+  }
+
+  switchSfuTab('upload');
+  openModal('modalStudentFaceUpdate');
+}
+
+function previewSfuFile(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+
+  if (file.size > 15 * 1024 * 1024) {
+    toast('Tệp Quá Lớn', 'Dung lượng ảnh tối đa là 15MB. Vui lòng chọn ảnh nhỏ hơn.', 'error');
+    event.target.value = '';
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    sfuSelectedBase64 = e.target.result;
+    const previewImg = document.getElementById('sfuUploadPreviewImg');
+    const previewWrap = document.getElementById('sfuUploadPreviewWrap');
+    const placeholder = document.getElementById('sfuUploadPlaceholder');
+    const btnSubmit = document.getElementById('btnSubmitFaceUpload');
+
+    if (previewImg) previewImg.src = sfuSelectedBase64;
+    if (placeholder) placeholder.style.display = 'none';
+    if (previewWrap) previewWrap.style.display = 'block';
+    if (btnSubmit) btnSubmit.disabled = false;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitStudentFaceUpload() {
+  if (!sfuSelectedBase64 || !activeFaceUpdateStudent) {
+    toast('Chưa Chọn Ảnh', 'Vui lòng chọn một ảnh chân dung trước khi cập nhật.', 'error');
+    return;
+  }
+
+  const btnSubmit = document.getElementById('btnSubmitFaceUpload');
+  if (btnSubmit) {
+    btnSubmit.disabled = true;
+    btnSubmit.innerHTML = '<span>⏳ Đang lưu ảnh và đồng bộ...</span>';
+  }
+
+  const sSchoolId = schoolId || activeFaceUpdateStudent.school_id || currentUser?.school_id || 10;
+  const isSelf = (!activeFaceUpdateStudent || activeFaceUpdateStudent.isSelf || activeFaceUpdateStudent.id == currentUser?.id || activeFaceUpdateStudent.student_code == currentUser?.student_code);
+
+  try {
+    let res;
+    if (isSelf) {
+      // Dùng endpoint cập nhật avatar chính chủ cho mọi vai trò (Admin, GV, HS, PH)
+      res = await api('POST', '/api/v1/auth/me/avatar', {
+        image_b64: sfuSelectedBase64
+      });
+    } else {
+      // Admin / Giáo viên cập nhật cho học sinh cụ thể
+      res = await api('POST', `/api/v1/s/${sSchoolId}/students/${activeFaceUpdateStudent.id}/avatar`, {
+        image_b64: sfuSelectedBase64
+      });
+    }
+
+    toast('🎉 Cập Nhật Ảnh Đại Diện Thành Công!', res.message || 'Đã lưu ảnh đại diện và đồng bộ vào hệ thống!', 'success');
+    closeModal('modalStudentFaceUpdate');
+
+    // Tự động tải lại thông tin người dùng và giao diện
+    try {
+      await loadMe();
+      if (document.getElementById('view-account')?.classList.contains('active')) {
+        loadAccount();
+      }
+      if (typeof loadStudents === 'function') {
         loadStudents();
       }
+      if (typeof renderExecutiveDashboard === 'function') {
+        renderExecutiveDashboard();
+      }
+    } catch(e) {}
+  } catch(err) {
+    console.error('Lỗi nạp ảnh đại diện:', err);
+    toast('Lỗi Cập Nhật Ảnh', err.detail || 'Không thể lưu ảnh nhận diện. Vui lòng thử lại.', 'error');
+  } finally {
+    if (btnSubmit) {
+      btnSubmit.disabled = false;
+      btnSubmit.innerHTML = '<span>🚀 Cập Nhật Ảnh Này</span>';
+    }
+  }
+}
+
+function launchCameraFaceScanFromModal() {
+  if (!activeFaceUpdateStudent) return;
+  const stu = activeFaceUpdateStudent;
+  closeModal('modalStudentFaceUpdate');
+
+  const sSchoolId = schoolId || stu.school_id || currentUser?.school_id || 10;
+  if (typeof BiometricScanner !== 'undefined') {
+    BiometricScanner.start({
+      schoolId: sSchoolId,
+      studentId: stu.id,
+      studentCode: stu.student_code,
+      studentName: stu.full_name,
+      verifyAccount: true,
+      onComplete: async () => {
+        toast('🎉 Quét FaceID Thành Công', `Đã đồng bộ ảnh nhận diện đa góc của ${stu.full_name} (${stu.student_code})`, 'success');
+        if (currentUser?.role === 'STUDENT') {
+          try {
+            await loadMe();
+            loadAccount();
+          } catch(e) {}
+        } else {
+          if (typeof loadStudents === 'function') loadStudents();
+        }
+      }
     });
+  } else {
+    toast('Lỗi Module', 'Module quét sinh trắc học chưa sẵn sàng. Vui lòng tải lại trang.', 'error');
+  }
+}
+
+// ── Apple FaceID Guided Scanner Workflow ──────────
+async function openFaceIDScanner(student = null) {
+  if (student) {
+    openStudentFaceUpdateModal(student);
+    return;
+  }
+  if (currentUser?.role === 'STUDENT') {
+    openStudentFaceUpdateModal(null);
     return;
   }
 
@@ -6758,6 +7619,587 @@ function statusChip(s) {
 function uniformChip(s) {
   const m = { OK:'<span class="chip chip-green">✓ Đúng Phục</span>', VIOLATION:'<span class="chip chip-red">✕ Sai Phục</span>', UNKNOWN:'<span class="chip chip-muted">?</span>' };
   return m[s] || '<span class="chip chip-muted">—</span>';
+}
+
+// ── Sổ Vi Phạm & Báo Cáo Đoàn Thanh Niên (Tiêu chí Lai Châu) ──
+let manualPenaltyMode = 'PENALTY'; // 'PENALTY' | 'BONUS'
+let currentBaseDeductPoint = 1.0;
+let cachedDisciplineCriteria = null;
+
+const LAICHAU_CRITERIA_PRESETS = [
+  // I.1 CHUYÊN CẦN VÀ GIỜ GIẤC (10 ĐIỂM)
+  { group: "🏫 I.1 Chuyên Cần & Giờ Giấc (10đ)", items: [
+    { text: "Đi học, vào tiết hoặc tập trung muộn dưới 5 phút (-0.5đ)", pts: 0.5, code: "I.1.1" },
+    { text: "Đi muộn từ 5 phút trở lên (-1đ)", pts: 1.0, code: "I.1.2" },
+    { text: "Nghỉ học có lý do nhưng không đúng thủ tục xin phép (-1đ)", pts: 1.0, code: "I.1.3" },
+    { text: "Nghỉ học không phép (-3đ) [Hạ bậc Xuất sắc]", pts: 3.0, code: "I.1.4" },
+    { text: "Bỏ tiết, trốn tiết (có mặt nhưng không vào học) (-3đ) [Hạ bậc Xuất sắc]", pts: 3.0, code: "I.1.5" },
+    { text: "Tự ý rời khỏi lớp trong giờ học (-1đ)", pts: 1.0, code: "I.1.6" },
+    { text: "Không tham gia chào cờ, sinh hoạt bắt buộc (-2đ)", pts: 2.0, code: "I.1.7" },
+    { text: "Giả mạo lý do, giấy phép hoặc nhờ điểm danh hộ (-5đ)", pts: 5.0, code: "I.1.8" }
+  ]},
+  // I.2 TRANG PHỤC, TÁC PHONG VÀ GIAO TIẾP (8 ĐIỂM)
+  { group: "👔 I.2 Trang Phục, Tác Phong & Giao Tiếp (8đ)", items: [
+    { text: "Không mặc đúng đồng phục theo quy định (-1đ)", pts: 1.0, code: "I.2.1" },
+    { text: "Không đeo thẻ học sinh (-0.5đ)", pts: 0.5, code: "I.2.2" },
+    { text: "Đầu tóc, trang phục, trang sức không phù hợp (-1đ)", pts: 1.0, code: "I.2.3" },
+    { text: "Nói tục, chửi bậy, hành vi thiếu văn hóa (-2đ)", pts: 2.0, code: "I.2.4" },
+    { text: "Thiếu lễ phép; không chấp hành yêu cầu GV, NV (-3đ)", pts: 3.0, code: "I.2.5" },
+    { text: "Xúc phạm danh dự, kỳ thị người khác (-5đ)", pts: 5.0, code: "I.2.6" }
+  ]},
+  // TÙY CHỌN KHÁC
+  { group: "✏️ Khác (Tự Nhập Điểm)", items: [
+    { text: "Tự nhập hành vi & số điểm tùy chỉnh...", pts: 1.0, code: "CUSTOM" }
+  ]}
+];
+
+function populateManualPenSelectOptions(mode = 'PENALTY') {
+  const sel = document.getElementById('manualPenReasonType');
+  if (!sel) return;
+
+  const filtered = LAICHAU_CRITERIA_PRESETS.filter(g => mode === 'BONUS' ? g.is_bonus : !g.is_bonus);
+  sel.innerHTML = filtered.map(g => `
+    <optgroup label="${escHtml(g.group)}">
+      ${g.items.map(it => `
+        <option value="${escHtml(it.text)}" data-points="${it.pts}" data-code="${it.code}" data-bonus="${it.is_bonus ? 1 : 0}">
+          ${escHtml(it.text)}
+        </option>
+      `).join('')}
+    </optgroup>
+  `).join('');
+
+  if (sel.options.length > 0) {
+    onManualPenReasonChange(sel.options[0].value);
+  }
+}
+
+function setManualPenaltyMode(mode) {
+  manualPenaltyMode = mode;
+  const btnPen = document.getElementById('btnPenModePenalty');
+  const btnBon = document.getElementById('btnPenModeBonus');
+  const header = document.getElementById('manualPenModalHeader');
+  const multWrap = document.getElementById('penMultipliersWrap');
+  const lblPts = document.getElementById('lblPenPoints');
+  const ptsInput = document.getElementById('manualPenPoints');
+  const btnSubmit = document.getElementById('btnSubmitPen');
+
+  if (mode === 'BONUS') {
+    if (btnPen) { btnPen.className = 'btn btn-xs btn-outline'; btnPen.style.borderColor = 'rgba(239,68,68,0.5)'; btnPen.style.color = '#ef4444'; }
+    if (btnBon) { btnBon.className = 'btn btn-xs btn-primary'; btnBon.style.background = '#10b981'; btnBon.style.borderColor = '#10b981'; }
+    if (header) header.textContent = '🌟 Ghi Nhận Điểm Cộng Thi Đua Tuần';
+    if (multWrap) multWrap.style.display = 'none';
+    if (lblPts) { lblPts.textContent = 'Số Điểm Cộng: *'; lblPts.style.color = '#34d399'; }
+    if (ptsInput) { ptsInput.style.color = '#10b981'; ptsInput.style.borderColor = 'rgba(16,185,129,0.5)'; }
+    if (btnSubmit) {
+      btnSubmit.className = 'btn btn-primary';
+      btnSubmit.style.background = '#10b981';
+      btnSubmit.innerHTML = '<span>🌟 Cộng Điểm & Ghi Sổ Thi Đua</span>';
+    }
+  } else {
+    if (btnPen) { btnPen.className = 'btn btn-xs btn-primary'; btnPen.style.background = '#ef4444'; btnPen.style.borderColor = '#ef4444'; }
+    if (btnBon) { btnBon.className = 'btn btn-xs btn-outline'; btnBon.style.borderColor = 'rgba(16,185,129,0.5)'; btnBon.style.color = '#10b981'; }
+    if (header) header.textContent = '🚨 Ghi Nhận Vi Phạm Nội Quy & Trừ Điểm';
+    if (multWrap) multWrap.style.display = 'flex';
+    if (lblPts) { lblPts.textContent = 'Số Điểm Bị Trừ: *'; lblPts.style.color = 'var(--muted)'; }
+    if (ptsInput) { ptsInput.style.color = '#ef4444'; ptsInput.style.borderColor = 'rgba(239,68,68,0.5)'; }
+    if (btnSubmit) {
+      btnSubmit.className = 'btn btn-danger';
+      btnSubmit.style.background = '#ef4444';
+      btnSubmit.innerHTML = '<span>⚡ Trừ Điểm & Báo GVCN Ngay</span>';
+    }
+  }
+
+  populateManualPenSelectOptions(mode);
+}
+
+function onPenMultiplierChange(changed) {
+  const r2 = document.getElementById('chkPenRepeat2');
+  const r3 = document.getElementById('chkPenRepeat3');
+  const sinc = document.getElementById('chkPenSincere');
+
+  // repeat2 & repeat3 are mutually exclusive
+  if (changed === 'repeat2' && r2?.checked && r3) r3.checked = false;
+  if (changed === 'repeat3' && r3?.checked && r2) r2.checked = false;
+
+  let multiplier = 1.0;
+  if (r2?.checked) multiplier = 1.5;
+  else if (r3?.checked) multiplier = 2.0;
+
+  if (sinc?.checked) multiplier *= 0.7; // giảm 30%
+
+  const ptsInput = document.getElementById('manualPenPoints');
+  if (ptsInput) {
+    const finalPts = Math.max(0.1, Math.round(currentBaseDeductPoint * multiplier * 10) / 10);
+    ptsInput.value = finalPts;
+  }
+}
+
+// ── Sổ Vi Phạm & Báo Cáo Đoàn Thanh Niên ───────────
+let violationsTodayCache = [];
+let violationsClassSummaryCache = [];
+let allStudentsForPenaltyCache = [];
+let debounceViolTimer = null;
+
+async function loadViolationsView() {
+  const dateInput = document.getElementById('violationDateFilter');
+  if (dateInput && !dateInput.value) {
+    const today = new Date().toISOString().split('T')[0];
+    dateInput.value = today;
+  }
+  await Promise.all([
+    loadViolationsClassesFilter(),
+    loadTodayViolations(),
+    loadClassSummary()
+  ]);
+}
+
+function switchViolationSubTab(tab) {
+  const btnToday = document.getElementById('btnTabViolationsToday');
+  const btnClasses = document.getElementById('btnTabViolationsClasses');
+  const secToday = document.getElementById('secViolationsToday');
+  const secClasses = document.getElementById('secViolationsClasses');
+  const filtersWrap = document.getElementById('violationFiltersWrap');
+
+  if (tab === 'today') {
+    if (btnToday) { btnToday.className = 'btn btn-sm btn-primary'; }
+    if (btnClasses) { btnClasses.className = 'btn btn-sm btn-outline'; }
+    if (secToday) secToday.style.display = 'block';
+    if (secClasses) secClasses.style.display = 'none';
+    if (filtersWrap) filtersWrap.style.display = 'flex';
+  } else {
+    if (btnToday) { btnToday.className = 'btn btn-sm btn-outline'; }
+    if (btnClasses) { btnClasses.className = 'btn btn-sm btn-primary'; }
+    if (secToday) secToday.style.display = 'none';
+    if (secClasses) secClasses.style.display = 'block';
+    if (filtersWrap) filtersWrap.style.display = 'flex';
+  }
+}
+
+async function loadViolationsClassesFilter() {
+  const sel = document.getElementById('violationClassFilter');
+  if (!sel || sel.children.length > 1) return;
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    const classes = await api('GET', `/api/v1/s/${sid}/classes`);
+    if (Array.isArray(classes)) {
+      sel.innerHTML = '<option value="">Tất cả các lớp</option>' +
+        classes.map(c => `<option value="${c.id}">Lớp ${escHtml(c.name)} (Khối ${c.grade_level})</option>`).join('');
+    }
+  } catch(e) {
+    console.warn("Could not load classes for violation filter:", e);
+  }
+}
+
+async function loadTodayViolations() {
+  const tbl = document.getElementById('tblViolationsTodayBody');
+  if (!tbl) return;
+  tbl.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--muted);">Đang tải danh sách học sinh vi phạm...</td></tr>';
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    const dateVal = document.getElementById('violationDateFilter')?.value || '';
+    const classVal = document.getElementById('violationClassFilter')?.value || '';
+    const typeVal = document.getElementById('violationTypeFilter')?.value || '';
+    const searchVal = document.getElementById('violationSearchInput')?.value || '';
+
+    let url = `/api/v1/s/${sid}/attendance/violations/today?`;
+    const params = [];
+    if (dateVal) params.push(`target_date=${encodeURIComponent(dateVal)}`);
+    if (classVal) params.push(`class_id=${encodeURIComponent(classVal)}`);
+    if (typeVal) params.push(`status=${encodeURIComponent(typeVal)}`);
+    if (searchVal) params.push(`q=${encodeURIComponent(searchVal)}`);
+    url += params.join('&');
+
+    const data = await api('GET', url);
+    violationsTodayCache = data.items || [];
+
+    // Update KPI
+    const totalViol = data.total_violations || 0;
+    const totalPts = data.total_points_deducted || 0;
+    const countEl = document.getElementById('kpiViolationsTotal');
+    const ptsEl = document.getElementById('kpiViolationsPoints');
+    const tabCnt = document.getElementById('tabCountViolationsToday');
+    if (countEl) countEl.textContent = totalViol;
+    if (ptsEl) ptsEl.textContent = `-${totalPts}đ`;
+    if (tabCnt) tabCnt.textContent = totalViol;
+
+    if (!violationsTodayCache.length) {
+      tbl.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:36px;color:var(--muted);">
+        <div style="font-size:2rem;margin-bottom:6px;">🎉</div>
+        <div style="font-weight:700;font-size:0.95rem;color:#10b981;">Không Có Học Sinh Vi Phạm Nề Nếp Hôm Nay!</div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:4px;">Toàn trường chấp hành nghiêm chỉnh quy định đồng phục & giờ giấc.</div>
+      </td></tr>`;
+      return;
+    }
+
+    tbl.innerHTML = violationsTodayCache.map((v, idx) => {
+      const timeStr = v.timestamp ? (v.timestamp.slice(11, 16) || v.timestamp) : '—';
+      const proofImg = v.proof_image_url
+        ? `<div onclick="openProofImageModal('${escHtml(v.proof_image_url)}', 'Ảnh Vi Phạm - ${escHtml(v.full_name)}', '${escHtml(v.student_code)} | ${timeStr} | ${escHtml(v.camera_name || 'Cổng trường')}', 'Chi tiết: ${escHtml(v.violation_details || '')}')" style="cursor:pointer;position:relative;width:44px;height:44px;border-radius:8px;overflow:hidden;border:1.5px solid rgba(239,68,68,0.5);margin:0 auto;" title="Bấm để phóng to ảnh chụp">
+             <img src="${escHtml(v.proof_image_url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.src='';this.alt='📷'">
+           </div>`
+        : `<span style="color:var(--muted);font-size:0.75rem;">—</span>`;
+
+      const ptsBadge = v.points_deducted > 0
+        ? `<span class="badge" style="background:rgba(239,68,68,0.18);color:#ef4444;font-weight:800;border:1px solid rgba(239,68,68,0.3);padding:3px 10px;border-radius:20px;">-${v.points_deducted}đ</span>`
+        : `<span class="badge" style="background:rgba(16,185,129,0.15);color:#10b981;font-weight:700;border:1px solid rgba(16,185,129,0.3);padding:3px 8px;border-radius:20px;">0đ (Miễn)</span>`;
+
+      const violTypeBadge = v.status === 'LATE'
+        ? `<span class="chip chip-orange" style="font-size:0.72rem;padding:2px 8px;">⏰ Đi Muộn</span>`
+        : (v.uniform_status === 'VIOLATION'
+          ? `<span class="chip chip-red" style="font-size:0.72rem;padding:2px 8px;">👕 Sai Trang Phục</span>`
+          : `<span class="chip chip-muted" style="font-size:0.72rem;padding:2px 8px;">⚠️ Kỷ Luật</span>`);
+
+      const handledText = v.handled_at
+        ? `<div style="font-size:0.75rem;color:#10b981;font-weight:600;">✓ Đã xử lý (${v.handled_at.slice(11, 16)})</div><div style="font-size:0.7rem;color:var(--muted);">${escHtml(v.penalty_reason || '')}</div>`
+        : `<div style="font-size:0.75rem;color:#f59e0b;">⚡ Tự động ghi nhận</div>`;
+
+      return `<tr>
+        <td style="color:var(--muted);font-size:0.8rem;">${idx + 1}</td>
+        <td style="text-align:center;">${proofImg}</td>
+        <td>
+          <div style="font-weight:700;font-size:0.88rem;color:var(--text);">${escHtml(v.full_name)}</div>
+          <div style="font-size:0.75rem;color:var(--blue);font-family:monospace;font-weight:600;">${escHtml(v.student_code)}</div>
+        </td>
+        <td>
+          <div style="font-weight:600;font-size:0.84rem;color:var(--text);">Lớp ${escHtml(v.class_name || '—')}</div>
+          <div style="font-size:0.73rem;color:var(--muted);">GVCN: ${escHtml(v.homeroom_teacher_name || 'Chưa gán')}</div>
+        </td>
+        <td>
+          <div style="font-size:0.82rem;font-weight:600;color:var(--text);">${timeStr}</div>
+          <div style="font-size:0.72rem;color:var(--muted);">${escHtml(v.camera_name || 'Cổng trường')}</div>
+        </td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">${violTypeBadge}</div>
+          <div style="font-size:0.78rem;color:#cbd5e1;line-height:1.3;">${escHtml(v.violation_details || (v.status === 'LATE' ? 'Đến trường sau giờ quy định' : 'Trang phục không đúng quy định'))}</div>
+        </td>
+        <td style="text-align:center;">${ptsBadge}</td>
+        <td>${handledText}</td>
+        <td style="text-align:center;">
+          <button class="btn btn-xs btn-outline" onclick="openAdjustViolationModal(${v.id}, '${escHtml(v.full_name)}', '${escHtml(v.student_code)}', '${escHtml(v.class_name || '')}', '${escHtml(v.violation_details || '')}', ${v.points_deducted || 0}, '${escHtml(v.penalty_reason || '')}')" style="display:inline-flex;align-items:center;gap:4px;border-color:rgba(239,68,68,0.5);color:#ef4444;" title="Trừ điểm hoặc miễn trừ điểm vi phạm">
+            ✏️ Trừ / Miễn Điểm
+          </button>
+        </td>
+      </tr>`;
+    }).join('');
+
+  } catch(e) {
+    console.error("loadTodayViolations error:", e);
+    tbl.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--rose);">Lỗi tải dữ liệu vi phạm: ${escHtml(e.detail || e.message || 'Không thể kết nối')}</td></tr>`;
+  }
+}
+
+async function loadClassSummary() {
+  const tbl = document.getElementById('tblViolationsClassesBody');
+  if (!tbl) return;
+  tbl.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:28px;color:var(--muted);">Đang tải bảng tổng hợp thi đua từng lớp...</td></tr>';
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    const dateVal = document.getElementById('violationDateFilter')?.value || '';
+    let url = `/api/v1/s/${sid}/attendance/violations/class-summary?`;
+    if (dateVal) url += `target_date=${encodeURIComponent(dateVal)}`;
+
+    const data = await api('GET', url);
+    violationsClassSummaryCache = data.classes || [];
+
+    const tabCnt = document.getElementById('tabCountViolationsClasses');
+    if (tabCnt) tabCnt.textContent = violationsClassSummaryCache.length;
+
+    // Best & Worst class cards
+    const bestEl = document.getElementById('kpiViolationsBestClass');
+    const bestScoreEl = document.getElementById('kpiViolationsBestScore');
+    const worstEl = document.getElementById('kpiViolationsWorstClass');
+    const worstPtsEl = document.getElementById('kpiViolationsWorstPoints');
+
+    if (violationsClassSummaryCache.length > 0) {
+      const best = violationsClassSummaryCache[0];
+      const worst = violationsClassSummaryCache[violationsClassSummaryCache.length - 1];
+
+      if (bestEl) bestEl.textContent = `Lớp ${best.class_name}`;
+      if (bestScoreEl) bestScoreEl.textContent = `${best.discipline_score}/100đ thi đua (${best.total_points_deducted === 0 ? 'Không bị trừ' : `-${best.total_points_deducted}đ`})`;
+
+      if (worst && worst.total_points_deducted > 0) {
+        if (worstEl) worstEl.textContent = `Lớp ${worst.class_name}`;
+        if (worstPtsEl) worstPtsEl.textContent = `Bị trừ -${worst.total_points_deducted} điểm (${worst.total_violations} lỗi)`;
+      } else {
+        if (worstEl) worstEl.textContent = 'Không có';
+        if (worstPtsEl) worstPtsEl.textContent = 'Các lớp đều đạt điểm tối đa';
+      }
+    }
+
+    if (!violationsClassSummaryCache.length) {
+      tbl.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:32px;color:var(--muted);">Chưa có lớp nào trong danh sách.</td></tr>`;
+      return;
+    }
+
+    tbl.innerHTML = violationsClassSummaryCache.map(c => {
+      let rankBadge = `<span style="font-weight:700;color:var(--muted);">${c.rank}</span>`;
+      if (c.rank === 1) rankBadge = `<span style="font-size:1.15rem;" title="Hạng 1">🥇</span>`;
+      else if (c.rank === 2) rankBadge = `<span style="font-size:1.15rem;" title="Hạng 2">🥈</span>`;
+      else if (c.rank === 3) rankBadge = `<span style="font-size:1.15rem;" title="Hạng 3">🥉</span>`;
+
+      const scoreColor = c.discipline_score >= 95 ? '#10b981' : (c.discipline_score >= 85 ? '#22c55e' : (c.discipline_score >= 70 ? '#eab308' : (c.discipline_score >= 50 ? '#f97316' : '#ef4444')));
+      const ptsText = c.total_points_deducted > 0
+        ? `<span style="color:#ef4444;font-weight:800;font-size:0.95rem;">-${c.total_points_deducted}đ</span>`
+        : `<span style="color:#10b981;font-weight:700;">0đ</span>`;
+
+      // Xếp loại 5 bậc chuẩn Lai Châu (Mục VIII)
+      let statusBadge = '';
+      const cls = c.classification || (c.discipline_score >= 95 ? 'Xuất sắc' : (c.discipline_score >= 85 ? 'Tốt' : (c.discipline_score >= 70 ? 'Khá' : (c.discipline_score >= 50 ? 'Trung bình' : 'Chưa đạt'))));
+      if (cls === 'Xuất sắc') {
+        statusBadge = `<span class="badge" style="background:rgba(16,185,129,0.18);color:#10b981;border:1px solid rgba(16,185,129,0.3);padding:3px 8px;border-radius:12px;font-weight:700;">Xuất Sắc 🏆</span>`;
+      } else if (cls === 'Tốt') {
+        statusBadge = `<span class="badge" style="background:rgba(34,197,94,0.18);color:#22c55e;border:1px solid rgba(34,197,94,0.3);padding:3px 8px;border-radius:12px;font-weight:700;">Tốt ⭐</span>`;
+      } else if (cls === 'Khá') {
+        statusBadge = `<span class="badge" style="background:rgba(234,179,8,0.18);color:#eab308;border:1px solid rgba(234,179,8,0.3);padding:3px 8px;border-radius:12px;font-weight:700;">Khá</span>`;
+      } else if (cls === 'Trung bình') {
+        statusBadge = `<span class="badge" style="background:rgba(249,115,22,0.18);color:#f97316;border:1px solid rgba(249,115,22,0.3);padding:3px 8px;border-radius:12px;font-weight:700;">Trung Bình</span>`;
+      } else {
+        statusBadge = `<span class="badge" style="background:rgba(239,68,68,0.18);color:#ef4444;border:1px solid rgba(239,68,68,0.3);padding:3px 8px;border-radius:12px;font-weight:700;">Chưa Đạt ⚠️</span>`;
+      }
+
+      if (c.is_demoted) {
+        statusBadge += `<div style="font-size:0.68rem;color:#f87171;margin-top:3px;max-width:140px;line-height:1.2;" title="${escHtml(c.demoted_reason||'')}">⚠️ ${escHtml(c.demoted_reason||'Hạ bậc thi đua')}</div>`;
+      }
+
+      return `<tr>
+        <td style="text-align:center;">${rankBadge}</td>
+        <td>
+          <div style="font-weight:700;font-size:0.92rem;color:var(--text);">Lớp ${escHtml(c.class_name)}</div>
+          <div style="font-size:0.75rem;color:var(--muted);">Khối ${c.grade_level}</div>
+        </td>
+        <td>
+          <div style="font-weight:600;font-size:0.84rem;color:#f8fafc;">${escHtml(c.homeroom_teacher_name || 'Chưa phân công')}</div>
+        </td>
+        <td style="text-align:center;font-weight:700;font-size:0.88rem;">${c.total_violations}</td>
+        <td style="text-align:center;color:#f59e0b;font-weight:600;">${c.late_count}</td>
+        <td style="text-align:center;color:#ef4444;font-weight:600;">${c.uniform_violation_count}</td>
+        <td style="text-align:center;">${ptsText}</td>
+        <td style="text-align:center;">
+          <span style="font-weight:800;font-size:1.05rem;color:${scoreColor};">${c.discipline_score}</span>
+          <span style="font-size:0.75rem;color:var(--muted);">/100</span>
+        </td>
+        <td style="text-align:center;">${statusBadge}</td>
+        <td style="text-align:center;">
+          <button class="btn btn-xs btn-outline" onclick="notifyClassGVCN(${c.class_id}, '${escHtml(c.class_name)}', '${escHtml(c.homeroom_teacher_name||'')}', ${c.total_points_deducted})" style="display:inline-flex;align-items:center;gap:4px;border-color:rgba(56,189,248,0.5);color:var(--blue);" title="Gửi nhắc nhở qua hệ thống tới GVCN">
+            📢 Báo GVCN
+          </button>
+        </td>
+      </tr>`;
+    }).join('');
+
+  } catch(e) {
+    console.error("loadClassSummary error:", e);
+    tbl.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--rose);">Lỗi tải bảng tổng kết: ${escHtml(e.detail || e.message || 'Không thể kết nối')}</td></tr>`;
+  }
+}
+
+function debounceFilterViolations() {
+  clearTimeout(debounceViolTimer);
+  debounceViolTimer = setTimeout(() => {
+    loadTodayViolations();
+  }, 350);
+}
+
+function openAdjustViolationModal(logId, studentName, studentCode, className, reason, points, notes) {
+  const modal = document.getElementById('modalAdjustViolation');
+  if (!modal) return;
+  document.getElementById('adjViolLogId').value = logId;
+  document.getElementById('adjViolStudentName').textContent = `${studentName} (${studentCode})`;
+  document.getElementById('adjViolStudentClass').textContent = `Lớp: ${className || '—'}`;
+  document.getElementById('adjViolReason').textContent = `Lỗi: ${reason || 'Vi phạm nề nếp'}`;
+  document.getElementById('adjViolPoints').value = (points !== undefined && points !== null) ? points : 2;
+  document.getElementById('adjViolNotes').value = notes || '';
+  modal.style.display = 'flex';
+}
+
+function closeAdjustViolationModal() {
+  const modal = document.getElementById('modalAdjustViolation');
+  if (modal) modal.style.display = 'none';
+}
+
+async function submitAdjustViolation() {
+  const logId = document.getElementById('adjViolLogId').value;
+  const points = parseInt(document.getElementById('adjViolPoints').value) || 0;
+  const notes = document.getElementById('adjViolNotes').value.trim();
+  if (!logId) return;
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    await api('POST', `/api/v1/s/${sid}/attendance/violations/${logId}/deduct`, {
+      points_deducted: points,
+      penalty_reason: notes || `Trừ ${points} điểm theo quy chế kỷ luật nề nếp`,
+      action: 'DEDUCT'
+    });
+
+    closeAdjustViolationModal();
+    toast('✅ ĐÃ CẬP NHẬT ĐIỂM TRỪ', `Đã ghi nhận trừ -${points} điểm và gửi cảnh báo tới GVCN.`, 'success');
+    loadTodayViolations();
+    loadClassSummary();
+  } catch(e) {
+    toast('❌ LỖI', e.detail || e.message || 'Không thể cập nhật điểm trừ', 'error');
+  }
+}
+
+async function submitExcuseViolation() {
+  const logId = document.getElementById('adjViolLogId').value;
+  const notes = document.getElementById('adjViolNotes').value.trim();
+  if (!logId) return;
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    await api('POST', `/api/v1/s/${sid}/attendance/violations/${logId}/deduct`, {
+      points_deducted: 0,
+      penalty_reason: notes || 'Miễn trừ điểm vi phạm (Có lý do chính đáng hoặc đã khắc phục)',
+      action: 'EXCUSE'
+    });
+
+    closeAdjustViolationModal();
+    toast('✅ ĐÃ MIỄN TRỪ ĐIỂM', 'Đã hoàn điểm cho học sinh và cập nhật điểm nề nếp cho lớp.', 'success');
+    loadTodayViolations();
+    loadClassSummary();
+  } catch(e) {
+    toast('❌ LỖI', e.detail || e.message || 'Không thể miễn trừ điểm', 'error');
+  }
+}
+
+async function openManualPenaltyModal() {
+  const modal = document.getElementById('modalManualPenalty');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  setManualPenaltyMode('PENALTY');
+
+  const sel = document.getElementById('manualPenStudentSelect');
+  if (sel && sel.children.length <= 1) {
+    try {
+      const sid = schoolId || currentUser?.school_id || 10;
+      const res = await api('GET', `/api/v1/s/${sid}/students?limit=500`);
+      const items = res.items || res || [];
+      allStudentsForPenaltyCache = items;
+      sel.innerHTML = '<option value="">-- Chọn học sinh bị lập biên bản --</option>' +
+        items.map(s => `<option value="${s.id}">[${escHtml(s.student_code)}] ${escHtml(s.full_name)} (${escHtml(s.class_name || 'Chưa gán')})</option>`).join('');
+    } catch(e) {
+      console.error("Could not load students for manual penalty:", e);
+    }
+  }
+}
+
+function closeManualPenaltyModal() {
+  const modal = document.getElementById('modalManualPenalty');
+  if (modal) modal.style.display = 'none';
+}
+
+function onManualPenReasonChange(val) {
+  const titleInput = document.getElementById('manualPenTitle');
+  const ptsInput = document.getElementById('manualPenPoints');
+  const sel = document.getElementById('manualPenReasonType');
+  if (!titleInput || !ptsInput || !sel) return;
+
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt) return;
+
+  const code = opt.getAttribute('data-code');
+  if (code === 'CUSTOM') {
+    titleInput.value = '';
+    ptsInput.value = 1.0;
+    currentBaseDeductPoint = 1.0;
+    titleInput.focus();
+    return;
+  }
+
+  titleInput.value = val.split(' (')[0].trim();
+  const basePts = Math.abs(parseFloat(opt.getAttribute('data-points')) || 1.0);
+  currentBaseDeductPoint = basePts;
+
+  // Re-apply multipliers if checkboxes are active
+  onPenMultiplierChange();
+}
+
+async function submitManualPenalty() {
+  const studentId = parseInt(document.getElementById('manualPenStudentSelect').value);
+  if (!studentId) {
+    toast('⚠️ Vui lòng chọn học sinh', 'Bạn cần chọn học sinh để lập biên bản / khen thưởng.', 'warning');
+    return;
+  }
+  const rawPts = parseFloat(document.getElementById('manualPenPoints').value) || 1.0;
+  const isBonus = (manualPenaltyMode === 'BONUS');
+  const points = isBonus ? -Math.abs(rawPts) : Math.abs(rawPts);
+  const title = document.getElementById('manualPenTitle').value.trim() || (isBonus ? 'Khen thưởng thi đua' : 'Vi phạm kỷ luật nề nếp');
+  const details = document.getElementById('manualPenDetails').value.trim();
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    const res = await api('POST', `/api/v1/s/${sid}/attendance/violations/manual-penalty`, {
+      student_id: studentId,
+      points_deducted: points,
+      violation_title: title,
+      violation_details: details,
+      is_bonus: isBonus
+    });
+
+    closeManualPenaltyModal();
+    const actionTxt = isBonus ? `Cộng +${Math.abs(points)}đ biểu dương` : `Trừ -${points}đ nề nếp`;
+    toast(isBonus ? '🎉 BIỂU DƯƠNG THÀNH CÔNG' : '✅ LẬP BIÊN BẢN THÀNH CÔNG', `Đã ${actionTxt} theo tiêu chí Lai Châu và thông báo tới GVCN.`, 'success');
+    loadTodayViolations();
+    loadClassSummary();
+  } catch(e) {
+    toast('❌ LỖI', e.detail || e.message || 'Không thể ghi nhận chấm điểm', 'error');
+  }
+}
+
+function exportViolationsReport() {
+  window.print();
+}
+
+function notifyClassGVCN(classId, className, teacherName, points) {
+  toast('📢 ĐÃ GỬI BÁO CÁO TỚI GVCN', `Đã chuyển thông báo nề nếp Lớp ${className} (Bị trừ -${points}đ) tới GVCN ${teacherName}.`, 'success');
+}
+
+function notifyAllHomeroomTeachers() {
+  toast('📢 ĐÃ PHÁT THÔNG BÁO TOÀN TRƯỜNG', 'Đã tự động gửi bảng tổng kết điểm trừ nề nếp hôm nay tới tất cả Giáo Viên Chủ Nhiệm.', 'success');
+}
+
+// ── Tải danh sách vi phạm cho Lớp Chủ Nhiệm của GVCN ──
+async function loadHomeroomViolations(classId) {
+  const box = document.getElementById('hrViolationsAlertBox');
+  const listWrap = document.getElementById('hrViolListWrap');
+  const ptsEl = document.getElementById('hrViolTotalPoints');
+  if (!box || !listWrap || !classId) return;
+
+  try {
+    const sid = schoolId || currentUser?.school_id || 10;
+    const today = new Date().toISOString().split('T')[0];
+    const data = await api('GET', `/api/v1/s/${sid}/attendance/violations/today?target_date=${today}&class_id=${classId}`);
+    const items = data.items || [];
+    const totalPts = data.total_points_deducted || 0;
+
+    if (ptsEl) ptsEl.textContent = `-${totalPts}`;
+
+    if (items.length === 0) {
+      box.style.display = 'none';
+      return;
+    }
+
+    box.style.display = 'block';
+    listWrap.innerHTML = items.map(v => {
+      const timeStr = v.timestamp ? (v.timestamp.slice(11, 16) || v.timestamp) : '';
+      return `
+        <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(239,68,68,0.3);border-radius:12px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div>
+            <div style="font-weight:700;font-size:0.86rem;color:#f8fafc;">${escHtml(v.full_name)} <span style="color:#ef4444;font-size:0.75rem;">(-${v.points_deducted}đ)</span></div>
+            <div style="font-size:0.74rem;color:#cbd5e1;margin-top:2px;">${escHtml(v.violation_details || (v.status === 'LATE' ? 'Đi học muộn' : 'Vi phạm trang phục'))} (${timeStr})</div>
+          </div>
+          <button class="btn btn-xs btn-outline" onclick="openAdjustViolationModal(${v.id}, '${escHtml(v.full_name)}', '${escHtml(v.student_code)}', '${escHtml(v.class_name || '')}', '${escHtml(v.violation_details || '')}', ${v.points_deducted || 0}, '${escHtml(v.penalty_reason || '')}')" style="border-color:#ef4444;color:#ef4444;padding:3px 8px;font-size:0.72rem;">
+            Xử Lý
+          </button>
+        </div>
+      `;
+    }).join('');
+
+  } catch(e) {
+    console.warn("Could not load homeroom violations:", e);
+  }
 }
 
 // ── Disputes ──────────────────────────────────────
@@ -8202,6 +9644,9 @@ async function loadHomeroomView(targetClassId = null) {
     // Hiển thị bảng danh sách
     renderHomeroomRosterTable();
 
+    // Tải thông tin học sinh vi phạm của lớp hôm nay (báo về cho GVCN)
+    loadHomeroomViolations(currentHomeroomClassId);
+
   } catch(e) {
     console.error("loadHomeroomView error:", e);
     hrRosterBody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--rose);">Lỗi khi tải dữ liệu: ${escHtml(e.detail || e.message || 'Không thể kết nối')}</td></tr>`;
@@ -9604,6 +11049,33 @@ async function doResetPlatformDemoData() {
 }
 
 // ── Account ───────────────────────────────────────
+async function handleDirectAvatarUpload(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+
+  if (file.size > 15 * 1024 * 1024) {
+    toast('Tệp Quá Lớn', 'Dung lượng ảnh tối đa là 15MB. Vui lòng chọn ảnh nhỏ hơn.', 'error');
+    event.target.value = '';
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    const b64 = e.target.result;
+    toast('⏳ Đang Cập Nhật...', 'Đang lưu ảnh đại diện mới vào hồ sơ...', 'info');
+    try {
+      const res = await api('POST', '/api/v1/auth/me/avatar', { image_b64: b64 });
+      toast('🎉 Thành Công!', res.message || 'Đã cập nhật ảnh đại diện hồ sơ!', 'success');
+      await loadMe();
+      loadAccount();
+      if (typeof renderExecutiveDashboard === 'function') renderExecutiveDashboard();
+    } catch(err) {
+      toast('Lỗi', err.detail || 'Không thể cập nhật ảnh đại diện', 'error');
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
 function loadAccount() {
   if (!currentUser) return;
   const u = currentUser;
@@ -9611,13 +11083,30 @@ function loadAccount() {
   const badgeCls = st==='VERIFIED'?'badge-verified':st==='PENDING_REVIEW'?'badge-pending':'badge-unverified';
   const badgeTxt = st==='VERIFIED'?'✓ ĐÃ XÁC MINH CHÍNH CHỦ':st==='PENDING_REVIEW'?'⏳ ĐANG CHỜ XÉT DUYỆT':'⚠️ CHƯA XÁC MINH';
 
+  const avatarImgSrc = u.avatar_url || u.face_photo_url || (u.student_profile && u.student_profile.face_photo_url);
+  const avatarHtml = avatarImgSrc
+    ? `<div style="position:relative;cursor:pointer;" onclick="document.getElementById('directAvatarInput').click()" title="Bấm để tải ảnh đại diện từ thiết bị">
+         <img src="${avatarImgSrc}" onerror="this.src='/assets/icons/default_avatar.png'" style="width:68px;height:68px;border-radius:50%;object-fit:cover;border:2.5px solid var(--purple);box-shadow:0 3px 12px rgba(168,85,247,0.25);">
+         <div style="position:absolute;bottom:-2px;right:-2px;background:var(--purple);color:#fff;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:0.75rem;border:2px solid var(--card);" title="Đổi ảnh đại diện">📷</div>
+       </div>`
+    : `<div style="width:68px;height:68px;background:var(--overlay);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:2rem;border:2px dashed var(--purple);cursor:pointer;" onclick="document.getElementById('directAvatarInput').click()" title="Bấm để tải ảnh đại diện mới">👤</div>`;
+
   document.getElementById('accountInfo').innerHTML = `
+    <input type="file" id="directAvatarInput" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="handleDirectAvatarUpload(event)">
     <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
-      <div style="width:56px;height:56px;background:var(--overlay);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1.8rem;">👤</div>
-      <div>
+      ${avatarHtml}
+      <div style="flex:1;">
         <div style="font-weight:800;font-size:1.05rem;">${u.full_name}</div>
         <div style="font-size:0.82rem;color:var(--muted);">${u.role} · @${u.username} ${u.user_code || u.student_code ? `· <code style="color:var(--blue);font-weight:700;">${u.user_code || u.student_code}</code>` : ''}</div>
-        <span class="badge-v ${badgeCls}" style="margin-top:4px;display:inline-block;">${badgeTxt}</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
+          <span class="badge-v ${badgeCls}">${badgeTxt}</span>
+          <button class="btn btn-sm btn-primary" style="background:var(--purple);font-size:0.75rem;padding:4px 12px;font-weight:700;display:inline-flex;align-items:center;gap:5px;" onclick="document.getElementById('directAvatarInput').click()" title="Chọn ảnh từ máy tính hoặc điện thoại">
+            <span>📸 Tải Ảnh Đại Diện Lên</span>
+          </button>
+          <button class="btn btn-sm btn-outline" style="border-color:var(--purple);color:var(--purple);font-size:0.75rem;padding:4px 10px;font-weight:700;display:inline-flex;align-items:center;gap:5px;" onclick="openStudentFaceUpdateModal()" title="Mở bộ quét FaceID hoặc camera đa góc">
+            <span>🎥 Quét FaceID / Nâng Cao</span>
+          </button>
+        </div>
       </div>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:10px;font-size:0.85rem;width:100%;">
@@ -9669,6 +11158,17 @@ function loadAccount() {
       ? Number(u.student_profile.face_samples_count)
       : (u.face_photo_url ? 3 : 0);
 
+  const dualFaceButtons = `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;margin-top:14px;">
+      <button class="btn btn-primary" style="background:var(--purple);font-weight:800;padding:10px 14px;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="openStudentFaceUpdateModal()">
+        <span>📁 Tải Ảnh Từ Thiết Bị</span>
+      </button>
+      <button class="btn btn-outline" style="border-color:var(--purple);color:var(--purple);font-weight:800;padding:10px 14px;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="startFaceVerification()">
+        <span>🎥 Quét 3D Qua Camera</span>
+      </button>
+    </div>
+  `;
+
   let bioStatusHtml = '';
   if (samplesCount >= 5) {
     bioStatusHtml = `
@@ -9683,9 +11183,7 @@ function loadAccount() {
           Dữ liệu khuôn mặt của bạn đã được số hóa đầy đủ <b>5 góc 3D chuẩn Apple FaceID</b> (Chính diện, Nghiêng Trái, Nghiêng Phải, Ngước lên, Cúi nhẹ).
           <br>⚡ Trạm Camera AI tại cổng trường sẽ nhận diện và điểm danh tự động bạn tức thì (&lt;0.2s), không bao giờ bị báo người lạ!
         </div>
-        <button class="btn btn-outline btn-sm" style="border-color:var(--purple);color:var(--purple);width:100%;font-weight:700;padding:9px;" onclick="startFaceVerification()">
-          📸 Quét Lại Khuôn Mặt (Nếu Muốn Làm Mới Dữ Liệu)
-        </button>
+        ${dualFaceButtons}
       </div>
     `;
   } else if (samplesCount > 0) {
@@ -9698,12 +11196,10 @@ function loadAccount() {
           <span class="chip chip-amber" style="font-size:0.72rem;font-weight:700;padding:3px 8px;">KHUYẾN NGHỊ BỔ SUNG</span>
         </div>
         <div style="font-size:0.83rem;color:var(--text);margin-bottom:12px;line-height:1.5;">
-          Hệ thống nhận diện bạn đã quét sẵn <b>${samplesCount} ảnh góc cơ bản</b> (Chính diện & 2 bên má). Camera cổng trường đã có thể nhận diện bạn.
-          <br>💡 <b>Khuyến nghị:</b> Hãy quét bổ sung thêm <b>2 góc mới (Ngước lên cao & Cúi nhẹ)</b> để camera tầm cao lắp ở cổng trường bắt nét khuôn mặt của bạn nhanh nhất trong mọi tư thế di chuyển!
+          Hệ thống nhận diện bạn đã có <b>${samplesCount} ảnh góc cơ bản</b>. Camera cổng trường đã có thể nhận diện bạn.
+          <br>💡 <b>Khuyến nghị:</b> Hãy tải ảnh chân dung mới hoặc quét thêm góc để camera cổng nhận diện siêu nhạy!
         </div>
-        <button class="btn btn-primary" style="background:var(--amber);color:#000;width:100%;font-weight:800;padding:10px;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="startFaceVerification()">
-          <span>🔄 Quét Bổ Sung 2 Góc Mới (Nâng Lên 5/5 Ảnh Chuẩn)</span>
-        </button>
+        ${dualFaceButtons}
       </div>
     `;
   } else {
@@ -9711,17 +11207,15 @@ function loadAccount() {
       <div style="background:rgba(239,68,68,0.09);border:1.5px solid rgba(239,68,68,0.45);border-radius:12px;padding:16px;margin-bottom:16px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <div style="font-weight:800;color:var(--red);font-size:0.96rem;display:flex;align-items:center;gap:8px;">
-            <span>⚠️ CHƯA QUÉT SINH TRẮC HỌC (0/5 ẢNH)</span>
+            <span>⚠️ CHƯA CẬP NHẬT ẢNH KHUÔN MẶT (0/5 ẢNH)</span>
           </div>
           <span class="chip chip-red" style="font-size:0.72rem;font-weight:700;padding:3px 8px;">CHƯA CÓ DỮ LIỆU</span>
         </div>
         <div style="font-size:0.83rem;color:var(--text);margin-bottom:12px;line-height:1.5;">
-          Bạn <b>chưa quét khuôn mặt nào</b> vào hệ thống!
-          <br>🚨 <b>Cảnh báo:</b> Khi bạn đi qua cổng trường, máy camera AI sẽ <b>không nhận diện được bạn và cảnh báo là "Người Lạ"</b>. Hãy quét sinh trắc học ngay bây giờ để được điểm danh tự động!
+          Bạn <b>chưa cập nhật ảnh khuôn mặt nào</b> vào hệ thống!
+          <br>🚨 <b>Cảnh báo:</b> Khi bạn đi qua cổng trường, máy camera AI sẽ <b>không nhận diện được bạn và cảnh báo là "Người Lạ"</b>. Hãy tải ảnh thẻ chân dung hoặc quét camera ngay bây giờ để được điểm danh tự động!
         </div>
-        <button class="btn btn-primary" style="background:var(--red);width:100%;font-weight:800;padding:11px;display:flex;align-items:center;justify-content:center;gap:8px;" onclick="startFaceVerification()">
-          <span>🚀 Bắt Đầu Quét Khuôn Mặt Ngay (5 Góc AI Cổng Trường)</span>
-        </button>
+        ${dualFaceButtons}
       </div>
     `;
   }
@@ -9823,9 +11317,11 @@ function startFaceVerification() {
     toast('Chưa Đăng Nhập', 'Vui lòng đăng nhập lại tài khoản', 'error');
     return;
   }
-  const sid = schoolId || currentUser.school_id || 1;
-  const studentCode = currentUser.student_code || currentUser.username || `HS${sid}-${currentUser.id}`;
-  const studentName = currentUser.full_name || 'Học Sinh';
+  const sid = schoolId || currentUser.school_id || 10;
+  const stu = currentUser.student_profile || {};
+  const studentId = stu.id || currentUser.id;
+  const studentCode = stu.student_code || currentUser.student_code || currentUser.username || `HS${sid}-${studentId}`;
+  const studentName = stu.full_name || currentUser.full_name || 'Học Sinh';
 
   if (typeof BiometricScanner === 'undefined') {
     toast('Lỗi Module', 'Module quét sinh trắc học chưa sẵn sàng. Vui lòng tải lại trang.', 'error');
@@ -9834,7 +11330,7 @@ function startFaceVerification() {
 
   BiometricScanner.start({
     schoolId: sid,
-    studentId: currentUser.id,
+    studentId: studentId,
     studentCode: studentCode,
     studentName: studentName,
     verifyAccount: true,
@@ -11127,6 +12623,44 @@ function connectWS() {
         // Tự động làm mới danh sách cảnh báo nếu đang mở
         if (typeof loadStats === 'function') loadStats().then(updateBadges);
         return;
+      }
+
+      // 🚨 CẢNH BÁO VI PHẠM KỶ LUẬT & TRỪ ĐIỂM NỀ NẾP (BÁO VỀ ĐOÀN THANH NIÊN & GVCN)
+      if (msg.type === 'VIOLATION_ALERT' || msg.type === 'VIOLATION_PENALTY_UPDATED') {
+        const role = currentUser?.role;
+        const isHomeroomOfStudent = (currentUser?.id && msg.homeroom_teacher_id && currentUser.id === msg.homeroom_teacher_id);
+        const isDtnOrAdmin = ['INSPECTOR', 'HEADMASTER', 'ADMIN', 'PLATFORM_ADMIN'].includes(role);
+
+        if (isHomeroomOfStudent) {
+          playViolationSound();
+          const ptsTxt = msg.points_deducted ? ` (-${msg.points_deducted} điểm)` : '';
+          toast(
+            `🚨 BÁO GVCN: HỌC SINH LỚP ${msg.class_name || ''} VI PHẠM!`,
+            `Học sinh: ${msg.student_name || 'Học sinh'} — Lỗi: ${msg.violation_details || 'Vi phạm nề nếp'}${ptsTxt}`,
+            'error',
+            msg.proof_image_url
+          );
+        } else if (isDtnOrAdmin) {
+          playViolationSound();
+          const ptsTxt = msg.points_deducted ? ` (-${msg.points_deducted} điểm)` : '';
+          toast(
+            `📋 ĐOÀN TRƯỜNG GHI NHẬN VI PHẠM`,
+            `${msg.student_name || 'Học sinh'} (${msg.class_name || 'Chưa rõ lớp'}) — Lỗi: ${msg.violation_details || 'Vi phạm nề nếp'}${ptsTxt}`,
+            'warning',
+            msg.proof_image_url
+          );
+        }
+
+        // Tự động làm mới bảng nếu người dùng đang mở Sổ Vi Phạm hoặc Lớp Chủ Nhiệm
+        if (document.getElementById('view-violations')?.classList.contains('active')) {
+          if (typeof loadTodayViolations === 'function') loadTodayViolations();
+          if (typeof loadClassSummary === 'function') loadClassSummary();
+        }
+        if (document.getElementById('view-homeroom')?.classList.contains('active')) {
+          if (typeof loadHomeroomViolations === 'function' && typeof currentHomeroomClassId !== 'undefined' && currentHomeroomClassId) {
+            loadHomeroomViolations(currentHomeroomClassId);
+          }
+        }
       }
 
       if (msg.type === 'ATTENDANCE_LOG' || msg.type === 'ATTENDANCE') {

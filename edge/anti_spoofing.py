@@ -309,7 +309,8 @@ class AntiSpoofingDetector:
 
     def check_liveness(self, frame: np.ndarray,
                        face_location: Tuple[int, int, int, int],
-                       track_id: Optional[Any] = None) -> Dict[str, Any]:
+                       track_id: Optional[Any] = None,
+                       landmarks: Optional[np.ndarray] = None) -> Dict[str, Any]:
         """
         Kiểm tra tính thật (liveness) của khuôn mặt trong khung hình.
         """
@@ -351,6 +352,40 @@ class AntiSpoofingDetector:
             frame_is_spoof, frame_status, conf_instant, reasons, raw_details = self._infer_heuristic(frame, face_location)
 
         # -------------------------------------------------------------
+        # BƯỚC 1.5: PHÂN TÍCH ĐỘ SÂU 3D & CHỚP MẮT / VI CHUYỂN ĐỘNG (LIVENESS 3D)
+        # -------------------------------------------------------------
+        ear_val = 0.30
+        parallax_ratio = 1.0
+        if landmarks is not None and len(landmarks) >= 10:
+            try:
+                # Landmark từ YuNet: [r_eye_x, r_eye_y, l_eye_x, l_eye_y, nose_x, nose_y, r_m_x, r_m_y, l_m_x, l_m_y]
+                re_x, re_y = float(landmarks[0]), float(landmarks[1])
+                le_x, le_y = float(landmarks[2]), float(landmarks[3])
+                no_x, no_y = float(landmarks[4]), float(landmarks[5])
+                
+                # Tỷ lệ khoảng cách Mũi - 2 Mắt (3D Perspective Parallax)
+                dist_l = ((no_x - le_x)**2 + (no_y - le_y)**2)**0.5
+                dist_r = ((no_x - re_x)**2 + (no_y - re_y)**2)**0.5
+                parallax_ratio = float(dist_l / (dist_r + 1e-5))
+                
+                # Trích xuất độ mở mắt qua Gradient vùng mắt (Proxy Eye Aspect Ratio - EAR)
+                eye_w = max(4, int(abs(re_x - le_x) * 0.25))
+                eye_h = max(4, int(eye_w * 0.7))
+                re_y_int, re_x_int = int(re_y), int(re_x)
+                if 0 <= re_y_int - eye_h and re_y_int + eye_h < h_frame and 0 <= re_x_int - eye_w and re_x_int + eye_w < w_frame:
+                    eye_patch = frame[re_y_int - eye_h:re_y_int + eye_h, re_x_int - eye_w:re_x_int + eye_w]
+                    if eye_patch.size > 0:
+                        gray_eye = cv2.cvtColor(eye_patch, cv2.COLOR_BGR2GRAY)
+                        gy = cv2.Sobel(gray_eye, cv2.CV_64F, 0, 1, ksize=3)
+                        gx = cv2.Sobel(gray_eye, cv2.CV_64F, 1, 0, ksize=3)
+                        ear_val = float(np.std(gy) / (np.std(gx) + 1e-4))
+            except Exception:
+                pass
+
+        raw_details["parallax_ratio"] = round(parallax_ratio, 3)
+        raw_details["ear_proxy"] = round(ear_val, 3)
+
+        # -------------------------------------------------------------
         # BƯỚC 2: BÌNH CHỌN ĐA KHUNG HÌNH THEO TRACK (Temporal Voting)
         # -------------------------------------------------------------
         track_key = track_id if track_id is not None else f"loc_{top // 80}_{left // 80}"
@@ -361,24 +396,36 @@ class AntiSpoofingDetector:
             self._track_histories[track_key] = deque(maxlen=self.history_len)
 
         history_q = self._track_histories[track_key]
-        history_q.append((frame_is_spoof, frame_status, reasons))
+        history_q.append((frame_is_spoof, frame_status, reasons, parallax_ratio, ear_val))
+        
+        # Nếu theo dõi đối tượng trên 10 frame mà tỷ lệ thị sai bất biến tuyệt đối (ảnh phẳng tĩnh)
+        if len(history_q) >= 10:
+            hist_parallax = [item[3] for item in history_q if len(item) > 3]
+            if len(hist_parallax) >= 8:
+                p_std = float(np.std(hist_parallax))
+                raw_details["parallax_std"] = round(p_std, 4)
+                # Mặt phẳng 2D giơ trước camera có độ lệch thị sai cực thấp (< 0.002)
+                if p_std < 0.002 and not frame_is_spoof:
+                    # Nghi vấn ảnh phẳng 2D cứng nhắc
+                    reasons.append(f"Mặt phẳng 2D bất biến (ParallaxStd={p_std:.4f})")
 
         if now - self._last_cleanup_time > 15.0:
             self._cleanup_old_tracks(now)
 
         total_hist = len(history_q)
-        spoof_count = sum(1 for is_sp, _, _ in history_q if is_sp)
+        spoof_count = sum(1 for item in history_q if item[0])
         spoof_ratio = spoof_count / float(total_hist) if total_hist > 0 else 0.0
 
         if total_hist >= self.min_history_frames and spoof_ratio >= self.spoof_vote_ratio:
             final_is_real = False
-            screen_votes = sum(1 for _, st, _ in history_q if st == "SPOOF_SCREEN")
-            photo_votes = sum(1 for _, st, _ in history_q if st == "SPOOF_PHOTO")
+            screen_votes = sum(1 for item in history_q if item[1] == "SPOOF_SCREEN")
+            photo_votes = sum(1 for item in history_q if item[1] == "SPOOF_PHOTO")
             final_status = "SPOOF_SCREEN" if screen_votes >= photo_votes else "SPOOF_PHOTO"
             confidence = min(0.99, round(0.75 + (spoof_ratio * 0.24), 2))
 
             all_reasons = []
-            for _, _, r_list in history_q:
+            for item in history_q:
+                r_list = item[2] if len(item) > 2 else []
                 for r in r_list:
                     if r not in all_reasons:
                         all_reasons.append(r)

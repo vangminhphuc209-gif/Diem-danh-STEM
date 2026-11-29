@@ -91,8 +91,12 @@ export function Navbar({ user, onOpenLogin, onOpenRegister, onOpenSearchSchool, 
                 className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-2xl hover:bg-white/5 transition-all duration-150 group cursor-pointer"
               >
                 {/* Avatar circle */}
-                <div className={`w-8 h-8 rounded-full bg-gradient-to-br ${roleConf.color} flex items-center justify-center text-white text-xs font-extrabold shadow-md shrink-0`}>
-                  {getInitials(displayName)}
+                <div className={`w-8 h-8 rounded-full bg-gradient-to-br ${roleConf.color} flex items-center justify-center text-white text-xs font-extrabold shadow-md shrink-0 overflow-hidden`}>
+                  {user.avatar_url || user.face_photo_url ? (
+                    <img src={user.avatar_url || user.face_photo_url} alt="Avatar" className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                  ) : (
+                    getInitials(displayName)
+                  )}
                 </div>
                 {/* Name + Badge */}
                 <div className="hidden sm:flex flex-col items-start leading-none">
@@ -110,8 +114,12 @@ export function Navbar({ user, onOpenLogin, onOpenRegister, onOpenSearchSchool, 
                   {/* User info header */}
                   <div className="p-4 border-b border-white/10">
                     <div className="flex items-center gap-3">
-                      <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${roleConf.color} flex items-center justify-center text-white text-sm font-extrabold shrink-0`}>
-                        {getInitials(displayName)}
+                      <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${roleConf.color} flex items-center justify-center text-white text-sm font-extrabold shrink-0 overflow-hidden`}>
+                        {user.avatar_url || user.face_photo_url ? (
+                          <img src={user.avatar_url || user.face_photo_url} alt="Avatar" className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                        ) : (
+                          getInitials(displayName)
+                        )}
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-white truncate">{displayName}</p>

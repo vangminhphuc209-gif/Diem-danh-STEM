@@ -4,6 +4,7 @@ import { SchoolSearchModal } from './components/schools/SchoolSearchModal';
 import { LoginModal } from './features/auth/LoginModal';
 import { RegisterModal } from './features/auth/RegisterModal';
 import { ChangePasswordModal } from './features/auth/ChangePasswordModal';
+import { ForgotPasswordModal } from './features/auth/ForgotPasswordModal';
 import { SchoolFeed } from './features/feed/SchoolFeed';
 import { useAuth } from './hooks/useAuth';
 import { Button } from './components/common/Button';
@@ -15,6 +16,7 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
+  const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   return (
@@ -117,8 +119,21 @@ export default function App() {
           setIsLoginOpen(false);
           setIsRegisterOpen(true);
         }}
+        onForgotPassword={() => {
+          setIsLoginOpen(false);
+          setIsForgotPasswordOpen(true);
+        }}
         onNeedJoinSchool={() => {
           setIsSearchOpen(true);
+        }}
+      />
+
+      <ForgotPasswordModal
+        isOpen={isForgotPasswordOpen}
+        onClose={() => setIsForgotPasswordOpen(false)}
+        onSwitchToLogin={() => {
+          setIsForgotPasswordOpen(false);
+          setIsLoginOpen(true);
         }}
       />
 

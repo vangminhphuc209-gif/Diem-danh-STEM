@@ -83,10 +83,17 @@ class PersonDetector:
         self.use_face_fallback = use_face_fallback
 
         # ── Khởi tạo HOG ──
-        self.hog = cv2.HOGDescriptor()
-        self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-        if verbose:
-            print("[PersonDetector] HOG SVM người đã sẵn sàng.")
+        self.hog = None
+        if hasattr(cv2, 'HOGDescriptor'):
+            try:
+                self.hog = cv2.HOGDescriptor()
+                self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+                if verbose:
+                    print("[PersonDetector] HOG SVM người đã sẵn sàng.")
+            except Exception:
+                self.hog = None
+        if self.hog is None and verbose:
+            print("[PersonDetector] OpenCV HOG không khả dụng -> Dùng YuNet Face-based body estimation.")
 
         # ── Khởi tạo YuNet Face Detector (ưu tiên số 1 cho Face-based body estimation) ──
         self.yunet = None
@@ -190,6 +197,8 @@ class PersonDetector:
     def _detect_hog(self, frame: np.ndarray,
                     min_height: int) -> list[tuple]:
         """Chạy HOG detector và trả về danh sách (x,y,w,h) sau NMS."""
+        if self.hog is None:
+            return []
         # Scale nhỏ để tăng tốc
         h, w    = frame.shape[:2]
         small   = cv2.resize(frame, (int(w * DETECT_SCALE), int(h * DETECT_SCALE)))

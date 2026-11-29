@@ -273,3 +273,30 @@ async def platform_manual_cleanup(
     del_records = req.delete_records if req else None
     result = cleanup_old_attendance_data(retention_days=days, delete_records=del_records)
     return result
+
+
+@router.get("/maintenance/backups")
+async def platform_list_backups(current: dict = Depends(require_platform_admin)):
+    """Liệt kê tất cả các bản hot backup an toàn của hệ thống."""
+    from app.services.backup_service import DatabaseBackupService
+    return DatabaseBackupService.list_backups()
+
+
+@router.post("/maintenance/backup")
+async def platform_trigger_backup(
+    compress: bool = True,
+    current: dict = Depends(require_platform_admin)
+):
+    """Tạo bản Hot Backup trực tiếp cơ sở dữ liệu (không cần dừng server)."""
+    from app.services.backup_service import DatabaseBackupService
+    result = DatabaseBackupService.create_hot_backup(compress=compress)
+    if not result.get("success"):
+        raise HTTPException(500, detail=result.get("error", "Lỗi tạo bản sao lưu"))
+    return result
+
+
+@router.post("/maintenance/wal-checkpoint")
+async def platform_wal_checkpoint(current: dict = Depends(require_platform_admin)):
+    """Thu gọn tệp WAL, dồn trang nhớ về tệp DB chính."""
+    from app.services.backup_service import DatabaseBackupService
+    return DatabaseBackupService.checkpoint_wal()

@@ -9,8 +9,13 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  // Chỉ scan React app entry, bỏ qua các file HTML vanilla
+  optimizeDeps: {
+    entries: ['index.html'],
+  },
   server: {
     port: 5173,
+    host: '0.0.0.0',
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

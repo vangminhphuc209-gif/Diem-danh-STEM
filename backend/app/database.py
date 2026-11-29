@@ -23,12 +23,15 @@ def get_db():
     đa trường lớn. Set: DATABASE_URL=postgresql+asyncpg://user:pass@host/db
     """
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
+    conn = sqlite3.connect(str(DB_PATH), timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")       # Multi-reader / single-writer mode
-    conn.execute("PRAGMA busy_timeout=5000")      # Tránh lỗi "database is locked"
+    conn.execute("PRAGMA journal_mode=WAL")          # Multi-reader / single-writer mode
+    conn.execute("PRAGMA busy_timeout=10000")        # Chờ tối đa 10s tránh lock giờ cao điểm
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA synchronous=NORMAL")      # Tốc độ tốt hơn với WAL mode
+    conn.execute("PRAGMA synchronous=NORMAL")        # Tốc độ tốt hơn với WAL mode
+    conn.execute("PRAGMA cache_size=-64000")         # 64MB RAM Page Cache
+    conn.execute("PRAGMA temp_store=MEMORY")         # Bảng tạm xử lý trên RAM
+    conn.execute("PRAGMA mmap_size=268435456")       # 256MB Memory-mapped I/O
     return conn
 
 
@@ -212,6 +215,10 @@ def init_db():
         confidence_score    REAL DEFAULT 0.0,
         proof_image_url     TEXT,
         violation_details   TEXT,
+        points_deducted     INTEGER DEFAULT 0,
+        penalty_reason      TEXT,
+        handled_by          INTEGER REFERENCES users(id),
+        handled_at          TEXT,
         is_disputed         INTEGER DEFAULT 0,
         created_at          TEXT DEFAULT (datetime('now','localtime'))
     );
@@ -388,6 +395,10 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_post_likes      ON post_likes (post_id, user_id)",
         "CREATE INDEX IF NOT EXISTS idx_post_comments   ON post_comments (post_id, created_at ASC)",
         "CREATE INDEX IF NOT EXISTS idx_stu_parent_invite ON students (parent_invite_code)",
+        "CREATE INDEX IF NOT EXISTS idx_cam_school_secret ON camera_stations (school_id, secret_key)",
+        "CREATE INDEX IF NOT EXISTS idx_stu_school_qr ON students (school_id, qr_token)",
+        "CREATE INDEX IF NOT EXISTS idx_att_stu_date ON attendance_logs (school_id, student_id, date_only, direction)",
+        "CREATE INDEX IF NOT EXISTS idx_sec_alert_status ON security_alerts (school_id, date_only, status)",
     ]
     for stmt in index_statements:
         try:
@@ -405,7 +416,12 @@ def init_db():
         "ALTER TABLE biometric_consent_records ADD COLUMN consent_version TEXT DEFAULT '1.0'",
         "ALTER TABLE biometric_consent_records ADD COLUMN user_agent TEXT",
         "ALTER TABLE attendance_logs ADD COLUMN violation_details TEXT",
+        "ALTER TABLE attendance_logs ADD COLUMN late_minutes INTEGER DEFAULT 0",
         "ALTER TABLE attendance_logs ADD COLUMN direction TEXT DEFAULT 'IN'",
+        "ALTER TABLE attendance_logs ADD COLUMN points_deducted INTEGER DEFAULT 0",
+        "ALTER TABLE attendance_logs ADD COLUMN penalty_reason TEXT",
+        "ALTER TABLE attendance_logs ADD COLUMN handled_by INTEGER",
+        "ALTER TABLE attendance_logs ADD COLUMN handled_at TEXT",
         "ALTER TABLE camera_stations ADD COLUMN direction TEXT DEFAULT 'IN'",
         "ALTER TABLE posts ADD COLUMN class_id INTEGER REFERENCES classes(id)",
         "ALTER TABLE posts ADD COLUMN category TEXT DEFAULT 'DISCUSSION'",

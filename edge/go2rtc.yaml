@@ -14,13 +14,9 @@ webrtc:
     - stun:stun.l.google.com:19302
 
 ffmpeg:
-  bin: "/home/minhphuc/Diem-danh-STEM/edge/tools/bin/ffmpeg"
-  h264: "-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -b:v 2500k -maxrate 3000k -bufsize 6000k -g 30 -pix_fmt yuv420p"
+  bin: "ffmpeg"
+  h264: "-c:v libx264 -preset ultrafast -tune zerolatency -b:v 2000k -maxrate 2500k -bufsize 5000k -g 30 -pix_fmt yuv420p"
 
 streams:
-  cam_1173_ai:
+  cam_1189_ai:
     - ffmpeg:http://127.0.0.1:8081/stream#video=h264
-  cam_1173_raw:
-    - "rtsp://admin:VangMinhPhuc_01@172.20.10.6:554/live"
-  cam_1174_ai:
-    - ffmpeg:http://127.0.0.1:8082/stream#video=h264

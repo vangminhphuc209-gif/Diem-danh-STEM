@@ -61,12 +61,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[o for o in CORS_ORIGINS if o != "*"] if has_wildcard else CORS_ORIGINS,
     allow_origin_regex=(
-        r"https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|"
-        r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
-        r"192\.168\.\d{1,3}\.\d{1,3}|"
-        r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-        r".*\.trycloudflare\.com|.*\.ts\.net|.*edusams\.io\.vn)(:\d+)?$"
-    ) if (has_wildcard or APP_DEBUG) else None,
+        r"https?://.*" if (has_wildcard or APP_DEBUG) else None
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -126,6 +122,37 @@ if ASSETS_DIR.exists():
     app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="shared_assets")
 
 SERVE_DIR = DIST_DIR if (DIST_DIR.exists() and (DIST_DIR / "index.html").exists()) else FRONTEND_DIR
+
+@app.get("/health")
+async def health_check_alias():
+    return {
+        "status": "alive",
+        "service": APP_TITLE,
+        "version": APP_VERSION,
+        "mode": "development" if APP_DEBUG else "production",
+    }
+
+@app.get("/config.js")
+async def serve_config_js():
+    cfg = FRONTEND_DIR / "config.js"
+    if cfg.exists():
+        return FileResponse(cfg, media_type="application/javascript")
+    raise HTTPException(404, "config.js not found")
+
+@app.get("/sw.js")
+async def serve_sw_js():
+    sw = FRONTEND_DIR / "sw.js"
+    if sw.exists():
+        return FileResponse(sw, media_type="application/javascript")
+    raise HTTPException(404, "sw.js not found")
+
+@app.get("/manifest.json")
+@app.get("/manifest.webmanifest")
+async def serve_manifest():
+    m = FRONTEND_DIR / "manifest.json"
+    if m.exists():
+        return FileResponse(m, media_type="application/manifest+json")
+    raise HTTPException(404, "manifest not found")
 
 @app.get("/")
 @app.get("/index.html")

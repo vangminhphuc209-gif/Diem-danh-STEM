@@ -2,29 +2,35 @@
  * frontend-web/config.js — Frontend Configuration
  * Import file này trước mọi script khác trong HTML.
  *
- * Development: Backend chạy port 8000, Frontend chạy port 5173
- * Production:  Cùng domain (Nginx proxy /api/* → backend)
+ * Tự động nhận diện mạng Localhost và mạng LAN/Wi-Fi để các máy tính,
+ * điện thoại khác có thể truy cập mượt mà.
  */
 
 const isDevFrontendPort = ['5173', '3000'].includes(window.location.port);
-const isLocalHostname = ['localhost', '127.0.0.1', '0.0.0.0'].includes(window.location.hostname);
-const isLanHostname = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
-// Chỉ khi chạy Frontend độc lập (Vite port 5173/3000) mới cần gọi tường minh sang port 8000
-const isSeparateDevServer = isDevFrontendPort && (isLocalHostname || isLanHostname);
+const isCapacitor = typeof window.Capacitor !== 'undefined' || window.location.protocol === 'capacitor:';
+const customApiBase = localStorage.getItem('stem_api_base');
+
+function getApiBase() {
+  if (customApiBase) return customApiBase;
+  if (isCapacitor) return 'http://172.20.10.3:8000';
+  if (isDevFrontendPort) return `http://${window.location.hostname}:8000`;
+  return '';
+}
+
+function getWsBase() {
+  const api = getApiBase();
+  if (api.startsWith('http')) {
+    return api.replace(/^http/, 'ws');
+  }
+  return `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+}
 
 const STEM_CONFIG = {
-  // Development (Vite): Gọi sang Backend FastAPI port 8000
-  // All-in-one / Production: Gọi relative ('') do FastAPI hoặc Nginx phục vụ trực tiếp
-  API_BASE: isSeparateDevServer
-    ? `http://${window.location.hostname}:8000`
-    : '',
-
-  WS_BASE: isSeparateDevServer
-    ? `ws://${window.location.hostname}:8000`
-    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`,
-
+  // Tự động nhận diện Android App, Vite Dev, hoặc Backend All-in-One
+  API_BASE: getApiBase(),
+  WS_BASE: getWsBase(),
   APP_NAME: 'Điểm Danh STEM',
-  APP_VERSION: '1.0.0',
+  APP_VERSION: '2.0.0',
 };
 
 // Helper: gọi API với đúng base URL

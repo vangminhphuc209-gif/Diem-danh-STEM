@@ -24,6 +24,17 @@ export const authService = {
       new_password: newPassword,
     }),
 
+  requestForgotPasswordOtp: (identity, school_id = null) =>
+    api.post('/api/v1/auth/forgot-password/request-otp', { identity, school_id }),
+
+  resetPasswordWithOtp: (identity, otp_code, new_password, school_id = null) =>
+    api.post('/api/v1/auth/forgot-password/reset', {
+      identity,
+      otp_code,
+      new_password,
+      school_id,
+    }),
+
   logout: () => {
     localStorage.removeItem('stem_auth_token');
     localStorage.removeItem('stem_refresh_token');

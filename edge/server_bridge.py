@@ -200,8 +200,24 @@ class ServerBridge:
                         success_ids.append(item["id"])
                         if proof_offline_path and os.path.isfile(proof_offline_path):
                             cleaned_files.append(proof_offline_path)
+            except urllib.error.HTTPError as he:
+                # Nếu gặp mã lỗi 4xx (400, 401, 403, 404 - trạm cũ bị xóa hoặc secret sai) -> loại bỏ khỏi hàng đợi tránh tắc nghẽn
+                if he.code in (400, 401, 403, 404) or int(item.get("retry_count", 0)) >= 5:
+                    success_ids.append(item["id"])
+                    if proof_offline_path and os.path.isfile(proof_offline_path):
+                        cleaned_files.append(proof_offline_path)
+                else:
+                    try:
+                        with self._db_lock:
+                            conn = sqlite3.connect(OFFLINE_DB_PATH)
+                            conn.execute("UPDATE edge_pending_sync SET retry_count = retry_count + 1 WHERE id=?", (item["id"],))
+                            conn.commit()
+                            conn.close()
+                    except Exception:
+                        pass
+                    break
             except Exception as e:
-                # Gặp lỗi -> dừng đợt flush này, thử lại ở chu kỳ sau
+                # Gặp lỗi mạng -> dừng đợt flush này, thử lại ở chu kỳ sau
                 try:
                     with self._db_lock:
                         conn = sqlite3.connect(OFFLINE_DB_PATH)

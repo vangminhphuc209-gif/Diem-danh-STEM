@@ -32,6 +32,9 @@ class FaceEnrollPayload(BaseModel):
     right_image_b64: Optional[str] = None  # Angle 2: Right turn
     tilt_image_b64:  Optional[str] = None  # Angle 3: Tilt up / smile
 
+class StudentAvatarPayload(BaseModel):
+    image_b64: str
+
 class UpdateFaceApproval(BaseModel):
     status: str   # APPROVED | REJECTED
     note:   Optional[str] = None
@@ -190,6 +193,20 @@ async def get_student_by_code(school_id: int, student_code: str, current: dict =
         conn.close()
 
 
+@router.get("/embeddings")
+async def get_student_embeddings(
+    school_id: int,
+    current: dict = Depends(get_current_user)
+):
+    """
+    Lấy danh sách Vector Embeddings 128-D của học sinh toàn trường.
+    Hỗ trợ Web Dashboard & Trạm Edge chạy Offline-First mà không cần truyền ảnh gốc.
+    """
+    _check_scope(school_id, current)
+    from app.services.vector_service import VectorEmbeddingService
+    return VectorEmbeddingService.get_school_embeddings(school_id)
+
+
 @router.get("/{student_id}")
 async def get_student(school_id: int, student_id: int, current: dict = Depends(get_current_user)):
     _check_scope(school_id, current)
@@ -259,6 +276,40 @@ async def create_student(school_id: int, req: CreateStudent, current: dict = Dep
         conn.close()
 
 
+
+@router.post("/me/face-enroll")
+async def enroll_my_faceid(
+    school_id: int,
+    payload: FaceEnrollPayload,
+    current: dict = Depends(require_role("STUDENT"))
+):
+    """
+    Dành riêng cho học sinh tự cập nhật khuôn mặt từ tài khoản cá nhân.
+    Tự động truy xuất hồ sơ học sinh tương ứng với tài khoản đang đăng nhập.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        curr_uid = current.get("user_id") or current.get("id")
+        student = conn.execute(
+            "SELECT id FROM students WHERE user_id=? AND school_id=? AND is_deleted=0",
+            (curr_uid, school_id)
+        ).fetchone()
+        if not student and current.get("student_code"):
+            student = conn.execute(
+                "SELECT id FROM students WHERE student_code=? AND school_id=? AND is_deleted=0",
+                (current["student_code"], school_id)
+            ).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy hồ sơ học sinh liên kết với tài khoản này.")
+        
+        student_id = student["id"]
+    finally:
+        conn.close()
+
+    return await enroll_student_faceid(school_id=school_id, student_id=student_id, payload=payload, current=current)
+
+
 @router.post("/{student_id}/face-enroll")
 async def enroll_student_faceid(
     school_id: int,
@@ -267,9 +318,10 @@ async def enroll_student_faceid(
     current: dict = Depends(get_current_user)
 ):
     """
-    Apple FaceID-style Guided Autocapture:
-    Saves multi-angle pictures under the student's unique Student Code (<student_code>.jpg)
+    Apple FaceID-style Guided Autocapture & Direct Portrait Upload:
+    Saves multi-angle / portrait pictures under the student's unique Student Code (<student_code>.jpg)
     Stores both on Backend and Edge camera directories for instant recognition.
+    Synchronizes sample records and updates user verification badge.
     """
     _check_scope(school_id, current)
     conn = get_db()
@@ -278,6 +330,12 @@ async def enroll_student_faceid(
         if not student:
             raise HTTPException(404, "Không tìm thấy học sinh.")
         
+        # Kiểm tra quyền: nếu là học sinh thì chỉ được cập nhật cho tài khoản của chính mình
+        if current.get("role") == "STUDENT":
+            curr_uid = current.get("user_id") or current.get("id")
+            if student["user_id"] != curr_uid:
+                raise HTTPException(403, "Bạn chỉ có thể cập nhật khuôn mặt cho tài khoản của chính mình.")
+
         student_code = re.sub(r"[^a-zA-Z0-9_-]", "", student["student_code"])
         if not student_code:
             raise HTTPException(400, "Mã học sinh không hợp lệ.")
@@ -286,6 +344,22 @@ async def enroll_student_faceid(
         face_filename = f"{student_code}.jpg"
         backend_face_path = UPLOAD_DIR / "faces" / face_filename
         _save_b64_image(payload.front_image_b64, backend_face_path)
+
+        # Lưu mẫu sample_0_center vào thư mục school_id/student_code
+        sample_dir = UPLOAD_DIR / "faces" / str(school_id) / student_code
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        center_sample_path = sample_dir / "sample_0_center.jpg"
+        try:
+            shutil.copy2(str(backend_face_path), str(center_sample_path))
+        except Exception as e:
+            log.warning(f"Could not copy sample_0_center: {e}")
+
+        # Cập nhật bản ghi mẫu khuôn mặt CENTER trong student_face_samples
+        conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=0", (student_id, school_id))
+        conn.execute("""
+            INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+            VALUES (?, ?, 0, 'CENTER', 0.0, 0.0, ?, 1.0, datetime('now','localtime'))
+        """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_0_center.jpg"))
 
         # 2. Copy to Edge faces directory if running on the same host
         from app.config import BASE_DIR
@@ -302,6 +376,17 @@ async def enroll_student_faceid(
         if payload.left_image_b64:
             left_backend = UPLOAD_DIR / "faces" / f"{student_code}_left.jpg"
             _save_b64_image(payload.left_image_b64, left_backend)
+            left_sample_path = sample_dir / "sample_1_left.jpg"
+            try:
+                shutil.copy2(str(left_backend), str(left_sample_path))
+            except Exception:
+                pass
+            conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=1", (student_id, school_id))
+            conn.execute("""
+                INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+                VALUES (?, ?, 1, 'LEFT', -20.0, 0.0, ?, 1.0, datetime('now','localtime'))
+            """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_1_left.jpg"))
+
             if has_edge:
                 try:
                     shutil.copy2(str(left_backend), str(edge_face_dir / f"{student_code}_left.jpg"))
@@ -311,6 +396,17 @@ async def enroll_student_faceid(
         if payload.right_image_b64:
             right_backend = UPLOAD_DIR / "faces" / f"{student_code}_right.jpg"
             _save_b64_image(payload.right_image_b64, right_backend)
+            right_sample_path = sample_dir / "sample_2_right.jpg"
+            try:
+                shutil.copy2(str(right_backend), str(right_sample_path))
+            except Exception:
+                pass
+            conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=2", (student_id, school_id))
+            conn.execute("""
+                INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+                VALUES (?, ?, 2, 'RIGHT', 20.0, 0.0, ?, 1.0, datetime('now','localtime'))
+            """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_2_right.jpg"))
+
             if has_edge:
                 try:
                     shutil.copy2(str(right_backend), str(edge_face_dir / f"{student_code}_right.jpg"))
@@ -320,6 +416,17 @@ async def enroll_student_faceid(
         if payload.tilt_image_b64:
             tilt_backend = UPLOAD_DIR / "faces" / f"{student_code}_tilt.jpg"
             _save_b64_image(payload.tilt_image_b64, tilt_backend)
+            tilt_sample_path = sample_dir / "sample_3_tilt.jpg"
+            try:
+                shutil.copy2(str(tilt_backend), str(tilt_sample_path))
+            except Exception:
+                pass
+            conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=3", (student_id, school_id))
+            conn.execute("""
+                INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+                VALUES (?, ?, 3, 'TILT', 0.0, 15.0, ?, 1.0, datetime('now','localtime'))
+            """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_3_tilt.jpg"))
+
             if has_edge:
                 try:
                     shutil.copy2(str(tilt_backend), str(edge_face_dir / f"{student_code}_tilt.jpg"))
@@ -341,11 +448,26 @@ async def enroll_student_faceid(
             "UPDATE students SET face_photo_url=?, face_approved='APPROVED', updated_at=datetime('now','localtime') WHERE id=?",
             (face_url, student_id)
         )
+
+        # Cập nhật avatar và tích xanh trong bảng users của học sinh
+        target_uid = student["user_id"] or (current.get("user_id") or current.get("id") if current.get("role") == "STUDENT" else None)
+        if target_uid:
+            conn.execute("""
+                UPDATE users
+                SET avatar_url=?,
+                    verified_status='VERIFIED',
+                    verification_method='FACE_SCAN',
+                    verification_doc_url=?,
+                    verification_note='Cập nhật khuôn mặt FaceID thành công',
+                    verified_at=datetime('now','localtime')
+                WHERE id=?
+            """, (face_url, face_url, target_uid))
+
         conn.commit()
 
         return {
             "status": "success",
-            "message": f"FaceID của học sinh '{student['full_name']}' ({student_code}) đã thu thập và lưu trữ thành công!",
+            "message": f"Khuôn mặt FaceID của học sinh '{student['full_name']}' ({student_code}) đã được cập nhật và đồng bộ thành công!",
             "student_code": student_code,
             "face_photo_url": face_url,
             "face_approved": "APPROVED",
@@ -353,6 +475,92 @@ async def enroll_student_faceid(
                 f"/uploads/faces/{face_filename}",
                 f"edge/data/faces/{face_filename}"
             ]
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/{student_id}/avatar")
+async def update_student_avatar(
+    school_id: int,
+    student_id: int,
+    payload: StudentAvatarPayload,
+    current: dict = Depends(get_current_user)
+):
+    """
+    Cập nhật trực tiếp ảnh đại diện / ảnh thẻ cho học sinh:
+    Học sinh tự cập nhật cho chính mình, hoặc Giáo viên / BGH / Admin cập nhật cho học sinh.
+    Đồng bộ ảnh sang FaceID, student_face_samples, bảng users và máy camera Edge.
+    """
+    _check_scope(school_id, current)
+    conn = get_db()
+    try:
+        student = conn.execute("SELECT * FROM students WHERE id=? AND school_id=?", (student_id, school_id)).fetchone()
+        if not student:
+            raise HTTPException(404, "Không tìm thấy học sinh.")
+
+        if current.get("role") == "STUDENT":
+            curr_uid = current.get("user_id") or current.get("id")
+            if student["user_id"] != curr_uid:
+                raise HTTPException(403, "Bạn chỉ có thể cập nhật ảnh cho tài khoản của chính mình.")
+
+        student_code = re.sub(r"[^a-zA-Z0-9_-]", "", student["student_code"])
+        face_filename = f"{student_code}.jpg"
+        backend_face_path = UPLOAD_DIR / "faces" / face_filename
+        _save_b64_image(payload.image_b64, backend_face_path)
+
+        # Lưu mẫu sample_0_center
+        sample_dir = UPLOAD_DIR / "faces" / str(school_id) / student_code
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        center_sample_path = sample_dir / "sample_0_center.jpg"
+        try:
+            shutil.copy2(str(backend_face_path), str(center_sample_path))
+        except Exception as e:
+            log.warning(f"Could not copy sample_0_center: {e}")
+
+        conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=0", (student_id, school_id))
+        conn.execute("""
+            INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+            VALUES (?, ?, 0, 'CENTER', 0.0, 0.0, ?, 1.0, datetime('now','localtime'))
+        """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_0_center.jpg"))
+
+        from app.config import BASE_DIR
+        edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+        if edge_face_dir.parent.exists():
+            edge_face_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(str(backend_face_path), str(edge_face_dir / face_filename))
+                cache_npz = edge_face_dir.parent / "faces_embeddings.npz"
+                if cache_npz.exists():
+                    cache_npz.unlink()
+            except Exception as e:
+                log.warning(f"Could not copy face photo to edge dir: {e}")
+
+        face_url = f"/uploads/faces/{face_filename}"
+        conn.execute(
+            "UPDATE students SET face_photo_url=?, face_approved='APPROVED', updated_at=datetime('now','localtime') WHERE id=?",
+            (face_url, student_id)
+        )
+
+        target_uid = student["user_id"] or (current.get("user_id") or current.get("id") if current.get("role") == "STUDENT" else None)
+        if target_uid:
+            conn.execute("""
+                UPDATE users
+                SET avatar_url=?,
+                    verified_status='VERIFIED',
+                    verification_method='FACE_SCAN',
+                    verification_doc_url=?,
+                    verification_note='Cập nhật khuôn mặt FaceID thành công',
+                    verified_at=datetime('now','localtime')
+                WHERE id=?
+            """, (face_url, face_url, target_uid))
+
+        conn.commit()
+        return {
+            "status": "success",
+            "message": f"Ảnh đại diện của học sinh '{student['full_name']}' ({student_code}) đã được cập nhật thành công!",
+            "avatar_url": face_url,
+            "face_photo_url": face_url
         }
     finally:
         conn.close()
@@ -496,6 +704,7 @@ async def assign_parent_to_student(
         conn.close()
 
 
+
 @router.delete("/{student_id}/unlink-parent/{parent_user_id}")
 async def unlink_parent_from_student(
     school_id: int,
@@ -596,6 +805,7 @@ async def get_my_parent_invite_code(school_id: int, current: dict = Depends(requ
         conn.close()
 
 
+
 @router.post("/me/rotate-parent-invite-code")
 async def rotate_my_parent_invite_code(school_id: int, current: dict = Depends(require_role("STUDENT"))):
     """Học sinh chủ động đổi mã mời phụ huynh mới (để hủy mã cũ)."""
@@ -622,6 +832,7 @@ async def rotate_my_parent_invite_code(school_id: int, current: dict = Depends(r
         }
     finally:
         conn.close()
+
 
 
 @router.post("/{student_id}/rotate-parent-invite-code")
@@ -652,4 +863,5 @@ async def rotate_student_parent_invite_code(
         }
     finally:
         conn.close()
+
 

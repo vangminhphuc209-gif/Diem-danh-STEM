@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Điểm Danh STEM</string>
+    <string name="title_activity_main">Điểm Danh STEM</string>
+    <string name="package_name">vn.stemapp.attendance</string>
+    <string name="custom_url_scheme">vn.stemapp.attendance</string>
+</resources>

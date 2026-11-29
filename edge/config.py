@@ -75,16 +75,16 @@ VIOLATION_PATH = os.path.join(BASE_DIR, "data", "violations")
 #   "FACE_ONLY"        : Chỉ dùng khuôn mặt sinh trắc học FaceID
 #   "2FACTOR_QR_FACE"  : Bắt buộc quét thẻ QR trước khi quét mặt
 ATTENDANCE_MODE        = "AUTO"
-MIN_FACE_SIZE          = 45     # Kích thước tối thiểu (px) để nhận diện (từ 55 -> 45: đứng xa 3-4m vẫn bắt nét)
+MIN_FACE_SIZE          = 26     # [v6.2 Zero Blind-Spot] Kích thước tối thiểu (px) để nhận diện (từ 45 -> 26: bắt nét từ xa 4-5m và góc biên)
 ANTI_SPOOF_ENABLE      = True   # Bật/tắt phát hiện gian lận liveness
 STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
 
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
-YUNET_SCORE_THRESHOLD  = 0.65   # Nguong phat hien mat YuNet (0.5-0.8)
-YUNET_NMS_THRESHOLD    = 0.3    # NMS threshold YuNet
+YUNET_SCORE_THRESHOLD  = 0.40   # [v6.2 Zero Blind-Spot] Nguong phat hien mat YuNet (0.40: quet goc nghieng 30°-60°, cui dau, quay ngang)
+YUNET_NMS_THRESHOLD    = 0.38   # [v6.2 Zero Blind-Spot] NMS threshold YuNet chong triet tieu hoc sinh di canh nhau
 SFACE_COSINE_THRESHOLD = 0.42   # Nguong so khop SFace Cosine (từ 0.48 -> 0.42: giảm tối đa bị nhận nhầm người lạ khi đổi ánh sáng)
 FACE_TOP2_MARGIN       = 0.08   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
-FACE_CONFIRM_FRAMES    = 3      # So frame lien tiep xac nhan danh tinh truoc khi commit diem danh (~0.1s - 0.15s, cực nhạy)
+FACE_CONFIRM_FRAMES    = 2      # [v6.2 Zero Blind-Spot] So frame lien tiep xac nhan danh tinh (2 frame ~ 0.06s: sieu nhay, bat tron khoanh khac)
 FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
 VIOLATION_COOLDOWN     = 30     # Cooldown ghi vi pham (giay, da toi uu tu 60s)
 CAPTURE_COOLDOWN       = 20     # Cooldown chup anh (giay, da toi uu tu 30s)
@@ -140,7 +140,7 @@ MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung t
 # ── MJPEG Preview Stream Server ----------------------------------------------
 # Bat/tat tinh nang stream giao dien da xu ly ve thiet bi camera
 STREAM_ENABLE   = True
-STREAM_PORT     = 8080      # Cong HTTP; thiet bi camera mo: http://<IP_may_tinh>:8080
+STREAM_PORT     = 8081      # Cong HTTP stream mac dinh cho Camera 1 (8081)
 STREAM_QUALITY  = 45        # Chat luong JPEG (0-100); 45 la toi uu sieu toc cho mang Cloudflare Tunnel ma van rat net
 STREAM_FPS      = 30        # FPS stream chuan 30 FPS thoi gian thuc sieu muot
 
@@ -171,6 +171,30 @@ if os.path.isfile(_conf_file):
         print(f"[CONFIG] Không thể đọc file cấu hình {_conf_file}: {_e}")
 
 _cam_sec = _pi_cfg["camera"] if "camera" in _pi_cfg else {}
+
+# Tự động nạp cấu hình mới nhất từ database địa phương nếu có
+_db_stem_path = os.path.join(BASE_DIR, "..", "backend", "data", "stem_platform.db")
+if os.path.isfile(_db_stem_path):
+    try:
+        import sqlite3
+        _c_stem = sqlite3.connect(_db_stem_path)
+        _r_stem = _c_stem.execute(
+            "SELECT id, school_id, name, location, stream_type, stream_url, secret_key, uniform_check "
+            "FROM camera_stations WHERE (status != 'DISABLED' OR status IS NULL) "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        _c_stem.close()
+        if _r_stem:
+            _cam_sec["camera_id"] = str(_r_stem[0])
+            _cam_sec["school_id"] = str(_r_stem[1])
+            if _r_stem[2]: _cam_sec["camera_name"] = str(_r_stem[2])
+            if _r_stem[3]: _cam_sec["location"] = str(_r_stem[3])
+            if _r_stem[4]: _cam_sec["stream_type"] = str(_r_stem[4])
+            if _r_stem[5]: _cam_sec["stream_url"] = str(_r_stem[5])
+            if _r_stem[6]: _cam_sec["secret_key"] = str(_r_stem[6])
+            if _r_stem[7] is not None: _cam_sec["uniform_check"] = "true" if _r_stem[7] else "false"
+    except Exception:
+        pass
 
 def _clean_val(v, default=""):
     val = v if v is not None else default

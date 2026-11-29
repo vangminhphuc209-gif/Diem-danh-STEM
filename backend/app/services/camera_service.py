@@ -5,6 +5,7 @@ Tách biệt toàn bộ logic nghiệp vụ, xử lý cơ sở dữ liệu và �
 import os
 import json
 import secrets
+import time
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ EDGE_DATA_DIR = _PROJ_ROOT / "edge" / "data"
 
 class CameraService:
     """Xử lý toàn bộ logic nghiệp vụ, database và đồng bộ file của Trạm Camera."""
+    _last_ping_cache: Dict[int, float] = {}
 
     @staticmethod
     def list_cameras(school_id: int) -> List[Dict[str, Any]]:
@@ -29,7 +31,7 @@ class CameraService:
         conn = get_db()
         try:
             rows = conn.execute(
-                """SELECT id, camera_num, name, location, stream_type, stream_url, uniform_check, direction, status, last_ping_at, created_at, public_stream_url, tailscale_enabled 
+                """SELECT id, camera_num, name, location, stream_type, stream_url, uniform_check, occlusion_check, direction, status, last_ping_at, created_at, public_stream_url, tailscale_enabled 
                    FROM camera_stations WHERE school_id=? ORDER BY camera_num ASC, id ASC""",
                 (school_id,)
             ).fetchall()
@@ -271,12 +273,17 @@ class CameraService:
             if secret_key and row["secret_key"] != secret_key:
                 raise HTTPException(403, "Secret key không khớp.")
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute(
-                "UPDATE camera_stations SET status='ONLINE', last_ping_at=? WHERE id=?",
-                (now_str, camera_id)
-            )
-            conn.commit()
+            now_ts = time.time()
+            last_ts = CameraService._last_ping_cache.get(camera_id, 0)
+            # Giảm tải ghi đĩa SQLite: chỉ ghi DB mỗi 15 giây thay vì mỗi 3 giây
+            if now_ts - last_ts >= 15:
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                conn.execute(
+                    "UPDATE camera_stations SET status='ONLINE', last_ping_at=? WHERE id=?",
+                    (now_str, camera_id)
+                )
+                conn.commit()
+                CameraService._last_ping_cache[camera_id] = now_ts
 
             return {
                 "status": "ok",
@@ -312,7 +319,8 @@ class CameraService:
             """, (school_id,)).fetchall()
             stus = [dict(r) for r in rows]
 
-            # Đính kèm danh sách ảnh mẫu đa góc (nếu có)
+            # Đính kèm danh sách ảnh mẫu đa góc (chỉ đính kèm nếu file thực sự tồn tại trên đĩa)
+            from app.config import UPLOAD_DIR
             sample_rows = conn.execute("""
                 SELECT student_id, angle_type, image_url
                 FROM student_face_samples
@@ -322,11 +330,21 @@ class CameraService:
             samples_by_sid = {}
             for sr in sample_rows:
                 sid = sr["student_id"]
+                img_url = sr["image_url"] or ""
+                if img_url.startswith("/uploads/"):
+                    rel_p = img_url[len("/uploads/"):]
+                    if not (UPLOAD_DIR / rel_p).exists():
+                        continue
                 samples_by_sid.setdefault(sid, []).append({
                     "angle_type": sr["angle_type"],
-                    "image_url": sr["image_url"]
+                    "image_url": img_url
                 })
             for stu in stus:
+                fp_url = stu.get("face_photo_url") or ""
+                if fp_url.startswith("/uploads/"):
+                    rel_p = fp_url[len("/uploads/"):]
+                    if not (UPLOAD_DIR / rel_p).exists():
+                        stu["face_photo_url"] = None
                 stu["samples"] = samples_by_sid.get(stu["id"], [])
             return stus
         finally:

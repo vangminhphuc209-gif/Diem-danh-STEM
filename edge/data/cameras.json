@@ -1,32 +1,19 @@
 {
   "school_id": 10,
-  "updated_at": "2026-09-19 09:49:50",
+  "updated_at": "2026-11-24 18:35:36",
   "cameras": [
     {
-      "id": 1173,
+      "id": 1189,
       "school_id": 10,
       "camera_num": 1,
       "name": "Camera 1",
       "location": "Cổng 1",
-      "stream_type": "RTSP",
-      "stream_url": "rtsp://admin:VangMinhPhuc_01@172.20.10.6:554/live",
-      "secret_key": "1TGEiS520B2aleplHw4Tk1dmsyvOWNVc",
+      "stream_type": "WEBCAM",
+      "stream_url": "0",
+      "secret_key": "AubR3WzLOEOtzPN_lhQb8--NPKsmGoAc",
       "uniform_check": true,
       "status": "ONLINE",
       "stream_port": 8081
-    },
-    {
-      "id": 1174,
-      "school_id": 10,
-      "camera_num": 2,
-      "name": "Camera 2",
-      "location": "Cổng 2",
-      "stream_type": "WEBCAM",
-      "stream_url": "0",
-      "secret_key": "L17wyFkaiJ4GGVfvdGmCkmRT2LwCyaFB",
-      "uniform_check": true,
-      "status": "ONLINE",
-      "stream_port": 8082
     }
   ]
 }

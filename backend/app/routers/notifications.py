@@ -75,6 +75,64 @@ async def get_notifications(current: dict = Depends(get_current_user)):
                     "createdAt": now_str
                 })
 
+            # Báo về cho GVCN học sinh lớp mình bị trừ điểm / vi phạm hôm nay
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            teacher_violations = conn.execute("""
+                SELECT a.id, s.full_name, s.student_code, c.name as class_name,
+                       a.violation_details, a.points_deducted, a.timestamp
+                FROM attendance_logs a
+                JOIN students s ON a.student_id = s.id
+                JOIN classes c ON s.class_id = c.id
+                WHERE a.school_id=? AND a.date_only=? AND c.homeroom_teacher_id=?
+                  AND (
+                      a.status = 'LATE'
+                      OR a.uniform_status = 'VIOLATION'
+                      OR a.points_deducted > 0
+                      OR (a.violation_details IS NOT NULL AND a.violation_details != '')
+                  )
+                ORDER BY a.id DESC LIMIT 5
+            """, (school_id, today_str, user_id)).fetchall()
+
+            for tv in teacher_violations:
+                time_str = tv["timestamp"][11:16] if len(tv["timestamp"]) >= 16 else tv["timestamp"]
+                pts_txt = f" (bị trừ {tv['points_deducted']} điểm)" if tv["points_deducted"] else ""
+                notifications.append({
+                    "id": 1000 + tv["id"],
+                    "title": f"⚠️ Vi phạm nề nếp: {tv['full_name']} ({tv['class_name']})",
+                    "content": f"Lúc {time_str}: {tv['violation_details'] or 'Vi phạm quy định'}{pts_txt}.",
+                    "category": "DISCIPLINE",
+                    "isRead": False,
+                    "createdAt": now_str
+                })
+
+        # 2.1 Báo về cho Đoàn Thanh Niên & Giám Thị (Tổng hợp số điểm bị trừ của từng lớp)
+        if school_id and role in ("INSPECTOR", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN"):
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            dtn_stats = conn.execute("""
+                SELECT COUNT(a.id) as total_viol,
+                       SUM(COALESCE(a.points_deducted, 0)) as total_pts,
+                       COUNT(DISTINCT s.class_id) as class_count
+                FROM attendance_logs a
+                JOIN students s ON a.student_id = s.id
+                WHERE a.school_id=? AND a.date_only=?
+                  AND (
+                      a.status = 'LATE'
+                      OR a.uniform_status = 'VIOLATION'
+                      OR a.points_deducted > 0
+                      OR (a.violation_details IS NOT NULL AND a.violation_details != '')
+                  )
+            """, (school_id, today_str)).fetchone()
+
+            if dtn_stats and dtn_stats["total_viol"] > 0:
+                notifications.append({
+                    "id": 999,
+                    "title": "📋 Báo Cáo Đoàn Thanh Niên / Giám Thị Hôm Nay",
+                    "content": f"Hôm nay ghi nhận {dtn_stats['total_viol']} lượt vi phạm tại {dtn_stats['class_count']} lớp. Tổng số điểm bị trừ: -{dtn_stats['total_pts'] or 0} điểm.",
+                    "category": "DISCIPLINE",
+                    "isRead": False,
+                    "createdAt": now_str
+                })
+
         # 3. Cảnh Báo An Ninh Cổng Trường (Phát Hiện Người Lạ & Camera Bị Che Khuất)
         if school_id and role in ("HEADMASTER", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR", "TEACHER"):
             try:

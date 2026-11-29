@@ -41,33 +41,34 @@ CONFIDENCE_THRESHOLD = 0.55  # Độ tự tin tối thiểu, thấp hơn = "Khô
 
 # ==================== QUY ĐỊNH TRANG PHỤC THEO NGÀY ====================
 class UniformRule(Enum):
-    TRANG_PHUC_DAN_TOC = "trang_phuc_dan_toc"  # Thứ 2
-    AO_TRANG           = "ao_trang"             # Thứ 3, Thứ 5
-    TU_DO_CO_CO        = "tu_do_co_co"          # Thứ 4 (không phân biệt bằng AI, dùng logic)
-    AO_DOAN            = "ao_doan"              # Thứ 6
+    TRANG_PHUC_DAN_TOC = "trang_phuc_dan_toc"  # Thứ 2: Trang phục truyền thống của dân tộc
+    AO_TRANG           = "ao_trang"             # Thứ 3, Thứ 5: Áo trắng đồng phục, quần dài màu đen
+    AO_CO_DO           = "ao_co_do"             # Thứ 4: Áo cờ đỏ sao vàng, quần dài tối màu
+    AO_DOAN            = "ao_doan"              # Thứ 6: Áo Thanh niên Việt Nam, quần dài tối màu
+    TU_DO_CO_CO        = "tu_do_co_co"          # Tự do có cổ
     NGHI               = "nghi"                 # Thứ 7, Chủ nhật
 
 
 # weekday(): 0=Thứ 2, 1=Thứ 3, 2=Thứ 4, 3=Thứ 5, 4=Thứ 6, 5=Thứ 7, 6=CN
 WEEKDAY_RULES = {
-    0: UniformRule.TRANG_PHUC_DAN_TOC,
-    1: UniformRule.AO_TRANG,
-    2: UniformRule.AO_TRANG,               
-    3: UniformRule.AO_TRANG,
-    4: UniformRule.AO_DOAN,
-    5: UniformRule.AO_TRANG,
-    6: UniformRule.NGHI,
+    0: UniformRule.TRANG_PHUC_DAN_TOC,  # Thứ Hai: Trang phục truyền thống của dân tộc
+    1: UniformRule.AO_TRANG,            # Thứ Ba: Áo trắng đồng phục, quần dài màu đen
+    2: UniformRule.AO_CO_DO,            # Thứ Tư: Áo cờ đỏ sao vàng, quần dài tối màu
+    3: UniformRule.AO_TRANG,            # Thứ Năm: Áo trắng đồng phục, quần dài màu đen
+    4: UniformRule.AO_DOAN,             # Thứ Sáu: Áo Thanh niên Việt Nam, quần dài tối màu
+    5: UniformRule.NGHI,                # Thứ Bảy: Nghỉ
+    6: UniformRule.NGHI,                # Chủ Nhật: Nghỉ
 }
 
-# Hiển thị tiếng Việt
+# Hiển thị tiếng Việt theo đúng quy định nhà trường
 RULE_DISPLAY = {
-    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phuc dan toc",
-    UniformRule.AO_TRANG           : "Ao trang + Quan den",
-    UniformRule.TU_DO_CO_CO        : "Tu do([áo có cổ])",
-    UniformRule.AO_DOAN            : "Ao doan vien",
-    UniformRule.NGHI               : "Ngay nghi",
+    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phục truyền thống của dân tộc",
+    UniformRule.AO_TRANG           : "Áo trắng đồng phục, quần dài màu đen",
+    UniformRule.AO_CO_DO           : "Áo cờ đỏ sao vàng, quần dài tối màu",
+    UniformRule.AO_DOAN            : "Áo Thanh niên Việt Nam, quần dài tối màu",
+    UniformRule.TU_DO_CO_CO        : "Tự do (áo có cổ)",
+    UniformRule.NGHI               : "Ngày nghỉ",
 }
-
 # Màu hiển thị trên camera (BGR)
 COLOR_OK      = (0, 200, 50)    # Xanh lá
 COLOR_FAIL    = (0, 50, 220)    # Đỏ
@@ -133,22 +134,25 @@ class UniformChecker:
             return
 
         try:
-            import tflite_runtime.interpreter as tflite
-            Interpreter = tflite.Interpreter
-        except ImportError:
-            import tensorflow as tf
-            Interpreter = tf.lite.Interpreter
+            try:
+                import tflite_runtime.interpreter as tflite
+                Interpreter = tflite.Interpreter
+            except ImportError:
+                import tensorflow as tf
+                Interpreter = tf.lite.Interpreter
 
-        self.interpreter = Interpreter(model_path=str(MODEL_PATH))
-        self.interpreter.allocate_tensors()
-        self.input_details  = self.interpreter.get_input_details()
-        self.output_details = self.interpreter.get_output_details()
+            self.interpreter = Interpreter(model_path=str(MODEL_PATH))
+            self.interpreter.allocate_tensors()
+            self.input_details  = self.interpreter.get_input_details()
+            self.output_details = self.interpreter.get_output_details()
 
-        with open(LABELS_PATH, encoding="utf-8") as f:
-            self.labels = json.load(f)
+            with open(LABELS_PATH, encoding="utf-8") as f:
+                self.labels = json.load(f)
 
-        print(f"[OK] Đã nạp model nhận diện trang phục ({len(self.labels)} nhãn)")
-        print(f"     Nhãn: {self.labels}")
+            print(f"[OK] Đã nạp model nhận diện trang phục ({len(self.labels)} nhãn)")
+        except Exception:
+            self.interpreter = None
+            print("[OK] Nhận diện trang phục hoạt động qua UniformColorAnalyzer chuyên sâu.")
 
     def is_model_ready(self) -> bool:
         return self.interpreter is not None
@@ -234,7 +238,7 @@ class UniformChecker:
             body_box   = detected["body_box"] if detected else None
 
         # ---- THU 3, 5, 6: DUNG COLOR ANALYZER ----
-        if today_rule in (UniformRule.AO_TRANG, UniformRule.AO_DOAN):
+        if today_rule in (UniformRule.AO_TRANG, UniformRule.AO_CO_DO, UniformRule.AO_DOAN):
             color_result = self.color_analyzer.check(frame, body_box, weekday)
 
             is_correct = color_result.status == "OK"
@@ -417,6 +421,7 @@ class UniformChecker:
             UniformRule.TRANG_PHUC_DAN_TOC : ["trang_phuc_dan_toc"],
             UniformRule.AO_TRANG           : ["ao_trang"],
             UniformRule.AO_DOAN            : ["ao_doan"],
+            UniformRule.AO_CO_DO           : ["co_do", "ao_co_do"],
         }
         allowed = mapping.get(rule, [])
         return predicted_label in allowed

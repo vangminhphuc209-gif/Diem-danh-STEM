@@ -340,15 +340,17 @@ async def upload_biometric_samples(
                 target_uid = stu_row["user_id"]
 
         if target_uid:
+            avatar_path = best_center_url or f"/uploads/faces/{student_code}.jpg"
             conn.execute("""
                 UPDATE users
-                SET verified_status='VERIFIED',
+                SET avatar_url=?,
+                    verified_status='VERIFIED',
                     verification_method='FACE_SCAN',
                     verification_doc_url=?,
                     verification_note='Xác minh sinh trắc học khuôn mặt FaceID thành công',
                     verified_at=datetime('now','localtime')
                 WHERE id=?
-            """, (best_center_url or f"/uploads/faces/{student_code}.jpg", target_uid))
+            """, (avatar_path, avatar_path, target_uid))
 
         # 6. Ghi nhật ký Consent (Nghị định 13/2023/NĐ-CP)
         client_ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (

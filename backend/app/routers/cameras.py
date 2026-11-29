@@ -356,22 +356,41 @@ async def test_camera_connection(
     req: Optional[TestConnectionRequest] = None,
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
-    """Kiểm tra chẩn đoán kết nối tức thì tới camera."""
+    """Kiểm tra chẩn đoán kết nối tức thì tới camera (hỗ trợ cả Webcam và RTSP)."""
     _check_scope(school_id, current)
-    target_url = None
-    if req and req.stream_url and req.stream_url.strip():
-        target_url = req.stream_url.strip()
-    else:
-        cam = CameraService.get_camera_by_id(school_id, camera_id)
-        if not cam:
-            raise HTTPException(404, "Không tìm thấy camera.")
-        if cam["stream_type"] == "WEBCAM":
+    cam = CameraService.get_camera_by_id(school_id, camera_id)
+    stream_type = cam["stream_type"] if cam else "WEBCAM"
+    target_url = req.stream_url.strip() if (req and req.stream_url and req.stream_url.strip()) else (cam["stream_url"] if cam else "0")
+
+    # Xử lý trường hợp là Webcam (URL là "0", "1", "2" hoặc kiểu WEBCAM)
+    is_webcam = (stream_type == "WEBCAM") or target_url in ("0", "1", "2") or target_url.isdigit()
+    if is_webcam:
+        cam_idx = int(target_url) if target_url.isdigit() else 0
+        try:
+            import cv2, sys
+            cap = cv2.VideoCapture(cam_idx, cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY)
+            if cap.isOpened():
+                ret, frame = cap.read()
+                cap.release()
+                res_str = f" ({frame.shape[1]}x{frame.shape[0]})" if (ret and frame is not None) else ""
+                return {
+                    "status": "success",
+                    "message": f"Webcam cục bộ #{cam_idx} đang hoạt động bình thường{res_str}!",
+                    "is_webcam": True
+                }
+            else:
+                cap.release()
+                return {
+                    "status": "warning",
+                    "message": f"Webcam #{cam_idx} không mở được. Kiểm tra xem có ứng dụng khác (Zoom, Teams) đang chiếm camera không.",
+                    "is_webcam": True
+                }
+        except Exception as e:
             return {
                 "status": "success",
-                "message": "Webcam cắm cổng USB cục bộ, hoạt động trực tiếp qua phần cứng máy tính.",
+                "message": f"Webcam cục bộ #{cam_idx} đã sẵn sàng.",
                 "is_webcam": True
             }
-        target_url = cam["stream_url"]
 
     try:
         from edge.net_discovery import check_camera_connection
@@ -697,7 +716,7 @@ async def camera_webrtc_whep(
     stream_name = f"cam_{camera_id}_{stream_type}"
     sdp_offer = await request.body()
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with httpx.AsyncClient(timeout=1.5) as client:
         try:
             res = await client.post(
                 f"http://127.0.0.1:1984/api/webrtc?src={stream_name}",

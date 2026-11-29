@@ -9,7 +9,8 @@ POST /api/v1/auth/verify/submit-id-card
 GET  /api/v1/auth/verify/pending-list
 POST /api/v1/auth/verify/approve
 """
-import json, secrets, logging
+import json, secrets, logging, base64, shutil, re
+from pathlib import Path
 from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException, Depends, Header, Request, Response
 from pydantic import BaseModel
@@ -22,7 +23,7 @@ from app.core.security import (
     create_access_token_with_jti, create_refresh_token
 )
 from app.core.deps import get_current_user, get_current_user_optional, require_role
-from app.config import OTP_EXPIRE_MINUTES, OTP_LENGTH, OTP_DEV_MODE
+from app.config import OTP_EXPIRE_MINUTES, OTP_LENGTH, OTP_DEV_MODE, UPLOAD_DIR, BASE_DIR, MAX_UPLOAD_MB
 from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.code_generator import generate_role_code, get_role_prefix
 
@@ -76,6 +77,22 @@ class ApproveVerification(BaseModel):
     user_id:  int
     status:   str             # VERIFIED | REJECTED
     note:     Optional[str] = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    identity:   str           # username, phone, or email
+    school_id:  Optional[int] = None
+
+
+class ResetPasswordWithOtpRequest(BaseModel):
+    identity:      str
+    otp_code:      str
+    new_password:  str
+    school_id:     Optional[int] = None
+
+
+class AvatarUploadRequest(BaseModel):
+    image_b64: str
 
 
 # ─────────────────────────────────────────────────
@@ -504,6 +521,8 @@ async def me(current: dict = Depends(get_current_user)):
                     user_dict["student_profile"] = stu_data
                     user_dict["face_samples_count"] = stu_data.get("face_samples_count", 0)
                     user_dict["face_photo_url"] = stu_data.get("face_photo_url")
+                    if not user_dict.get("avatar_url") and stu_data.get("face_photo_url"):
+                        user_dict["avatar_url"] = stu_data.get("face_photo_url")
             elif user_dict.get("role") == "TEACHER":
                 hr_class = conn.execute("""
                     SELECT id, name, grade_level FROM classes
@@ -522,6 +541,111 @@ async def me(current: dict = Depends(get_current_user)):
                     user_dict["class_name"] = None
 
         return {"status": "success", "user": user_dict}
+    finally:
+        conn.close()
+
+
+@router.post("/me/avatar")
+async def update_my_avatar(req: AvatarUploadRequest, current: dict = Depends(get_current_user)):
+    """
+    Cập nhật ảnh đại diện cá nhân cho bất kỳ tài khoản nào (Admin, Giáo viên, Học sinh, Phụ huynh).
+    Nếu là tài khoản học sinh, tự động đồng bộ ảnh vào hệ thống nhận diện FaceID và máy camera Edge.
+    """
+    if not req.image_b64:
+        raise HTTPException(422, "Thiếu dữ liệu ảnh đại diện.")
+
+    raw_b64 = req.image_b64
+    if "," in raw_b64:
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        data = base64.b64decode(raw_b64)
+    except Exception:
+        raise HTTPException(422, "Dữ liệu ảnh base64 không hợp lệ.")
+
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"Ảnh vượt quá kích thước cho phép ({MAX_UPLOAD_MB}MB).")
+
+    # Magic byte check: JPEG, PNG, WEBP
+    if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"RIFF")):
+        raise HTTPException(422, "Định dạng ảnh không được hỗ trợ (chỉ nhận JPEG, PNG, WEBP).")
+
+    uid = current.get("user_id") or current.get("id")
+    sch_id = current.get("school_id") or 10
+    role = current.get("role")
+
+    # 1. Lưu ảnh vào uploads/avatars/user_{uid}.jpg
+    avatar_dir = UPLOAD_DIR / "avatars"
+    avatar_dir.mkdir(parents=True, exist_ok=True)
+    avatar_path = avatar_dir / f"user_{uid}.jpg"
+    with open(avatar_path, "wb") as f:
+        f.write(data)
+
+    avatar_rel_url = f"/uploads/avatars/user_{uid}.jpg"
+
+    conn = get_db()
+    try:
+        # Cập nhật avatar_url trong bảng users
+        conn.execute("UPDATE users SET avatar_url=?, updated_at=datetime('now','localtime') WHERE id=?", (avatar_rel_url, uid))
+
+        # 2. Nếu là học sinh, cập nhật luôn sang bảng students và camera edge
+        stu = None
+        if role == "STUDENT":
+            stu = conn.execute("SELECT * FROM students WHERE user_id=? OR (student_code=? AND school_id=?)", (uid, current.get("student_code"), sch_id)).fetchone()
+        elif current.get("student_code"):
+            stu = conn.execute("SELECT * FROM students WHERE student_code=? AND school_id=?", (current.get("student_code"), sch_id)).fetchone()
+
+        if stu:
+            s_code = re.sub(r"[^a-zA-Z0-9_-]", "", stu["student_code"])
+            # Lưu bản sao vào uploads/faces/{student_code}.jpg
+            face_dir = UPLOAD_DIR / "faces"
+            face_dir.mkdir(parents=True, exist_ok=True)
+            face_path = face_dir / f"{s_code}.jpg"
+            shutil.copy2(str(avatar_path), str(face_path))
+
+            # Lưu vào sample_0_center
+            sample_dir = face_dir / str(sch_id) / s_code
+            sample_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(avatar_path), str(sample_dir / "sample_0_center.jpg"))
+
+            # Cập nhật bảng students
+            conn.execute(
+                "UPDATE students SET face_photo_url=?, face_approved='APPROVED', updated_at=datetime('now','localtime') WHERE id=?",
+                (avatar_rel_url, stu["id"])
+            )
+
+            # Cập nhật bảng student_face_samples (CENTER)
+            conn.execute("DELETE FROM student_face_samples WHERE student_id=? AND school_id=? AND sample_index=0", (stu["id"], sch_id))
+            conn.execute("""
+                INSERT INTO student_face_samples (student_id, school_id, sample_index, angle_type, yaw_angle, pitch_angle, image_url, quality_score, created_at)
+                VALUES (?, ?, 0, 'CENTER', 0.0, 0.0, ?, 1.0, datetime('now','localtime'))
+            """, (stu["id"], sch_id, f"/uploads/faces/{sch_id}/{s_code}/sample_0_center.jpg"))
+
+            # Cập nhật trạng thái xác minh Tích Xanh cho user
+            conn.execute("""
+                UPDATE users SET verified_status='VERIFIED', verification_method='FACE_SCAN',
+                       verification_doc_url=?, verification_note='Cập nhật ảnh khuôn mặt hồ sơ thành công',
+                       verified_at=datetime('now','localtime')
+                WHERE id=?
+            """, (avatar_rel_url, uid))
+
+            # Đồng bộ sang edge/data/faces nếu có
+            edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+            if edge_face_dir.parent.exists():
+                edge_face_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(str(avatar_path), str(edge_face_dir / f"{s_code}.jpg"))
+                    cache_npz = edge_face_dir.parent / "faces_embeddings.npz"
+                    if cache_npz.exists():
+                        cache_npz.unlink()
+                except Exception as ex:
+                    log.warning(f"Could not sync avatar to edge: {ex}")
+
+        conn.commit()
+        return {
+            "status": "success",
+            "message": "Cập nhật ảnh đại diện hồ sơ thành công!",
+            "avatar_url": avatar_rel_url
+        }
     finally:
         conn.close()
 
@@ -936,5 +1060,290 @@ async def admin_reset_password(
         return {"status": "success", "message": f"Đã đặt lại mật khẩu cho {user['full_name']} thành công."}
     finally:
         conn.close()
+
+
+# ─────────────────────────────────────────────────
+# FORGOT PASSWORD (OTP BASED RESET)
+# ─────────────────────────────────────────────────
+def _mask_target(text: str) -> str:
+    """Mask email/phone/username for privacy (e.g. 098***035, th***@gmail.com)"""
+    if not text:
+        return "***"
+    text = text.strip()
+    if "@" in text:
+        parts = text.split("@", 1)
+        name, domain = parts[0], parts[1]
+        if len(name) <= 2:
+            masked_name = name[0] + "***"
+        else:
+            masked_name = name[:2] + "***" + name[-1]
+        return f"{masked_name}@{domain}"
+    if text.isdigit() and len(text) >= 8:
+        return text[:3] + "****" + text[-3:]
+    if len(text) <= 3:
+        return text[0] + "***"
+    return text[:2] + "***" + text[-2:]
+
+
+def _normalize_phone_vn(val: str) -> str:
+    """Chuẩn hóa số điện thoại Việt Nam (loại bỏ dấu cách, chuyển +84 / 84 thành 0)."""
+    import re
+    cleaned = re.sub(r"[\s\-\.\(\)]", "", str(val or "").strip())
+    if cleaned.startswith("+84"):
+        cleaned = "0" + cleaned[3:]
+    elif cleaned.startswith("84") and len(cleaned) >= 11:
+        cleaned = "0" + cleaned[2:]
+    return cleaned
+
+
+@router.post("/forgot-password/request-otp")
+async def forgot_password_request_otp(req: ForgotPasswordRequest, request: Request):
+    """
+    Gửi mã OTP xác thực phục hồi mật khẩu qua Số điện thoại đăng ký (hoặc Email/Tên đăng nhập).
+    Chỉ cần nhập số điện thoại đăng nhập là hệ thống tự động tìm tài khoản và gửi mã OTP về điện thoại.
+    """
+    identity_clean = req.identity.strip()
+    if not identity_clean:
+        raise HTTPException(400, "Vui lòng nhập Số điện thoại hoặc Tên đăng nhập.")
+
+    check_rate_limit(f"forgot_pwd_req:{get_client_ip(request)}:{identity_clean.lower()}", max_calls=5, window_seconds=300)
+
+    conn = get_db()
+    try:
+        identity_lower = identity_clean.lower()
+        phone_norm = _normalize_phone_vn(identity_clean)
+        user_row = None
+        is_platform_admin = False
+
+        # 1. Kiểm tra tài khoản Platform Admin
+        if identity_lower in ("admin", "admin@stemapp.vn"):
+            admin_row = conn.execute(
+                "SELECT * FROM platform_admins WHERE email='admin@stemapp.vn' OR email=?",
+                (identity_clean,)
+            ).fetchone()
+            if admin_row:
+                is_platform_admin = True
+                user_row = dict(admin_row)
+                target_contact = user_row.get("phone") or user_row.get("email") or "admin@stemapp.vn"
+                admin_u = conn.execute("SELECT id, school_id FROM users WHERE username='admin'").fetchone()
+                if admin_u:
+                    user_id = admin_u["id"]
+                    target_school_id = admin_u["school_id"] or 10
+                else:
+                    user_id = None
+                    sch = conn.execute("SELECT id FROM schools ORDER BY id ASC LIMIT 1").fetchone()
+                    target_school_id = sch["id"] if sch else 10
+            else:
+                u = conn.execute("SELECT * FROM users WHERE username='admin'").fetchone()
+                if u:
+                    user_row = dict(u)
+                    target_contact = user_row.get("phone") or user_row.get("email") or "admin@stemapp.vn"
+                    user_id = user_row["id"]
+                    target_school_id = user_row.get("school_id") or 10
+
+        # 2. Tìm người dùng trong users (theo phone, phone_norm, username, email)
+        if not user_row:
+            query = """
+                SELECT * FROM users
+                WHERE status='ACTIVE' AND (phone=? OR phone=? OR username=? OR email=?)
+            """
+            params = [identity_clean, phone_norm, identity_clean, identity_clean]
+            if req.school_id:
+                query += " AND school_id=?"
+                params.append(req.school_id)
+
+            candidates = conn.execute(query, tuple(params)).fetchall()
+
+            if not candidates:
+                # Tìm lại toàn hệ thống bỏ qua school_id
+                candidates = conn.execute("""
+                    SELECT * FROM users
+                    WHERE status='ACTIVE' AND (phone=? OR phone=? OR username=? OR email=?)
+                """, (identity_clean, phone_norm, identity_clean, identity_clean)).fetchall()
+
+            # Nếu chưa thấy, tìm trong bảng students (dành cho học sinh/phụ huynh tra cứu theo SĐT phụ huynh)
+            if not candidates:
+                stu = conn.execute("""
+                    SELECT s.user_id FROM students s
+                    WHERE (s.parent_phone=? OR s.parent_phone=? OR s.student_code=?)
+                      AND s.is_deleted=0 AND s.user_id IS NOT NULL
+                    LIMIT 1
+                """, (identity_clean, phone_norm, identity_clean)).fetchone()
+                if stu and stu["user_id"]:
+                    stu_user = conn.execute("SELECT * FROM users WHERE id=? AND status='ACTIVE'", (stu["user_id"],)).fetchone()
+                    if stu_user:
+                        candidates = [stu_user]
+
+            if not candidates:
+                raise HTTPException(404, "Không tìm thấy tài khoản nào liên kết với số điện thoại này. Vui lòng kiểm tra lại.")
+
+            user_row = dict(candidates[0])
+            user_id = user_row["id"]
+            target_school_id = user_row.get("school_id")
+            if not target_school_id:
+                first_sch = conn.execute("SELECT id FROM schools ORDER BY id ASC LIMIT 1").fetchone()
+                target_school_id = first_sch["id"] if first_sch else 10
+
+            target_contact = user_row.get("phone") or phone_norm or user_row.get("email") or user_row.get("username")
+
+        # 3. Tạo mã OTP ngẫu nhiên 6 chữ số
+        otp_code = "".join([str(secrets.randbelow(10)) for _ in range(OTP_LENGTH)])
+        expires = (datetime.now() + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
+
+        # Lưu vào verification_otps (ghi cả phone_norm và identity để tra cứu thuận tiện)
+        conn.execute("""
+            INSERT INTO verification_otps (user_id, school_id, target, otp_code, otp_type, expires_at)
+            VALUES (?, ?, ?, ?, 'FORGOT_PASSWORD', ?)
+        """, (user_id, target_school_id, phone_norm, otp_code, expires))
+        conn.commit()
+
+        masked = _mask_target(target_contact)
+        response_data = {
+            "status": "success",
+            "message": f"Mã xác thực OTP đã được gửi về số điện thoại {masked}. Có hiệu lực trong {OTP_EXPIRE_MINUTES} phút.",
+            "target_masked": masked,
+            "school_id": target_school_id,
+            "identity": identity_clean,
+            "phone": target_contact
+        }
+
+        # Trong chế độ phát triển (DEV_MODE), trả về dev_otp để người dùng thử nghiệm nhanh
+        if OTP_DEV_MODE:
+            response_data["dev_otp"] = otp_code
+
+        log.info(f"[FORGOT-PASSWORD] OTP {otp_code} generated for phone/identity: {identity_clean} (User ID: {user_id})")
+        return response_data
+    finally:
+        conn.close()
+
+
+@router.post("/forgot-password/reset")
+async def forgot_password_reset(req: ResetPasswordWithOtpRequest, request: Request):
+    """Xác thực mã OTP và đặt lại mật khẩu mới cho tài khoản."""
+    identity_clean = req.identity.strip()
+    otp_clean = req.otp_code.strip()
+    new_password = req.new_password.strip()
+
+    if not identity_clean or not otp_clean:
+        raise HTTPException(400, "Vui lòng nhập đầy đủ số điện thoại và mã OTP.")
+
+    if len(new_password) < 6:
+        raise HTTPException(400, "Mật khẩu mới phải có tối thiểu 6 ký tự.")
+
+    check_rate_limit(f"forgot_pwd_reset:{get_client_ip(request)}", max_calls=10, window_seconds=300)
+
+    conn = get_db()
+    try:
+        identity_lower = identity_clean.lower()
+        phone_norm = _normalize_phone_vn(identity_clean)
+        user_row = None
+        is_platform_admin = False
+
+        if identity_lower in ("admin", "admin@stemapp.vn"):
+            admin_row = conn.execute(
+                "SELECT * FROM platform_admins WHERE email='admin@stemapp.vn' OR email=?",
+                (identity_clean,)
+            ).fetchone()
+            if admin_row:
+                is_platform_admin = True
+                user_row = dict(admin_row)
+            else:
+                u = conn.execute("SELECT * FROM users WHERE username='admin'").fetchone()
+                if u:
+                    user_row = dict(u)
+
+        if not user_row:
+            query = """
+                SELECT * FROM users
+                WHERE status='ACTIVE' AND (phone=? OR phone=? OR username=? OR email=?)
+            """
+            params = [identity_clean, phone_norm, identity_clean, identity_clean]
+            if req.school_id:
+                query += " AND school_id=?"
+                params.append(req.school_id)
+
+            candidates = conn.execute(query, tuple(params)).fetchall()
+            if not candidates:
+                candidates = conn.execute("""
+                    SELECT * FROM users
+                    WHERE status='ACTIVE' AND (phone=? OR phone=? OR username=? OR email=?)
+                """, (identity_clean, phone_norm, identity_clean, identity_clean)).fetchall()
+
+            if not candidates:
+                stu = conn.execute("""
+                    SELECT s.user_id FROM students s
+                    WHERE (s.parent_phone=? OR s.parent_phone=? OR s.student_code=?)
+                      AND s.is_deleted=0 AND s.user_id IS NOT NULL
+                    LIMIT 1
+                """, (identity_clean, phone_norm, identity_clean)).fetchone()
+                if stu and stu["user_id"]:
+                    stu_user = conn.execute("SELECT * FROM users WHERE id=? AND status='ACTIVE'", (stu["user_id"],)).fetchone()
+                    if stu_user:
+                        candidates = [stu_user]
+
+            if not candidates:
+                raise HTTPException(404, "Không tìm thấy tài khoản người dùng.")
+
+            user_row = dict(candidates[0])
+
+        user_id = user_row["id"]
+
+        # Kiểm tra OTP hợp lệ và chưa sử dụng
+        now = datetime.now().isoformat()
+        otp_row = conn.execute("""
+            SELECT * FROM verification_otps
+            WHERE (user_id=? OR target=? OR target=? OR target=?)
+              AND otp_type='FORGOT_PASSWORD'
+              AND otp_code=?
+              AND expires_at > ?
+              AND used_at IS NULL
+            ORDER BY id DESC LIMIT 1
+        """, (user_id, identity_lower, identity_clean, phone_norm, otp_clean, now)).fetchone()
+
+        if not otp_row:
+            raise HTTPException(400, "Mã OTP không chính xác hoặc đã hết hạn. Vui lòng lấy mã mới.")
+
+        # Hash mật khẩu mới an toàn bằng PBKDF2 salt
+        new_salt = generate_salt()
+        new_hash = hash_password(new_password, new_salt)
+
+        if is_platform_admin:
+            conn.execute(
+                "UPDATE platform_admins SET password_hash=?, salt=? WHERE email='admin@stemapp.vn' OR id=?",
+                (new_hash, new_salt, user_id)
+            )
+            conn.execute(
+                "UPDATE users SET password_hash=?, salt=? WHERE username='admin'",
+                (new_hash, new_salt)
+            )
+        else:
+            conn.execute("""
+                UPDATE users SET
+                    password_hash=?,
+                    salt=?,
+                    updated_at=datetime('now','localtime')
+                WHERE id=?
+            """, (new_hash, new_salt, user_id))
+
+        # Đánh dấu OTP đã sử dụng
+        conn.execute("UPDATE verification_otps SET used_at=? WHERE id=?", (now, otp_row["id"]))
+
+        # Hủy toàn bộ refresh token cũ để buộc đăng nhập lại
+        conn.execute("""
+            UPDATE user_refresh_tokens
+            SET revoked_at=datetime('now','localtime')
+            WHERE user_id=? AND revoked_at IS NULL
+        """, (user_id,))
+
+        conn.commit()
+        log.info(f"[FORGOT-PASSWORD] Password reset successful for user {user_row.get('username', identity_clean)} (ID: {user_id})")
+
+        return {
+            "status": "success",
+            "message": "Đặt lại mật khẩu thành công! Bạn có thể sử dụng mật khẩu mới để đăng nhập."
+        }
+    finally:
+        conn.close()
+
 
 

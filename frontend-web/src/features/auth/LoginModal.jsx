@@ -4,7 +4,7 @@ import { Button } from '../../components/common/Button';
 import { authService } from '../../services/authService';
 import { Eye, EyeOff, AlertCircle, CheckCircle2, Lock, User } from 'lucide-react';
 
-export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister, onNeedJoinSchool }) {
+export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister, onNeedJoinSchool, onForgotPassword }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -151,6 +151,14 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
             <label htmlFor="login-password" className="block text-xs font-semibold text-gray-200">
               Mật khẩu <span className="text-rose-400">*</span>
             </label>
+            <button
+              type="button"
+              onClick={onForgotPassword}
+              className="text-xs text-blue-400 hover:text-blue-300 font-medium hover:underline transition"
+              disabled={loading || !!successToast}
+            >
+              Quên mật khẩu?
+            </button>
           </div>
           <div className="relative">
             <input
