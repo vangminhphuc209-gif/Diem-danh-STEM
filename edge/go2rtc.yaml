@@ -18,5 +18,11 @@ ffmpeg:
   h264: "-c:v libx264 -preset ultrafast -tune zerolatency -b:v 2000k -maxrate 2500k -bufsize 5000k -g 30 -pix_fmt yuv420p"
 
 streams:
-  cam_1189_ai:
+  cam_1191_ai:
     - ffmpeg:http://127.0.0.1:8081/stream#video=h264
+  cam_1191_raw:
+    - "rtsp://admin:123456@192.168.1.50:554/live"
+  cam_1192_ai:
+    - ffmpeg:http://127.0.0.1:8082/stream#video=h264
+  cam_1192_raw:
+    - "rtsp://admin:123456@192.168.1.50:554/live"
