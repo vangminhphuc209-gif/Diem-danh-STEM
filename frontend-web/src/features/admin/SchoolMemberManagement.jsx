@@ -57,6 +57,15 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
   const [activeView, setActiveView] = useState('MEMBERS'); // MEMBERS | UNUSED
   const [unusedUsers, setUnusedUsers] = useState([]);
   const [unusedLoading, setUnusedLoading] = useState(false);
+
+  // Admin Delete-All & Grade 10 Account Table State
+  const [deleteAllLoading, setDeleteAllLoading] = useState(false);
+  const [gradeModalOpen, setGradeModalOpen] = useState(false);
+  const [gradeLoading, setGradeLoading] = useState(false);
+  const [gradeAccounts, setGradeAccounts] = useState([]);
+  const [gradeSummary, setGradeSummary] = useState(null);
+  const [resetExistingGradePw, setResetExistingGradePw] = useState(false);
+  const [gradeError, setGradeError] = useState('');
   const [unusedFilters, setUnusedFilters] = useState({
     inactive_days: 90,
     never_logged_in_only: false,
@@ -202,6 +211,69 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
     } finally {
       setBulkDeleteLoading(false);
     }
+  };
+
+  const handleDeleteAllAccounts = async () => {
+    if (!isAdmin) return;
+    const confirmText = window.prompt(
+      'CẢNH BÁO: Thao tác này sẽ XÓA VĨNH VIỄN toàn bộ tài khoản thành viên (Giáo viên, Giám thị, Phụ huynh, Học sinh, Hiệu trưởng) trong trường này (chỉ giữ lại tài khoản Admin).\n\nNhập "XOA TAT CA" để xác nhận:'
+    );
+    if (confirmText !== 'XOA TAT CA') return;
+
+    setDeleteAllLoading(true);
+    try {
+      const res = await userService.deleteAllSchoolUsers(schoolId, 'ALL');
+      window.alert(res?.message || `Đã xóa ${res?.deleted_count || 0} tài khoản.`);
+      fetchUsers();
+      if (activeView === 'UNUSED') fetchUnusedUsers();
+    } catch (err) {
+      window.alert(err?.message || err?.detail || 'Lỗi khi xóa toàn bộ tài khoản.');
+    } finally {
+      setDeleteAllLoading(false);
+    }
+  };
+
+  const handleGenerateGrade10Accounts = async (resetPw = resetExistingGradePw) => {
+    setGradeModalOpen(true);
+    setGradeLoading(true);
+    setGradeError('');
+    try {
+      const res = await userService.generateGradeAccounts(schoolId, {
+        grade_level: 10,
+        reset_existing_passwords: resetPw,
+      });
+      setGradeAccounts(res?.accounts || []);
+      setGradeSummary(res || null);
+      fetchUsers();
+    } catch (err) {
+      setGradeError(err?.message || err?.detail || 'Không thể tạo bảng tài khoản học sinh lớp 10.');
+    } finally {
+      setGradeLoading(false);
+    }
+  };
+
+  const handleExportGradeCsv = () => {
+    if (!gradeAccounts.length) return;
+    const header = ['STT', 'Ma HS', 'Ho Ten', 'Lop', 'Ten Dang Nhap', 'Mat Khau', 'Trang Thai'];
+    const rows = gradeAccounts.map((a) => [
+      a.stt,
+      a.student_code,
+      a.full_name,
+      a.class_name,
+      a.username,
+      a.password,
+      a.status,
+    ]);
+    const csv = '\uFEFF' + [header, ...rows]
+      .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bang_tai_khoan_khoi_10_truong_${schoolId}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   // Open Edit Modal
@@ -352,6 +424,31 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                 <span>Xóa TK Không Sử Dụng</span>
               </button>
             </div>
+          )}
+
+          {isAdmin && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleGenerateGrade10Accounts(false)}
+                disabled={gradeLoading}
+                className="gap-1.5 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Tạo Bảng TK Lớp 10</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleDeleteAllAccounts}
+                disabled={deleteAllLoading}
+                className="gap-1.5 border-rose-500/50 text-rose-300 hover:bg-rose-500/15"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deleteAllLoading ? 'Đang xóa...' : 'Xóa Toàn Bộ TK'}</span>
+              </Button>
+            </>
           )}
 
           <Button
@@ -995,6 +1092,95 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               </Button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {gradeModalOpen && (
+        <Modal
+          isOpen={gradeModalOpen}
+          onClose={() => setGradeModalOpen(false)}
+          title="Bảng Tài Khoản Học Sinh Khối 10"
+          subtitle="Tự động tạo tài khoản đăng nhập từ danh sách học sinh lớp 10 và xuất file CSV/Excel"
+          maxWidth="max-w-4xl"
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#0f1117] border border-white/10">
+              <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resetExistingGradePw}
+                  onChange={(e) => setResetExistingGradePw(e.target.checked)}
+                />
+                <span>Đặt lại mật khẩu mới cho cả học sinh đã có tài khoản</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleGenerateGrade10Accounts(resetExistingGradePw)}
+                  disabled={gradeLoading}
+                >
+                  {gradeLoading ? 'Đang tạo...' : 'Tạo / Cập Nhật Bảng TK'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleExportGradeCsv}
+                  disabled={!gradeAccounts.length}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                >
+                  Xuất CSV / Excel
+                </Button>
+              </div>
+            </div>
+
+            {gradeSummary && (
+              <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
+                {gradeSummary.message}
+              </div>
+            )}
+            {gradeError && (
+              <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                {gradeError}
+              </div>
+            )}
+
+            <div className="max-h-[420px] overflow-auto rounded-xl border border-white/10">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#0f1117] text-gray-400 sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2.5">STT</th>
+                    <th className="px-3 py-2.5">Mã HS</th>
+                    <th className="px-3 py-2.5">Họ Tên</th>
+                    <th className="px-3 py-2.5">Lớp</th>
+                    <th className="px-3 py-2.5">Tên Đăng Nhập</th>
+                    <th className="px-3 py-2.5">Mật Khẩu</th>
+                    <th className="px-3 py-2.5">Trạng Thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {gradeLoading ? (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">Đang xử lý danh sách học sinh lớp 10...</td></tr>
+                  ) : gradeAccounts.length === 0 ? (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">Chưa có học sinh khối 10 nào.</td></tr>
+                  ) : (
+                    gradeAccounts.map((a) => (
+                      <tr key={a.student_id} className="hover:bg-white/5">
+                        <td className="px-3 py-2 text-gray-400">{a.stt}</td>
+                        <td className="px-3 py-2 font-mono text-sky-300">{a.student_code}</td>
+                        <td className="px-3 py-2 font-semibold text-white">{a.full_name}</td>
+                        <td className="px-3 py-2 text-gray-300">{a.class_name}</td>
+                        <td className="px-3 py-2 font-mono text-emerald-300">{a.username}</td>
+                        <td className="px-3 py-2 font-mono text-amber-300">{a.password}</td>
+                        <td className="px-3 py-2">{a.status}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </Modal>
       )}
     </div>

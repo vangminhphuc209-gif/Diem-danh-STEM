@@ -55,4 +55,12 @@ export const userService = {
   /** Xóa một tài khoản cấp dưới */
   deleteSchoolUser: (schoolId, userId) =>
     api.delete(`/api/v1/s/${schoolId}/users/${userId}`),
+
+  /** Admin xóa toàn bộ tài khoản trong trường (trừ Admin) */
+  deleteAllSchoolUsers: (schoolId, role = 'ALL') =>
+    api.post(`/api/v1/s/${schoolId}/users/delete-all`, { confirm: true, role }),
+
+  /** Tự động tạo bảng tài khoản theo danh sách học sinh khối 10 (hoặc khối 11/12) */
+  generateGradeAccounts: (schoolId, payload = { grade_level: 10 }) =>
+    api.post(`/api/v1/s/${schoolId}/users/generate-grade-accounts`, payload),
 };
