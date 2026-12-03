@@ -2,9 +2,29 @@
 app/core/deps.py — FastAPI dependency injection
 Provides current_user resolution and school-scope enforcement.
 """
+import logging
 from fastapi import Header, HTTPException, status, Depends
 from app.core.security import decode_access_token
 from app.database import get_db
+
+log = logging.getLogger("stem.deps")
+
+
+def is_token_blacklisted(jti: str | None) -> bool:
+    """Check whether a JWT jti has been revoked in token_blacklist."""
+    if not jti:
+        return False
+    conn = None
+    try:
+        conn = get_db()
+        row = conn.execute("SELECT jti FROM token_blacklist WHERE jti=?", (jti,)).fetchone()
+        return row is not None
+    except Exception as exc:
+        log.warning(f"[DEPS] Failed to check token blacklist: {exc}")
+        return False
+    finally:
+        if conn:
+            conn.close()
 
 
 async def get_current_user(authorization: str = Header(default="")):
@@ -16,19 +36,8 @@ async def get_current_user(authorization: str = Header(default="")):
     if not claims:
         raise HTTPException(status_code=401, detail="Token đã hết hạn hoặc không hợp lệ.")
 
-    # Check token blacklist (revoked via logout/password-change)
-    jti = claims.get("jti")
-    if jti:
-        try:
-            conn = get_db()
-            row = conn.execute("SELECT jti FROM token_blacklist WHERE jti=?", (jti,)).fetchone()
-            conn.close()
-            if row:
-                raise HTTPException(status_code=401, detail="Token đã bị thu hồi. Vui lòng đăng nhập lại.")
-        except HTTPException:
-            raise
-        except Exception:
-            pass  # DB lỗi → không chặn, để không ảnh hưởng tính sẵn sàng
+    if is_token_blacklisted(claims.get("jti")):
+        raise HTTPException(status_code=401, detail="Token đã bị thu hồi. Vui lòng đăng nhập lại.")
 
     return claims
 
@@ -38,7 +47,10 @@ async def get_current_user_optional(authorization: str = Header(default="")) -> 
     if not authorization.startswith("Bearer "):
         return None
     token = authorization.removeprefix("Bearer ").strip()
-    return decode_access_token(token)
+    claims = decode_access_token(token)
+    if not claims or is_token_blacklisted(claims.get("jti")):
+        return None
+    return claims
 
 
 def require_role(*roles: str):

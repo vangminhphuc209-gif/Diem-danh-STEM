@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Users, Search, Filter, RefreshCw, Edit3, Key, Lock, Unlock,
   Phone, Mail, Calendar, CheckCircle2, AlertCircle, X, Shield,
-  UserCheck, UserX, ChevronRight, Loader2
+  UserCheck, UserX, ChevronRight, Loader2, Trash2, UserMinus, Clock
 } from 'lucide-react';
 import { userService } from '../../services/userService';
 import { Button } from '../../components/common/Button';
@@ -19,7 +19,10 @@ const ROLE_BADGES = {
   PLATFORM_ADMIN: { label: 'Super Admin', color: 'bg-red-500/15 border-red-500/30 text-red-400' },
 };
 
-export function SchoolMemberManagement({ schoolId }) {
+export function SchoolMemberManagement({ schoolId, currentUser }) {
+  const userRole = (currentUser?.role || '').toUpperCase();
+  const isAdmin = userRole === 'ADMIN' || userRole === 'PLATFORM_ADMIN';
+
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -49,6 +52,21 @@ export function SchoolMemberManagement({ schoolId }) {
   const [pwLoading, setPwLoading] = useState(false);
   const [pwError, setPwError] = useState('');
   const [pwSuccess, setPwSuccess] = useState('');
+
+  // Unused Accounts Cleanup State
+  const [activeView, setActiveView] = useState('MEMBERS'); // MEMBERS | UNUSED
+  const [unusedUsers, setUnusedUsers] = useState([]);
+  const [unusedLoading, setUnusedLoading] = useState(false);
+  const [unusedFilters, setUnusedFilters] = useState({
+    inactive_days: 90,
+    never_logged_in_only: false,
+    include_never_logged_in: true,
+    include_suspended: true,
+    role: 'ALL',
+  });
+  const [selectedUnusedIds, setSelectedUnusedIds] = useState([]);
+  const [bulkDeleteLoading, setBulkDeleteLoading] = useState(false);
+  const [unusedFeedback, setUnusedFeedback] = useState({ type: '', text: '' });
 
   const fetchUsers = async () => {
     if (!schoolId) return;
@@ -80,6 +98,111 @@ export function SchoolMemberManagement({ schoolId }) {
     }, 250);
     return () => clearTimeout(timer);
   }, [schoolId, selectedRole, selectedStatus, searchQuery, page]);
+
+  const fetchUnusedUsers = async () => {
+    if (!schoolId) return;
+    setUnusedLoading(true);
+    setUnusedFeedback({ type: '', text: '' });
+    try {
+      const res = await userService.getUnusedSchoolUsers(schoolId, unusedFilters);
+      if (res?.status === 'success') {
+        setUnusedUsers(res.users || []);
+        setSelectedUnusedIds([]);
+      }
+    } catch (err) {
+      setUnusedFeedback({
+        type: 'error',
+        text: err.message || 'Không thể tải danh sách tài khoản không sử dụng.',
+      });
+    } finally {
+      setUnusedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeView === 'UNUSED') {
+      fetchUnusedUsers();
+    }
+  }, [schoolId, activeView, unusedFilters]);
+
+  const handleDeleteSingleUser = async (user, fromUnusedView = false) => {
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn XÓA VĨNH VIỄN tài khoản "${user.full_name}" (@${user.username})?\nHành động này không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await userService.deleteSchoolUser(schoolId, user.id);
+      if (res?.status === 'success') {
+        setUsers((prev) => prev.filter((u) => u.id !== user.id));
+        setTotal((prev) => Math.max(0, prev - 1));
+        setUnusedUsers((prev) => prev.filter((u) => u.id !== user.id));
+        setSelectedUnusedIds((prev) => prev.filter((id) => id !== user.id));
+        if (fromUnusedView) {
+          setUnusedFeedback({
+            type: 'success',
+            text: res.message || `Đã xóa tài khoản "${user.full_name}".`,
+          });
+        }
+      }
+    } catch (err) {
+      if (fromUnusedView) {
+        setUnusedFeedback({ type: 'error', text: err.message || 'Lỗi khi xóa tài khoản.' });
+      } else {
+        alert(err.message || 'Lỗi khi xóa tài khoản.');
+      }
+    }
+  };
+
+  const toggleSelectUnused = (userId) => {
+    setSelectedUnusedIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const toggleSelectAllUnused = () => {
+    if (selectedUnusedIds.length === unusedUsers.length && unusedUsers.length > 0) {
+      setSelectedUnusedIds([]);
+    } else {
+      setSelectedUnusedIds(unusedUsers.map((u) => u.id));
+    }
+  };
+
+  const handleBulkDeleteUnused = async () => {
+    if (selectedUnusedIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn XÓA VĨNH VIỄN ${selectedUnusedIds.length} tài khoản không sử dụng đã chọn?\nHành động này không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+    setBulkDeleteLoading(true);
+    setUnusedFeedback({ type: '', text: '' });
+    try {
+      const res = await userService.bulkDeleteUnusedUsers(schoolId, selectedUnusedIds);
+      if (res?.status === 'success') {
+        const deletedSet = new Set(res.deleted_ids || []);
+        setUnusedUsers((prev) => prev.filter((u) => !deletedSet.has(u.id)));
+        setUsers((prev) => prev.filter((u) => !deletedSet.has(u.id)));
+        setTotal((prev) => Math.max(0, prev - deletedSet.size));
+        setSelectedUnusedIds([]);
+        setUnusedFeedback({
+          type: 'success',
+          text: res.message || `Đã xóa ${res.deleted_count} tài khoản thành công.`,
+        });
+      }
+    } catch (err) {
+      setUnusedFeedback({
+        type: 'error',
+        text: err.message || 'Lỗi khi xóa hàng loạt tài khoản.',
+      });
+    } finally {
+      setBulkDeleteLoading(false);
+    }
+  };
 
   // Open Edit Modal
   const handleOpenEdit = (user) => {
@@ -201,16 +324,258 @@ export function SchoolMemberManagement({ schoolId }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={fetchUsers} disabled={loading} className="gap-1.5">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <div className="inline-flex rounded-xl bg-[#0f1117] p-1 border border-white/10">
+              <button
+                type="button"
+                onClick={() => setActiveView('MEMBERS')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                  activeView === 'MEMBERS'
+                    ? 'bg-purple-600 text-white shadow'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Thành Viên</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('UNUSED')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                  activeView === 'UNUSED'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                <UserMinus className="w-3.5 h-3.5" />
+                <span>Xóa TK Không Sử Dụng</span>
+              </button>
+            </div>
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={activeView === 'UNUSED' ? fetchUnusedUsers : fetchUsers}
+            disabled={activeView === 'UNUSED' ? unusedLoading : loading}
+            className="gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${(activeView === 'UNUSED' ? unusedLoading : loading) ? 'animate-spin' : ''}`} />
             <span>Tải Lại</span>
           </Button>
           <span className="text-xs bg-purple-500/20 text-purple-300 font-bold px-3 py-1.5 rounded-full border border-purple-500/30">
-            {total} thành viên
+            {activeView === 'UNUSED' ? `${unusedUsers.length} TK không dùng` : `${total} thành viên`}
           </span>
         </div>
       </div>
+
+      {isAdmin && activeView === 'UNUSED' ? (
+        <div className="space-y-4">
+          {/* Unused Filters */}
+          <div className="p-4 rounded-xl bg-[#12141d] border border-white/10 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-rose-400" />
+                  <label className="text-xs font-semibold text-gray-300">Không đăng nhập quá:</label>
+                  <select
+                    value={unusedFilters.never_logged_in_only ? 'NEVER' : String(unusedFilters.inactive_days)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'NEVER') {
+                        setUnusedFilters((prev) => ({
+                          ...prev,
+                          never_logged_in_only: true,
+                        }));
+                      } else {
+                        setUnusedFilters((prev) => ({
+                          ...prev,
+                          never_logged_in_only: false,
+                          inactive_days: Number(val),
+                        }));
+                      }
+                    }}
+                    className="bg-[#0f1117] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500"
+                  >
+                    <option value="30">30 ngày</option>
+                    <option value="60">60 ngày</option>
+                    <option value="90">90 ngày (Mặc định)</option>
+                    <option value="180">180 ngày</option>
+                    <option value="365">365 ngày</option>
+                    <option value="NEVER">Chỉ chưa từng đăng nhập</option>
+                  </select>
+                </div>
+
+                <select
+                  value={unusedFilters.role}
+                  onChange={(e) => setUnusedFilters((prev) => ({ ...prev, role: e.target.value }))}
+                  className="bg-[#0f1117] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-rose-500"
+                >
+                  <option value="ALL">Tất cả vai trò cấp dưới</option>
+                  <option value="TEACHER">Giáo viên</option>
+                  <option value="INSPECTOR">Giám thị / Sao đỏ</option>
+                  <option value="PARENT">Phụ huynh</option>
+                  <option value="STUDENT">Học sinh</option>
+                </select>
+              </div>
+
+              {!unusedFilters.never_logged_in_only && (
+                <div className="flex flex-wrap items-center gap-4 text-xs text-gray-300">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={unusedFilters.include_never_logged_in}
+                      onChange={(e) =>
+                        setUnusedFilters((prev) => ({ ...prev, include_never_logged_in: e.target.checked }))
+                      }
+                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500"
+                    />
+                    <span>Chưa từng đăng nhập</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={unusedFilters.include_suspended}
+                      onChange={(e) =>
+                        setUnusedFilters((prev) => ({ ...prev, include_suspended: e.target.checked }))
+                      }
+                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500"
+                    />
+                    <span>Đang tạm khóa</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Bulk Action Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/10">
+              <div className="text-xs text-gray-400">
+                Đã chọn <span className="font-bold text-white">{selectedUnusedIds.length}</span> / {unusedUsers.length} tài khoản không sử dụng
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                loading={bulkDeleteLoading}
+                disabled={selectedUnusedIds.length === 0 || bulkDeleteLoading}
+                onClick={handleBulkDeleteUnused}
+                className="bg-rose-600 hover:bg-rose-500 text-white gap-1.5 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa {selectedUnusedIds.length > 0 ? `${selectedUnusedIds.length} ` : ''}Tài Khoản Đã Chọn</span>
+              </Button>
+            </div>
+          </div>
+
+          {unusedFeedback.text && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                unusedFeedback.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+              }`}
+            >
+              {unusedFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              )}
+              <span>{unusedFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Unused Users Table */}
+          <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#12141d]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-white/10 bg-white/[0.02] text-gray-400 uppercase tracking-wider text-[10px]">
+                  <th className="p-3.5 w-10">
+                    <input
+                      type="checkbox"
+                      checked={unusedUsers.length > 0 && selectedUnusedIds.length === unusedUsers.length}
+                      onChange={toggleSelectAllUnused}
+                      aria-label="Chọn tất cả tài khoản không sử dụng"
+                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500 cursor-pointer"
+                    />
+                  </th>
+                  <th className="p-3.5">Tài Khoản</th>
+                  <th className="p-3.5">Vai Trò</th>
+                  <th className="p-3.5">Đăng Nhập Cuối</th>
+                  <th className="p-3.5">Lý Do Lọc</th>
+                  <th className="p-3.5 text-right">Xóa</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {unusedLoading ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-gray-400">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto text-rose-400 mb-2" />
+                      <span>Đang quét các tài khoản không sử dụng...</span>
+                    </td>
+                  </tr>
+                ) : unusedUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-gray-400">
+                      <UserCheck className="w-8 h-8 mx-auto text-emerald-500/70 mb-2" />
+                      <span>Không có tài khoản không sử dụng nào khớp với bộ lọc hiện tại.</span>
+                    </td>
+                  </tr>
+                ) : (
+                  unusedUsers.map((u) => {
+                    const roleBadge = ROLE_BADGES[u.role] || ROLE_BADGES.STUDENT;
+                    const isChecked = selectedUnusedIds.includes(u.id);
+                    return (
+                      <tr key={u.id} className={`hover:bg-white/[0.02] transition ${isChecked ? 'bg-rose-500/[0.04]' : ''}`}>
+                        <td className="p-3.5">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSelectUnused(u.id)}
+                            className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500 cursor-pointer"
+                          />
+                        </td>
+                        <td className="p-3.5">
+                          <div className="font-semibold text-white">{u.full_name}</div>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            <span className="text-[11px] font-mono text-gray-400">@{u.username}</span>
+                            <span className="text-[10px] text-purple-300/80 font-mono bg-purple-500/10 px-1.5 rounded border border-purple-500/20">
+                              #{u.member_code}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-3.5 whitespace-nowrap">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase ${roleBadge.color}`}>
+                            {roleBadge.label}
+                          </span>
+                        </td>
+                        <td className="p-3.5 whitespace-nowrap text-gray-300 font-mono text-[11px]">
+                          {u.last_login_at ? u.last_login_at : <span className="text-amber-400 italic">Chưa đăng nhập</span>}
+                        </td>
+                        <td className="p-3.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                            {u.unused_reason}
+                          </span>
+                        </td>
+                        <td className="p-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSingleUser(u, true)}
+                            title="Xóa vĩnh viễn tài khoản này"
+                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* Role Filter Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
@@ -408,6 +773,17 @@ export function SchoolMemberManagement({ schoolId }) {
                             >
                               {u.status === 'ACTIVE' ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
                             </button>
+
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleUser(u, false)}
+                                title="Xóa tài khoản"
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </>
                         ) : (
                           <span className="text-[11px] text-gray-500 italic px-2 py-1 rounded bg-white/[0.02]">
@@ -423,6 +799,8 @@ export function SchoolMemberManagement({ schoolId }) {
           </tbody>
         </table>
       </div>
+      </>
+      )}
 
       {/* Edit User Modal */}
       {editingUser && (

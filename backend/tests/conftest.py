@@ -24,16 +24,19 @@ def setup_test_db():
     """Initialize schema once for the test session and ensure test school #1 exists."""
     init_db()
     conn = get_db()
-    school = conn.execute("SELECT id FROM schools WHERE id=1").fetchone()
+    school = conn.execute("SELECT id, teacher_invite_code FROM schools WHERE id=1").fetchone()
     if not school:
         conn.execute("""
-            INSERT OR REPLACE INTO schools (id, school_code, name, province_city, status)
-            VALUES (1, 'thpt-test-school', 'Trường THPT Thử Nghiệm Số 1', 'Hà Nội', 'ACTIVE')
+            INSERT OR REPLACE INTO schools (id, school_code, name, province_city, teacher_invite_code, status)
+            VALUES (1, 'thpt-test-school', 'Trường THPT Thử Nghiệm Số 1', 'Hà Nội', 'GV_NGUYEN_HUE_2026', 'ACTIVE')
         """)
         conn.execute("""
             INSERT OR REPLACE INTO users (id, school_id, username, password_hash, salt, full_name, role, status)
             VALUES (1, 1, 'admin', 'hash', 'salt', 'Admin User', 'ADMIN', 'ACTIVE')
         """)
+        conn.commit()
+    elif not school["teacher_invite_code"]:
+        conn.execute("UPDATE schools SET teacher_invite_code='GV_NGUYEN_HUE_2026' WHERE id=1")
         conn.commit()
 
     # Seed test platform admin with valid PBKDF2 hash

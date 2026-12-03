@@ -3284,8 +3284,69 @@
           <option value="HEADMASTER">Hiệu trưởng / BGH</option>
         </select>
         <button class="btn btn-outline" onclick="loadSchoolMembers()">🔄 Tải Lại</button>
+        <button id="btnToggleUnusedPanel" class="btn btn-outline" style="display:none;border-color:rgba(244,63,94,0.45);color:#fb7185;" onclick="toggleUnusedAccountsPanel()">🗑️ Xóa TK Không Sử Dụng</button>
       </div>
     </div>
+
+    <!-- Admin-only: Unused Accounts Cleanup Panel -->
+    <div id="unusedAccountsPanel" style="display:none;margin-bottom:18px;padding:16px;background:rgba(244,63,94,0.06);border:1px solid rgba(244,63,94,0.25);border-radius:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div>
+          <div style="font-weight:700;color:#fda4af;font-size:0.95rem;">🗑️ Xóa Tài Khoản Không Sử Dụng (Chỉ Admin)</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Lọc các tài khoản chưa từng đăng nhập, lâu ngày không đăng nhập hoặc đang bị tạm khóa để dọn dẹp.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span id="unusedSelectedCount" style="font-size:0.78rem;color:var(--muted);">Đã chọn: 0</span>
+          <button id="btnBulkDeleteUnused" class="btn btn-outline" style="border-color:rgba(244,63,94,0.6);background:rgba(225,29,72,0.2);color:#fecdd3;" onclick="bulkDeleteUnusedUsers()" disabled>🗑️ Xóa Đã Chọn</button>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:0.82rem;">
+        <label style="color:var(--muted);">Không đăng nhập quá:</label>
+        <select id="unusedInactiveDays" onchange="loadUnusedAccounts()" style="padding:6px 10px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);font-size:0.82rem;">
+          <option value="30">30 ngày</option>
+          <option value="60">60 ngày</option>
+          <option value="90" selected>90 ngày (Mặc định)</option>
+          <option value="180">180 ngày</option>
+          <option value="365">365 ngày</option>
+          <option value="NEVER">Chỉ chưa từng đăng nhập</option>
+        </select>
+
+        <select id="unusedRoleFilter" onchange="loadUnusedAccounts()" style="padding:6px 10px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);font-size:0.82rem;">
+          <option value="ALL">Tất cả vai trò cấp dưới</option>
+          <option value="TEACHER">Giáo viên</option>
+          <option value="INSPECTOR">Giám thị / Sao đỏ</option>
+          <option value="PARENT">Phụ huynh</option>
+          <option value="STUDENT">Học sinh</option>
+        </select>
+
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--text);">
+          <input type="checkbox" id="unusedIncludeNever" checked onchange="loadUnusedAccounts()"> Chưa từng đăng nhập
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--text);">
+          <input type="checkbox" id="unusedIncludeSuspended" checked onchange="loadUnusedAccounts()"> Đang tạm khóa
+        </label>
+        <button class="btn btn-outline" style="padding:5px 10px;font-size:0.8rem;" onclick="loadUnusedAccounts()">🔍 Quét Lại</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;"><input type="checkbox" id="unusedSelectAll" onchange="toggleSelectAllUnusedUsers(this.checked)"></th>
+              <th>Họ Tên</th>
+              <th>Tài Khoản</th>
+              <th>Vai Trò</th>
+              <th>Đăng Nhập Cuối</th>
+              <th>Lý Do Lọc</th>
+              <th>Thao Tác</th>
+            </tr>
+          </thead>
+          <tbody id="unusedMembersBody"><tr><td colspan="7" style="text-align:center;padding:20px;color:var(--muted)">Nhấn Quét Lại để xem danh sách...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="table-wrap">
       <table>
         <thead><tr><th>Họ Tên</th><th>Tài Khoản</th><th>Vai Trò</th><th>Mã Định Danh</th><th>Số Điện Thoại</th><th>Email</th><th>Trạng Thái</th><th>Thao Tác</th></tr></thead>
@@ -6943,6 +7004,14 @@ function setAttDateOffset(offset) {
   }
 }
 
+function resolveMediaUrl(url) {
+  if (!url) return '';
+  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+  const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE.replace(/\/$/, '') : '';
+  if (apiBase && url.startsWith('/')) return apiBase + url;
+  return url;
+}
+
 function openProofImageModal(imgUrl, title, subtitle, detailsHtml) {
   const modal = document.getElementById('modalProofImage');
   const img = document.getElementById('proofModalImg');
@@ -6952,13 +7021,30 @@ function openProofImageModal(imgUrl, title, subtitle, detailsHtml) {
   const dlBtn = document.getElementById('proofModalDownloadBtn');
   if (!modal) return;
 
+  const resolvedUrl = resolveMediaUrl(imgUrl);
   if (titleEl) titleEl.textContent = title || 'Ảnh Chụp Bằng Chứng Camera AI';
   if (subEl) subEl.textContent = subtitle || 'Chi tiết sự kiện nhận diện & kiểm soát nề nếp';
   if (img) {
-    img.src = imgUrl || '';
+    let errNotice = document.getElementById('proofModalImgError');
+    if (errNotice) errNotice.remove();
+    img.style.display = resolvedUrl ? 'block' : 'none';
+    img.onerror = function () {
+      this.style.display = 'none';
+      if (!document.getElementById('proofModalImgError') && this.parentElement) {
+        const msg = document.createElement('div');
+        msg.id = 'proofModalImgError';
+        msg.style.cssText = 'padding:28px 16px;text-align:center;color:var(--muted);font-size:0.86rem;';
+        msg.textContent = '⚠️ Không tải được ảnh (file đã hết hạn lưu trữ hoặc không tồn tại trên máy chủ).';
+        this.parentElement.appendChild(msg);
+      }
+    };
+    img.src = resolvedUrl || '';
     img.alt = title || 'Ảnh chụp bằng chứng';
   }
-  if (dlBtn) dlBtn.href = imgUrl || '#';
+  if (dlBtn) {
+    dlBtn.href = resolvedUrl || '#';
+    dlBtn.style.display = resolvedUrl ? '' : 'none';
+  }
   if (detEl) detEl.innerHTML = detailsHtml || '<div style="color:var(--muted);">Không có ghi chú bổ sung.</div>';
 
   modal.style.display = 'flex';
@@ -7319,9 +7405,9 @@ function renderAttendanceEventsTable() {
           <div style="display:flex;align-items:center;gap:8px;">
             <div style="width:36px;height:36px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">
               ${r.proof_image_url 
-                ? `<img src="${escHtml(r.proof_image_url)}" style="width:100%;height:100%;object-fit:cover;cursor:pointer;" onclick="openAttendanceProofModal(${idx})" title="Ảnh camera AI chụp trực tiếp (Bấm để phóng to)" onerror="this.src='${escHtml(r.face_photo_url || '')}'">`
+                ? `<img src="${escHtml(resolveMediaUrl(r.proof_image_url))}" style="width:100%;height:100%;object-fit:cover;cursor:pointer;" onclick="openAttendanceProofModal(${idx})" title="Ảnh camera AI chụp trực tiếp (Bấm để phóng to)" onerror="if(this.dataset.fb){this.outerHTML='<span style=\\'font-size:0.8rem;\\'>👤</span>';return;}this.dataset.fb='1';var fb='${escHtml(resolveMediaUrl(r.face_photo_url || ''))}';if(fb){this.src=fb;}else{this.outerHTML='<span style=\\'font-size:0.8rem;\\'>👤</span>';}">`
                 : (r.face_photo_url 
-                    ? `<img src="${escHtml(r.face_photo_url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.outerHTML='<span style=\\'font-size:0.8rem;\\'>👤</span>'">` 
+                    ? `<img src="${escHtml(resolveMediaUrl(r.face_photo_url))}" style="width:100%;height:100%;object-fit:cover;" onerror="this.outerHTML='<span style=\\'font-size:0.8rem;\\'>👤</span>'">` 
                     : `<span style="font-size:0.8rem;">👤</span>`)}
             </div>
             <div>
@@ -10122,6 +10208,14 @@ async function doAddClass() {
 let schoolMembersCache = [];
 
 async function loadSchoolMembers() {
+  const isCurrentAdmin = (currentUser && ['ADMIN', 'PLATFORM_ADMIN'].includes(currentUser.role));
+  const btnUnused = document.getElementById('btnToggleUnusedPanel');
+  if (btnUnused) btnUnused.style.display = isCurrentAdmin ? 'inline-flex' : 'none';
+  if (!isCurrentAdmin) {
+    const panel = document.getElementById('unusedAccountsPanel');
+    if (panel) panel.style.display = 'none';
+  }
+
   const tbl = document.getElementById('membersBody');
   if (!tbl) return;
   tbl.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--muted)">Đang tải danh sách thành viên...</td></tr>';
@@ -10191,6 +10285,10 @@ async function loadSchoolMembers() {
             <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:${u.status==='ACTIVE'?'#f87171':'#34d399'};border-color:currentColor;" onclick="toggleMemberStatus(${u.id}, ${JSON.stringify(u.full_name||'')}, '${u.status}')" title="${u.status==='ACTIVE'?'Khóa tài khoản':'Mở khóa tài khoản'}">
               ${u.status === 'ACTIVE' ? '🔒 Khóa' : '🔓 Mở'}
             </button>
+            ${isCurrentAdmin ? `
+            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:#fb7185;border-color:rgba(244,63,94,0.45);" onclick="deleteSingleSchoolUser(${u.id}, false)" title="Xóa tài khoản (Chỉ Admin)">
+              🗑️ Xóa
+            </button>` : ''}
           </div>
         `;
       } else {
@@ -10212,6 +10310,118 @@ async function loadSchoolMembers() {
     }).join('');
   } catch(e) {
     tbl.innerHTML = errorRow(e, 8);
+  }
+}
+
+let unusedUsersCache = [];
+let selectedUnusedUserIds = new Set();
+
+function toggleUnusedAccountsPanel() {
+  const panel = document.getElementById('unusedAccountsPanel');
+  if (!panel) return;
+  const isOpen = panel.style.display !== 'none';
+  panel.style.display = isOpen ? 'none' : 'block';
+  if (!isOpen) loadUnusedAccounts();
+}
+
+function updateUnusedSelectionUI() {
+  const cntEl = document.getElementById('unusedSelectedCount');
+  const btnEl = document.getElementById('btnBulkDeleteUnused');
+  const allEl = document.getElementById('unusedSelectAll');
+  if (cntEl) cntEl.textContent = `Đã chọn: ${selectedUnusedUserIds.size} / ${unusedUsersCache.length}`;
+  if (btnEl) btnEl.disabled = selectedUnusedUserIds.size === 0;
+  if (allEl) allEl.checked = unusedUsersCache.length > 0 && selectedUnusedUserIds.size === unusedUsersCache.length;
+}
+
+function toggleSelectUnusedUser(userId, checked) {
+  if (checked) selectedUnusedUserIds.add(userId);
+  else selectedUnusedUserIds.delete(userId);
+  updateUnusedSelectionUI();
+}
+
+function toggleSelectAllUnusedUsers(checked) {
+  selectedUnusedUserIds = checked ? new Set(unusedUsersCache.map(u => u.id)) : new Set();
+  document.querySelectorAll('.unused-user-cb').forEach(cb => { cb.checked = checked; });
+  updateUnusedSelectionUI();
+}
+
+async function loadUnusedAccounts() {
+  const tbl = document.getElementById('unusedMembersBody');
+  if (!tbl) return;
+  tbl.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--muted)">Đang quét tài khoản không sử dụng...</td></tr>';
+
+  const inactiveVal = document.getElementById('unusedInactiveDays')?.value || '90';
+  const roleVal = document.getElementById('unusedRoleFilter')?.value || 'ALL';
+  const includeNever = document.getElementById('unusedIncludeNever')?.checked ?? true;
+  const includeSuspended = document.getElementById('unusedIncludeSuspended')?.checked ?? true;
+
+  const params = new URLSearchParams();
+  if (inactiveVal === 'NEVER') {
+    params.append('never_logged_in_only', 'true');
+  } else {
+    params.append('inactive_days', inactiveVal);
+    params.append('include_never_logged_in', String(includeNever));
+    params.append('include_suspended', String(includeSuspended));
+  }
+  if (roleVal !== 'ALL') params.append('role', roleVal);
+
+  try {
+    const res = await api('GET', `/api/v1/s/${schoolId}/users/unused?${params.toString()}`);
+    unusedUsersCache = res.users || [];
+    selectedUnusedUserIds = new Set();
+    updateUnusedSelectionUI();
+
+    if (!unusedUsersCache.length) {
+      tbl.innerHTML = emptyRow('Không có tài khoản không sử dụng nào khớp bộ lọc.', 7);
+      return;
+    }
+
+    const roleLabels = { TEACHER: 'Giáo Viên', INSPECTOR: 'Giám Thị', PARENT: 'Phụ Huynh', STUDENT: 'Học Sinh' };
+    tbl.innerHTML = unusedUsersCache.map(u => `
+      <tr>
+        <td><input type="checkbox" class="unused-user-cb" onchange="toggleSelectUnusedUser(${u.id}, this.checked)"></td>
+        <td><strong>${escHtml(u.full_name || '—')}</strong></td>
+        <td><code>${escHtml(u.username || '—')}</code></td>
+        <td><span class="chip chip-blue" style="font-weight:700;">${escHtml(roleLabels[u.role] || u.role)}</span></td>
+        <td style="font-family:monospace;font-size:0.78rem;">${u.last_login_at ? escHtml(u.last_login_at) : '<span style="color:#fbbf24;font-style:italic;">Chưa đăng nhập</span>'}</td>
+        <td><span class="chip chip-red" style="font-size:0.72rem;">${escHtml(u.unused_reason || '')}</span></td>
+        <td>
+          <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:#fb7185;border-color:rgba(244,63,94,0.45);" onclick="deleteSingleSchoolUser(${u.id}, true)">🗑️ Xóa</button>
+        </td>
+      </tr>
+    `).join('');
+  } catch (e) {
+    tbl.innerHTML = errorRow(e, 7);
+  }
+}
+
+async function deleteSingleSchoolUser(userId, fromUnused) {
+  const userObj = (fromUnused ? unusedUsersCache : schoolMembersCache).find(u => u.id === userId)
+    || schoolMembersCache.find(u => u.id === userId)
+    || unusedUsersCache.find(u => u.id === userId);
+  const displayName = userObj ? (userObj.full_name || userObj.username || `ID #${userId}`) : `ID #${userId}`;
+  if (!confirm(`Bạn có chắc muốn XÓA VĨNH VIỄN tài khoản "${displayName}"?\nHành động này không thể hoàn tác.`)) return;
+  try {
+    const res = await api('DELETE', `/api/v1/s/${schoolId}/users/${userId}`);
+    toast('Thành công', res.message || 'Đã xóa tài khoản.', 'success');
+    loadSchoolMembers();
+    if (fromUnused) loadUnusedAccounts();
+  } catch (e) {
+    toast('Lỗi', e.detail || e.message || 'Không thể xóa tài khoản.', 'error');
+  }
+}
+
+async function bulkDeleteUnusedUsers() {
+  const ids = Array.from(selectedUnusedUserIds);
+  if (!ids.length) return;
+  if (!confirm(`Bạn có chắc muốn XÓA VĨNH VIỄN ${ids.length} tài khoản không sử dụng đã chọn?\nHành động này không thể hoàn tác.`)) return;
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/users/unused/delete`, { user_ids: ids });
+    toast('Thành công', res.message || `Đã xóa ${res.deleted_count} tài khoản.`, 'success');
+    loadSchoolMembers();
+    loadUnusedAccounts();
+  } catch (e) {
+    toast('Lỗi', e.detail || e.message || 'Không thể xóa hàng loạt tài khoản.', 'error');
   }
 }
 

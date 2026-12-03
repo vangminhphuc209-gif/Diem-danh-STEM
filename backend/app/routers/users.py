@@ -7,6 +7,8 @@ Cung cấp API cho Hiệu Trưởng (HEADMASTER) và Ban Quản Trị:
 - Tự động đồng bộ số điện thoại và họ tên sang hồ sơ học sinh / liên kết phụ huynh.
 """
 import re
+import secrets
+import string
 import logging
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,7 +16,7 @@ from pydantic import BaseModel
 
 from app.database import get_db
 from app.core.deps import get_current_user, require_role
-from app.core.security import generate_salt, hash_password
+from app.core.security import generate_salt, hash_password, validate_password_strength
 
 router = APIRouter(prefix="/api/v1/s/{school_id}/users", tags=["School Users"])
 log = logging.getLogger("stem.users")
@@ -42,6 +44,54 @@ class ResetUserPasswordRequest(BaseModel):
 
 class ToggleUserStatusRequest(BaseModel):
     status: Optional[str] = None  # ACTIVE | SUSPENDED (hoặc None để tự đảo trạng thái)
+
+
+class BulkDeleteUsersRequest(BaseModel):
+    user_ids: List[int]
+
+
+class DeleteAllUsersRequest(BaseModel):
+    confirm: bool = False
+    role: Optional[str] = None  # None / ALL | STUDENT | TEACHER | PARENT | INSPECTOR | HEADMASTER
+
+
+class GenerateGradeAccountsRequest(BaseModel):
+    grade_level: int = 10
+    class_id: Optional[int] = None
+    reset_existing_passwords: bool = False
+    default_password: Optional[str] = None
+
+
+def _delete_user_safely(conn, user_id: int):
+    """Xóa sạch dữ liệu liên kết và tài khoản người dùng khỏi database an toàn."""
+    # Xóa các bản ghi phụ thuộc trực tiếp
+    conn.execute("DELETE FROM user_refresh_tokens WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM verification_otps WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM parent_student_links WHERE parent_user_id=?", (user_id,))
+    conn.execute("DELETE FROM post_likes WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM post_comments WHERE user_id=?", (user_id,))
+
+    # Gỡ liên kết tham chiếu ở các bảng nghiệp vụ để giữ toàn vẹn lịch sử trường học
+    conn.execute("UPDATE posts SET author_id=NULL WHERE author_id=?", (user_id,))
+    conn.execute("UPDATE classes SET homeroom_teacher_id=NULL WHERE homeroom_teacher_id=?", (user_id,))
+    conn.execute("UPDATE students SET user_id=NULL WHERE user_id=?", (user_id,))
+    conn.execute("UPDATE students SET face_approved_by=NULL WHERE face_approved_by=?", (user_id,))
+    conn.execute("UPDATE attendance_logs SET handled_by=NULL WHERE handled_by=?", (user_id,))
+    conn.execute("UPDATE disputes SET resolver_id=NULL WHERE resolver_id=?", (user_id,))
+    conn.execute("UPDATE leave_requests SET parent_user_id=NULL WHERE parent_user_id=?", (user_id,))
+    conn.execute("UPDATE leave_requests SET approved_by=NULL WHERE approved_by=?", (user_id,))
+    conn.execute("UPDATE discipline_scores SET inspector_id=NULL WHERE inspector_id=?", (user_id,))
+    conn.execute("UPDATE biometric_consent_records SET parent_user_id=NULL WHERE parent_user_id=?", (user_id,))
+
+    conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+
+
+def _get_caller_id(current: dict) -> Optional[int]:
+    uid = current.get("user_id") or current.get("id") or current.get("sub")
+    try:
+        return int(uid) if uid is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _check_school_scope(school_id: int, current: dict):
@@ -170,6 +220,422 @@ async def list_school_users(
             "page": page,
             "limit": limit,
             "users": users_list,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/unused")
+async def list_unused_school_users(
+    school_id: int,
+    inactive_days: int = Query(90, ge=0, le=3650, description="Số ngày không đăng nhập"),
+    never_logged_in_only: bool = Query(False, description="Chỉ lọc tài khoản chưa từng đăng nhập"),
+    include_never_logged_in: bool = Query(True, description="Bao gồm tài khoản chưa từng đăng nhập"),
+    include_suspended: bool = Query(True, description="Bao gồm tài khoản đang tạm khóa"),
+    min_age_days: int = Query(0, ge=0, le=3650, description="Tài khoản tạo tối thiểu N ngày trước"),
+    role: Optional[str] = Query(None, description="Lọc theo vai trò cấp dưới"),
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """
+    Lọc danh sách các tài khoản cấp dưới không sử dụng (chưa từng đăng nhập,
+    lâu ngày không đăng nhập hoặc đang tạm khóa) để Hiệu trưởng/Admin rà soát và xóa.
+    """
+    _check_school_scope(school_id, current)
+
+    norm_role = None
+    if role and role.strip() and role.strip().upper() != "ALL":
+        norm_role = role.strip().upper()
+        if norm_role not in SUBORDINATE_ROLES:
+            raise HTTPException(
+                422,
+                f"Chỉ hỗ trợ lọc các vai trò cấp dưới: {', '.join(sorted(SUBORDINATE_ROLES))}."
+            )
+
+    conn = get_db()
+    try:
+        caller_id = _get_caller_id(current)
+        query = """
+            SELECT id, school_id, username, email, phone, full_name,
+                   role, status, user_code, student_code, class_name,
+                   last_login_at, created_at, updated_at
+            FROM users
+            WHERE school_id=?
+        """
+        params = [school_id]
+        if caller_id is not None:
+            query += " AND id != ?"
+            params.append(caller_id)
+
+        if norm_role:
+            query += " AND role=?"
+            params.append(norm_role)
+        else:
+            query += f" AND role IN ({','.join(['?'] * len(SUBORDINATE_ROLES))})"
+            params.extend(list(SUBORDINATE_ROLES))
+
+        unused_clauses = []
+        if never_logged_in_only:
+            unused_clauses.append("(last_login_at IS NULL OR TRIM(last_login_at) = '')")
+        else:
+            if inactive_days > 0:
+                unused_clauses.append(
+                    "(last_login_at IS NOT NULL AND TRIM(last_login_at) != '' AND datetime(last_login_at) <= datetime('now', 'localtime', ?))"
+                )
+                params.append(f"-{inactive_days} days")
+            if include_never_logged_in:
+                unused_clauses.append("(last_login_at IS NULL OR TRIM(last_login_at) = '')")
+            if include_suspended:
+                unused_clauses.append("status = 'SUSPENDED'")
+
+        if not unused_clauses:
+            return {
+                "status": "success",
+                "school_id": school_id,
+                "total": 0,
+                "users": [],
+            }
+
+        query += f" AND ({' OR '.join(unused_clauses)})"
+
+        if min_age_days > 0:
+            query += " AND (created_at IS NULL OR datetime(created_at) <= datetime('now', 'localtime', ?))"
+            params.append(f"-{min_age_days} days")
+
+        query += " ORDER BY COALESCE(last_login_at, '') ASC, id DESC"
+        rows = conn.execute(query, params).fetchall()
+
+        users_list = []
+        for r in rows:
+            u = dict(r)
+            if not u.get("last_login_at") or not str(u.get("last_login_at")).strip():
+                reason = "Chưa từng đăng nhập"
+            elif u.get("status") == "SUSPENDED":
+                reason = "Đang bị tạm khóa"
+            else:
+                reason = f"Không đăng nhập trên {inactive_days} ngày"
+
+            users_list.append({
+                **u,
+                "member_code": u.get("user_code") or u.get("student_code") or f"ID-{u['id']}",
+                "unused_reason": reason,
+            })
+
+        return {
+            "status": "success",
+            "school_id": school_id,
+            "total": len(users_list),
+            "users": users_list,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/unused/delete")
+async def bulk_delete_unused_users(
+    school_id: int,
+    req: BulkDeleteUsersRequest,
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """Xóa hàng loạt các tài khoản không sử dụng được chọn."""
+    _check_school_scope(school_id, current)
+
+    unique_ids = list(dict.fromkeys(req.user_ids))
+    if not unique_ids:
+        raise HTTPException(400, "Vui lòng chọn ít nhất một tài khoản để xóa.")
+
+    conn = get_db()
+    try:
+        caller_id = _get_caller_id(current)
+        deleted_ids = []
+        skipped = []
+
+        for uid in unique_ids:
+            if caller_id is not None and uid == caller_id:
+                skipped.append({"id": uid, "reason": "Không thể tự xóa tài khoản đang đăng nhập."})
+                continue
+
+            row = conn.execute("SELECT * FROM users WHERE id=? AND school_id=?", (uid, school_id)).fetchone()
+            if not row:
+                skipped.append({"id": uid, "reason": "Không tìm thấy người dùng trong trường."})
+                continue
+
+            target_dict = dict(row)
+            try:
+                _verify_subordinate_access(current, target_dict)
+            except HTTPException as exc:
+                skipped.append({"id": uid, "reason": exc.detail})
+                continue
+
+            _delete_user_safely(conn, uid)
+            deleted_ids.append(uid)
+
+        conn.commit()
+        log.info(
+            f"[USERS] User #{current.get('id')} đã xóa hàng loạt {len(deleted_ids)} tài khoản không sử dụng tại trường #{school_id}."
+        )
+
+        return {
+            "status": "success",
+            "deleted_count": len(deleted_ids),
+            "deleted_ids": deleted_ids,
+            "skipped": skipped,
+            "message": f"Đã xóa {len(deleted_ids)} tài khoản không sử dụng thành công.",
+        }
+    finally:
+        conn.close()
+
+
+def _generate_compliant_password() -> str:
+    """Sinh mật khẩu ngẫu nhiên >= 8 ký tự có cả chữ và số (ví dụ: Stem@a7K9m2)."""
+    alphabet = string.ascii_letters + string.digits
+    body = "".join(secrets.choice(alphabet) for _ in range(5))
+    digit = secrets.choice(string.digits)
+    letter = secrets.choice(string.ascii_letters)
+    return f"Stem@{letter}{digit}{body}"
+
+
+@router.post("/delete-all")
+async def delete_all_school_users(
+    school_id: int,
+    req: DeleteAllUsersRequest,
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """
+    Quyền tối cao của ADMIN: Xóa toàn bộ tài khoản trong trường (trừ tài khoản ADMIN / PLATFORM_ADMIN
+    và tài khoản đang đăng nhập để không tự khóa quyền quản trị). Giữ nguyên hồ sơ học sinh và lịch sử điểm danh.
+    """
+    _check_school_scope(school_id, current)
+    if not req.confirm:
+        raise HTTPException(400, "Vui lòng xác nhận xóa toàn bộ tài khoản (confirm=true).")
+
+    conn = get_db()
+    try:
+        caller_id = _get_caller_id(current)
+        role_filter = (req.role or "").strip().upper()
+
+        query = "SELECT id, username, full_name, role FROM users WHERE school_id=?"
+        params: list = [school_id]
+        if role_filter and role_filter != "ALL":
+            if role_filter in ("ADMIN", "PLATFORM_ADMIN"):
+                raise HTTPException(403, "Không thể xóa tài khoản Quản Trị Tối Cao (ADMIN).")
+            query += " AND role=?"
+            params.append(role_filter)
+
+        rows = conn.execute(query, tuple(params)).fetchall()
+        deleted_ids = []
+        for r in rows:
+            uid = r["id"]
+            if r["role"] in ("ADMIN", "PLATFORM_ADMIN"):
+                continue
+            if caller_id is not None and uid == caller_id:
+                continue
+            _delete_user_safely(conn, uid)
+            deleted_ids.append(uid)
+
+        conn.commit()
+        log.warning(
+            f"[SECURITY_AUDIT] ADMIN #{caller_id} đã xóa toàn bộ {len(deleted_ids)} tài khoản "
+            f"(filter={role_filter or 'ALL'}) tại trường #{school_id}."
+        )
+        return {
+            "status": "success",
+            "deleted_count": len(deleted_ids),
+            "deleted_ids": deleted_ids,
+            "message": f"Đã xóa toàn bộ {len(deleted_ids)} tài khoản thành công (đã bảo vệ tài khoản Admin).",
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/generate-grade-accounts")
+async def generate_grade_accounts(
+    school_id: int,
+    req: GenerateGradeAccountsRequest,
+    current: dict = Depends(require_role("ADMIN", "HEADMASTER"))
+):
+    """
+    Tự động tạo bảng tài khoản theo danh sách học sinh của một khối (mặc định: Khối 10).
+    - Nếu học sinh chưa có tài khoản: tự động tạo tài khoản STUDENT và liên kết vào bảng students.
+    - Nếu đã có tài khoản: giữ nguyên hoặc đặt lại mật khẩu nếu reset_existing_passwords=true.
+    Trả về bảng tài khoản chi tiết (STT, Mã HS, Họ Tên, Lớp, Tên Đăng Nhập, Mật Khẩu, Trạng Thái).
+    """
+    _check_school_scope(school_id, current)
+    if req.grade_level not in (10, 11, 12):
+        raise HTTPException(422, "Khối lớp phải là 10, 11 hoặc 12.")
+
+    if req.default_password:
+        try:
+            validate_password_strength(req.default_password)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    conn = get_db()
+    try:
+        sql = """
+            SELECT s.id, s.user_id, s.student_code, s.full_name, s.dob, s.gender, s.parent_phone,
+                   c.id AS class_id, c.name AS class_name, COALESCE(c.grade_level, ?) AS grade_level
+            FROM students s
+            JOIN classes c ON s.class_id = c.id
+            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0 AND c.is_active=1
+              AND (c.grade_level=? OR (c.grade_level IS NULL AND c.name LIKE ?))
+        """
+        params: list = [req.grade_level, school_id, req.grade_level, f"{req.grade_level}%"]
+        if req.class_id:
+            sql += " AND c.id=?"
+            params.append(req.class_id)
+        sql += " ORDER BY c.name ASC, s.student_code ASC, s.full_name ASC"
+
+        students = conn.execute(sql, tuple(params)).fetchall()
+        if not students:
+            return {
+                "status": "success",
+                "grade_level": req.grade_level,
+                "total_students": 0,
+                "created_count": 0,
+                "reset_count": 0,
+                "existing_count": 0,
+                "accounts": [],
+                "message": f"Không tìm thấy học sinh khối {req.grade_level} nào trong trường.",
+            }
+
+        accounts = []
+        created_count = 0
+        reset_count = 0
+        existing_count = 0
+
+        for idx, stu in enumerate(students, start=1):
+            s_code = (stu["student_code"] or f"HS{school_id}-{stu['id']}").strip()
+            existing_user = None
+            if stu["user_id"]:
+                existing_user = conn.execute("SELECT id, username FROM users WHERE id=?", (stu["user_id"],)).fetchone()
+
+            if existing_user:
+                if req.reset_existing_passwords:
+                    plain_pw = req.default_password or _generate_compliant_password()
+                    salt = generate_salt()
+                    pw_hash = hash_password(plain_pw, salt)
+                    conn.execute(
+                        "UPDATE users SET password_hash=?, salt=?, updated_at=datetime('now','localtime') WHERE id=?",
+                        (pw_hash, salt, existing_user["id"])
+                    )
+                    conn.execute(
+                        "UPDATE user_refresh_tokens SET revoked_at=datetime('now','localtime') WHERE user_id=? AND revoked_at IS NULL",
+                        (existing_user["id"],)
+                    )
+                    reset_count += 1
+                    acc_status = "PASSWORD_RESET"
+                else:
+                    plain_pw = "(Giữ nguyên mật khẩu hiện tại)"
+                    existing_count += 1
+                    acc_status = "EXISTING"
+
+                accounts.append({
+                    "stt": idx,
+                    "student_id": stu["id"],
+                    "user_id": existing_user["id"],
+                    "student_code": s_code,
+                    "full_name": stu["full_name"],
+                    "class_name": stu["class_name"],
+                    "username": existing_user["username"],
+                    "password": plain_pw,
+                    "status": acc_status,
+                })
+                continue
+
+            # Tạo username duy nhất từ student_code
+            base_username = re.sub(r"[^a-zA-Z0-9._-]", "", s_code).lower() or f"hs{school_id}_{stu['id']}"
+            username = base_username
+            suffix = 1
+            while conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone():
+                username = f"{base_username}_{suffix}"
+                suffix += 1
+
+            plain_pw = req.default_password or _generate_compliant_password()
+            salt = generate_salt()
+            pw_hash = hash_password(plain_pw, salt)
+
+            cur = conn.execute("""
+                INSERT INTO users (
+                    school_id, username, phone, password_hash, salt,
+                    full_name, dob, gender, role, status,
+                    verified_status, verification_method, verification_note,
+                    user_code, student_code, class_name, grade_level
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT', 'ACTIVE',
+                          'VERIFIED', 'ADMIN_BATCH_CREATE', ?, ?, ?, ?, ?)
+            """, (
+                school_id, username, stu["parent_phone"], pw_hash, salt,
+                stu["full_name"], stu["dob"], stu["gender"],
+                f"Tạo tự động theo danh sách khối {req.grade_level}",
+                s_code, s_code, stu["class_name"], stu["grade_level"]
+            ))
+            new_uid = cur.lastrowid
+            conn.execute("UPDATE students SET user_id=? WHERE id=?", (new_uid, stu["id"]))
+            created_count += 1
+
+            accounts.append({
+                "stt": idx,
+                "student_id": stu["id"],
+                "user_id": new_uid,
+                "student_code": s_code,
+                "full_name": stu["full_name"],
+                "class_name": stu["class_name"],
+                "username": username,
+                "password": plain_pw,
+                "status": "CREATED",
+            })
+
+        conn.commit()
+        log.info(
+            f"[USERS] Tạo bảng tài khoản khối {req.grade_level} tại trường #{school_id}: "
+            f"tạo mới {created_count}, đặt lại MK {reset_count}, giữ nguyên {existing_count}."
+        )
+        return {
+            "status": "success",
+            "grade_level": req.grade_level,
+            "total_students": len(accounts),
+            "created_count": created_count,
+            "reset_count": reset_count,
+            "existing_count": existing_count,
+            "accounts": accounts,
+            "message": f"Đã xử lý {len(accounts)} học sinh khối {req.grade_level} (tạo mới {created_count}, đặt lại MK {reset_count}).",
+        }
+    finally:
+        conn.close()
+
+
+@router.delete("/{user_id}")
+async def delete_school_user(
+    school_id: int,
+    user_id: int,
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """Xóa một tài khoản cấp dưới khỏi trường học."""
+    _check_school_scope(school_id, current)
+
+    caller_id = _get_caller_id(current)
+    if caller_id is not None and user_id == caller_id:
+        raise HTTPException(400, "Không thể tự xóa tài khoản của chính mình.")
+
+    conn = get_db()
+    try:
+        target = conn.execute("SELECT * FROM users WHERE id=? AND school_id=?", (user_id, school_id)).fetchone()
+        if not target:
+            raise HTTPException(404, "Không tìm thấy người dùng trong trường này.")
+
+        target_dict = dict(target)
+        _verify_subordinate_access(current, target_dict)
+
+        _delete_user_safely(conn, user_id)
+        conn.commit()
+
+        log.info(
+            f"[USERS] User #{current.get('id')} đã xóa tài khoản #{user_id} ({target_dict.get('full_name')}) tại trường #{school_id}."
+        )
+
+        return {
+            "status": "success",
+            "deleted_id": user_id,
+            "message": f"Đã xóa tài khoản '{target_dict.get('full_name')}' thành công.",
         }
     finally:
         conn.close()

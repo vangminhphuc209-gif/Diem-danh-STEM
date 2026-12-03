@@ -20,11 +20,20 @@ from app.database import get_db
 from app.core.security import (
     generate_salt, hash_password, verify_password,
     create_access_token, decode_access_token,
-    create_access_token_with_jti, create_refresh_token
+    create_access_token_with_jti, create_refresh_token,
+    constant_time_equals, decode_and_validate_image_b64,
+    validate_password_strength,
 )
 from app.core.deps import get_current_user, get_current_user_optional, require_role
-from app.config import OTP_EXPIRE_MINUTES, OTP_LENGTH, OTP_DEV_MODE, UPLOAD_DIR, BASE_DIR, MAX_UPLOAD_MB
-from app.core.rate_limit import check_rate_limit, get_client_ip
+from app.config import (
+    APP_DEBUG, JWT_EXPIRE_HOURS,
+    OTP_EXPIRE_MINUTES, OTP_LENGTH, OTP_DEV_MODE,
+    UPLOAD_DIR, BASE_DIR, MAX_UPLOAD_MB,
+)
+from app.core.rate_limit import (
+    check_rate_limit, get_client_ip,
+    check_account_lockout, record_auth_failure, clear_auth_failures,
+)
 from app.core.code_generator import generate_role_code, get_role_prefix
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
@@ -123,11 +132,25 @@ def _make_token(user_row: dict) -> str:
 # ─────────────────────────────────────────────────
 # REGISTER
 # ─────────────────────────────────────────────────
+ALLOWED_SELF_REGISTER_ROLES = {"STUDENT", "PARENT", "TEACHER", "INSPECTOR", "HEADMASTER"}
+
+
 @router.post("/register")
-async def register(req: RegisterRequest):
+async def register(req: RegisterRequest, request: Request):
+    check_rate_limit(f"register:{get_client_ip(request)}", max_calls=10, window_seconds=60)
+    try:
+        validate_password_strength(req.password or "")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
     conn = get_db()
     try:
         req_role = (req.role or "STUDENT").strip().upper()
+        if req_role not in ALLOWED_SELF_REGISTER_ROLES:
+            raise HTTPException(403, "Không được phép tự đăng ký vai trò quản trị này.")
+
+        if not req.school_id and req_role not in ("STUDENT", "PARENT"):
+            raise HTTPException(403, "Vai trò này bắt buộc phải chọn trường học và có mã mời hợp lệ.")
 
         # 1. Validate school if provided
         school = None
@@ -142,12 +165,14 @@ async def register(req: RegisterRequest):
 
             if role_cfg.get("require_phone") and not req.phone:
                 raise HTTPException(422, f"Trường {school['name']} yêu cầu bắt buộc nhập Số Điện Thoại cho vai trò {req_role}.")
-            if role_cfg.get("require_invite_code") and req_role in ("TEACHER", "INSPECTOR"):
+            if req_role in ("TEACHER", "INSPECTOR"):
                 valid_code = school["teacher_invite_code"] if req_role == "TEACHER" else school["inspector_invite_code"]
-                if req.invite_code != valid_code:
+                if not valid_code or not req.invite_code or not constant_time_equals(req.invite_code.strip(), str(valid_code).strip()):
                     raise HTTPException(422, "Mã mời không đúng hoặc đã hết hạn. Liên hệ Ban Giám Hiệu.")
-            if req_role == "HEADMASTER" and req.invite_code != school["bgh_invite_code"]:
-                raise HTTPException(422, "Mã mời Ban Giám Hiệu không đúng.")
+            if req_role == "HEADMASTER":
+                valid_bgh = school["bgh_invite_code"]
+                if not valid_bgh or not req.invite_code or not constant_time_equals(req.invite_code.strip(), str(valid_bgh).strip()):
+                    raise HTTPException(422, "Mã mời Ban Giám Hiệu không đúng.")
 
         # 2. Check duplicate username & phone
         if req.school_id:
@@ -312,6 +337,8 @@ async def register(req: RegisterRequest):
 @router.post("/login")
 async def login(req: LoginRequest, request: Request, response: Response):
     check_rate_limit(f"login:{get_client_ip(request)}", max_calls=5, window_seconds=60)
+    acct_key = f"acct_login:{req.username_or_phone.strip().lower()}"
+    check_account_lockout(acct_key, max_failures=5, window_seconds=300)
     conn = get_db()
     try:
         username_lower = req.username_or_phone.strip().lower()
@@ -325,9 +352,13 @@ async def login(req: LoginRequest, request: Request, response: Response):
 
             from app.config import PLATFORM_ADMIN_PASSWORD
             is_valid = False
-            if admin and verify_password(req.password, admin["salt"], admin["password_hash"]):
+            if admin and admin["password_hash"] and verify_password(req.password, admin["salt"], admin["password_hash"]):
                 is_valid = True
-            elif PLATFORM_ADMIN_PASSWORD and req.password == PLATFORM_ADMIN_PASSWORD:
+            elif (
+                (not admin or not admin["password_hash"])
+                and PLATFORM_ADMIN_PASSWORD
+                and constant_time_equals(req.password, PLATFORM_ADMIN_PASSWORD)
+            ):
                 is_valid = True
                 new_salt = generate_salt()
                 new_hash = hash_password(PLATFORM_ADMIN_PASSWORD, new_salt)
@@ -337,7 +368,11 @@ async def login(req: LoginRequest, request: Request, response: Response):
                 admin = conn.execute("SELECT * FROM platform_admins WHERE email='admin@stemapp.vn'").fetchone()
 
             if not is_valid:
+                fails = record_auth_failure(acct_key, window_seconds=300)
+                if fails >= 5:
+                    log.warning(f"[SECURITY_AUDIT] Admin login locked out after {fails} failures from {get_client_ip(request)}")
                 raise HTTPException(401, "Tài khoản hoặc mật khẩu Quản Trị Viên không đúng.")
+            clear_auth_failures(acct_key)
 
             # Xác định school_id hợp lệ cho tài khoản admin
             target_school_id = req.school_id
@@ -386,7 +421,15 @@ async def login(req: LoginRequest, request: Request, response: Response):
             """, (admin_user_id, rt_jti))
             conn.commit()
             token = _make_token(admin_user)
-            response.set_cookie(key="access_token", value=token, max_age=86400 * 30, httponly=False, samesite="lax", path="/")
+            response.set_cookie(
+                key="access_token",
+                value=token,
+                max_age=JWT_EXPIRE_HOURS * 3600,
+                httponly=True,
+                secure=not APP_DEBUG,
+                samesite="lax",
+                path="/",
+            )
             return {
                 "status":        "success",
                 "message":       "Đăng nhập thành công với vai trò Quản Trị Viên Toàn Quyền.",
@@ -403,12 +446,17 @@ async def login(req: LoginRequest, request: Request, response: Response):
         """, (req.username_or_phone, req.username_or_phone, req.username_or_phone)).fetchall()
 
         if not candidates:
+            record_auth_failure(acct_key, window_seconds=300)
             raise HTTPException(401, "Tên đăng nhập hoặc Mật khẩu không đúng.")
 
         # Đối chiếu mật khẩu
         matching = [c for c in candidates if verify_password(req.password, c["salt"], c["password_hash"])]
         if not matching:
+            fails = record_auth_failure(acct_key, window_seconds=300)
+            if fails >= 5:
+                log.warning(f"[SECURITY_AUDIT] Account '{username_lower}' locked out after {fails} failed logins from {get_client_ip(request)}")
             raise HTTPException(401, "Tên đăng nhập hoặc Mật khẩu không đúng.")
+        clear_auth_failures(acct_key)
 
         # Xác định user chính xác (nếu chỉ định trường thì lấy theo trường, ngược lại tự động lấy user)
         if req.school_id is not None:
@@ -430,7 +478,15 @@ async def login(req: LoginRequest, request: Request, response: Response):
         conn.commit()
 
         token = _make_token(user_row)
-        response.set_cookie(key="access_token", value=token, max_age=86400 * 30, httponly=False, samesite="lax", path="/")
+        response.set_cookie(
+            key="access_token",
+            value=token,
+            max_age=JWT_EXPIRE_HOURS * 3600,
+            httponly=True,
+            secure=not APP_DEBUG,
+            samesite="lax",
+            path="/",
+        )
         return {
             "status":        "success",
             "message":       "Đăng nhập thành công.",
@@ -685,18 +741,26 @@ async def request_otp(req: OtpRequest, request: Request, current: dict | None = 
 @router.post("/verify/submit-otp")
 async def submit_otp(req: OtpSubmit, request: Request, current: dict | None = Depends(get_current_user_optional)):
     check_rate_limit(f"otp_sub:{get_client_ip(request)}:{req.target}", max_calls=5, window_seconds=300)
+    otp_fail_key = f"otp_fail:{req.school_id}:{req.target.strip()}"
+    check_account_lockout(otp_fail_key, max_failures=5, window_seconds=300)
     conn = get_db()
     try:
         now = datetime.now().isoformat()
         otp_row = conn.execute("""
             SELECT * FROM verification_otps
-            WHERE school_id=? AND target=? AND otp_code=?
+            WHERE school_id=? AND target=?
               AND expires_at > ? AND used_at IS NULL
             ORDER BY created_at DESC LIMIT 1
-        """, (req.school_id, req.target, req.otp_code, now)).fetchone()
+        """, (req.school_id, req.target, now)).fetchone()
 
-        if not otp_row:
+        if not otp_row or not constant_time_equals(req.otp_code.strip(), otp_row["otp_code"]):
+            fails = record_auth_failure(otp_fail_key, window_seconds=300)
+            if otp_row and fails >= 5:
+                conn.execute("UPDATE verification_otps SET used_at='LOCKED_MAX_ATTEMPTS' WHERE id=?", (otp_row["id"],))
+                conn.commit()
+                log.warning(f"[SECURITY_AUDIT] OTP invalidated after {fails} failed attempts for target {req.target}")
             raise HTTPException(400, "Mã OTP không hợp lệ hoặc đã hết hạn.")
+        clear_auth_failures(otp_fail_key)
 
         # Mark OTP used
         conn.execute("UPDATE verification_otps SET used_at=? WHERE id=?", (now, otp_row["id"]))
@@ -733,26 +797,18 @@ async def submit_otp(req: OtpSubmit, request: Request, current: dict | None = De
 # ─────────────────────────────────────────────────
 @router.post("/verify/submit-id-card")
 async def submit_id_card(req: IDCardSubmit, current: dict = Depends(get_current_user)):
+    try:
+        img_bytes, ext = decode_and_validate_image_b64(req.doc_data_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
     conn = get_db()
     try:
-        # Save doc_data_url as a file (in uploads dir)
-        import base64, os
-        from app.config import UPLOAD_DIR
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-        ext = "jpg"
-        if ";base64," in req.doc_data_url:
-            mime_part = req.doc_data_url.split(";")[0].split("/")[-1]
-            if mime_part in ("png", "jpg", "jpeg", "webp"):
-                ext = mime_part
-            raw = req.doc_data_url.split(",", 1)[1]
-        else:
-            raw = req.doc_data_url
-
-        fname    = f"idcard_{current['user_id']}_{int(datetime.now().timestamp())}.{ext}"
-        fpath    = UPLOAD_DIR / fname
+        fname = f"idcard_{current['user_id']}_{int(datetime.now().timestamp())}.{ext}"
+        fpath = UPLOAD_DIR / fname
         with open(fpath, "wb") as f:
-            f.write(base64.b64decode(raw + "=="))
+            f.write(img_bytes)
 
         doc_url = f"/uploads/{fname}"
 
@@ -912,6 +968,18 @@ async def refresh_access_token(req: RefreshRequest):
         if not user or user["status"] != "ACTIVE":
             raise HTTPException(401, "Tài khoản không hợp lệ hoặc đã bị khóa.")
 
+        # Rotate refresh token: revoke old token and issue a fresh one
+        conn.execute(
+            "UPDATE user_refresh_tokens SET revoked_at=datetime('now','localtime') WHERE id=?",
+            (rt_row["id"],)
+        )
+        new_rt, new_rt_jti = create_refresh_token(user_id)
+        conn.execute("""
+            INSERT INTO user_refresh_tokens (user_id, jti, expires_at)
+            VALUES (?, ?, datetime('now', '+14 days'))
+        """, (user_id, new_rt_jti))
+        conn.commit()
+
         user_dict = dict(user)
         new_token, new_jti = create_access_token_with_jti({
             "sub":            str(user_dict["id"]),
@@ -922,7 +990,7 @@ async def refresh_access_token(req: RefreshRequest):
             "full_name":      user_dict["full_name"],
             "verified_status": user_dict.get("verified_status", "UNVERIFIED"),
         })
-        return {"access_token": new_token, "token_type": "bearer"}
+        return {"access_token": new_token, "refresh_token": new_rt, "token_type": "bearer"}
     finally:
         conn.close()
 
@@ -987,8 +1055,12 @@ class AdminResetPasswordRequest(BaseModel):
 @router.post("/change-password")
 async def change_password(req: ChangePasswordRequest, current: dict = Depends(get_current_user)):
     """Đổi mật khẩu cho người dùng đang đăng nhập (áp dụng cho mọi vai trò, bao gồm ADMIN)."""
-    if len(req.new_password) < 6:
-        raise HTTPException(400, "Mật khẩu mới phải có ít nhất 6 ký tự.")
+    try:
+        validate_password_strength(req.new_password or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if req.new_password == req.old_password:
+        raise HTTPException(400, "Mật khẩu mới không được trùng với mật khẩu cũ.")
 
     conn = get_db()
     try:
@@ -1011,6 +1083,14 @@ async def change_password(req: ChangePasswordRequest, current: dict = Depends(ge
                 "UPDATE platform_admins SET password_hash=?, salt=? WHERE id=?",
                 (new_hash, new_salt, admin["id"])
             )
+            conn.execute(
+                "UPDATE user_refresh_tokens SET revoked_at=datetime('now','localtime') WHERE user_id=? AND revoked_at IS NULL",
+                (user_id,)
+            )
+            if current.get("jti") and current.get("exp"):
+                from datetime import timezone
+                exp_dt = datetime.fromtimestamp(current["exp"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                conn.execute("INSERT OR IGNORE INTO token_blacklist (jti, expires_at) VALUES (?, ?)", (current["jti"], exp_dt))
             conn.commit()
             log.info(f"[AUTH] Platform Admin {admin['email']} đổi mật khẩu thành công.")
             return {"status": "success", "message": "Đổi mật khẩu thành công."}
@@ -1027,6 +1107,14 @@ async def change_password(req: ChangePasswordRequest, current: dict = Depends(ge
             "UPDATE users SET password_hash=?, salt=?, updated_at=datetime('now','localtime') WHERE id=?",
             (new_hash, new_salt, user_id)
         )
+        conn.execute(
+            "UPDATE user_refresh_tokens SET revoked_at=datetime('now','localtime') WHERE user_id=? AND revoked_at IS NULL",
+            (user_id,)
+        )
+        if current.get("jti") and current.get("exp"):
+            from datetime import timezone
+            exp_dt = datetime.fromtimestamp(current["exp"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute("INSERT OR IGNORE INTO token_blacklist (jti, expires_at) VALUES (?, ?)", (current["jti"], exp_dt))
         conn.commit()
         log.info(f"[AUTH] User {user['username']} (ID: {user_id}) đổi mật khẩu thành công.")
         return {"status": "success", "message": "Đổi mật khẩu thành công."}
@@ -1040,8 +1128,10 @@ async def admin_reset_password(
     current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
 ):
     """Admin hoặc Hiệu trưởng đặt lại mật khẩu cho thành viên."""
-    if len(req.new_password) < 6:
-        raise HTTPException(400, "Mật khẩu mới phải có ít nhất 6 ký tự.")
+    try:
+        validate_password_strength(req.new_password or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     conn = get_db()
     try:
         user = conn.execute("SELECT * FROM users WHERE id=?", (req.user_id,)).fetchone()
@@ -1055,6 +1145,10 @@ async def admin_reset_password(
         conn.execute(
             "UPDATE users SET password_hash=?, salt=?, updated_at=datetime('now','localtime') WHERE id=?",
             (new_hash, new_salt, req.user_id)
+        )
+        conn.execute(
+            "UPDATE user_refresh_tokens SET revoked_at=datetime('now','localtime') WHERE user_id=? AND revoked_at IS NULL",
+            (req.user_id,)
         )
         conn.commit()
         return {"status": "success", "message": f"Đã đặt lại mật khẩu cho {user['full_name']} thành công."}
@@ -1204,14 +1298,13 @@ async def forgot_password_request_otp(req: ForgotPasswordRequest, request: Reque
             "target_masked": masked,
             "school_id": target_school_id,
             "identity": identity_clean,
-            "phone": target_contact
         }
 
         # Trong chế độ phát triển (DEV_MODE), trả về dev_otp để người dùng thử nghiệm nhanh
         if OTP_DEV_MODE:
             response_data["dev_otp"] = otp_code
 
-        log.info(f"[FORGOT-PASSWORD] OTP {otp_code} generated for phone/identity: {identity_clean} (User ID: {user_id})")
+        log.info(f"[FORGOT-PASSWORD] OTP generated for identity: {masked} (User ID: {user_id})")
         return response_data
     finally:
         conn.close()
@@ -1227,10 +1320,14 @@ async def forgot_password_reset(req: ResetPasswordWithOtpRequest, request: Reque
     if not identity_clean or not otp_clean:
         raise HTTPException(400, "Vui lòng nhập đầy đủ số điện thoại và mã OTP.")
 
-    if len(new_password) < 6:
-        raise HTTPException(400, "Mật khẩu mới phải có tối thiểu 6 ký tự.")
+    try:
+        validate_password_strength(new_password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
     check_rate_limit(f"forgot_pwd_reset:{get_client_ip(request)}", max_calls=10, window_seconds=300)
+    otp_fail_key = f"forgot_otp_fail:{identity_clean.lower()}"
+    check_account_lockout(otp_fail_key, max_failures=5, window_seconds=300)
 
     conn = get_db()
     try:
@@ -1294,14 +1391,19 @@ async def forgot_password_reset(req: ResetPasswordWithOtpRequest, request: Reque
             SELECT * FROM verification_otps
             WHERE (user_id=? OR target=? OR target=? OR target=?)
               AND otp_type='FORGOT_PASSWORD'
-              AND otp_code=?
               AND expires_at > ?
               AND used_at IS NULL
             ORDER BY id DESC LIMIT 1
-        """, (user_id, identity_lower, identity_clean, phone_norm, otp_clean, now)).fetchone()
+        """, (user_id, identity_lower, identity_clean, phone_norm, now)).fetchone()
 
-        if not otp_row:
+        if not otp_row or not constant_time_equals(otp_clean, otp_row["otp_code"]):
+            fails = record_auth_failure(otp_fail_key, window_seconds=300)
+            if otp_row and fails >= 5:
+                conn.execute("UPDATE verification_otps SET used_at='LOCKED_MAX_ATTEMPTS' WHERE id=?", (otp_row["id"],))
+                conn.commit()
+                log.warning(f"[SECURITY_AUDIT] Forgot-password OTP invalidated after {fails} failed attempts for user {user_id}")
             raise HTTPException(400, "Mã OTP không chính xác hoặc đã hết hạn. Vui lòng lấy mã mới.")
+        clear_auth_failures(otp_fail_key)
 
         # Hash mật khẩu mới an toàn bằng PBKDF2 salt
         new_salt = generate_salt()

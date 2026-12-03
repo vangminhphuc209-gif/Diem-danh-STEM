@@ -6,6 +6,7 @@ import json, logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from typing import Dict, List, Optional
 from app.core.security import decode_access_token
+from app.core.deps import is_token_blacklisted
 from app.config import APP_DEBUG
 
 router = APIRouter(tags=["WebSocket"])
@@ -23,6 +24,8 @@ async def websocket_live(
 ):
     # Verify authentication token (H-8)
     user = decode_access_token(token) if token else None
+    if user and is_token_blacklisted(user.get("jti")):
+        user = None
     if not user:
         if not APP_DEBUG:
             log.warning(f"[WS] Connection rejected for school {school_id}: Missing or invalid token.")

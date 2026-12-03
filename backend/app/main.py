@@ -6,15 +6,18 @@ Backend CHỈ xử lý: /api/v1/*, /ws/*, /uploads/*, /health, /docs
 import logging, time
 from pathlib import Path
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
+from starlette.responses import FileResponse
 
 from app.config import (
     APP_TITLE, APP_VERSION, APP_DESCRIPTION, APP_DEBUG,
     CORS_ORIGINS, UPLOAD_DIR
 )
+from app.core.security import decode_access_token
+from app.core.deps import is_token_blacklisted
 from app.database import init_db, cleanup_expired_tokens
 from app.services.cleanup_service import start_cleanup_scheduler, stop_cleanup_scheduler
 from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts, honor, parents, users
@@ -61,11 +64,11 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[o for o in CORS_ORIGINS if o != "*"] if has_wildcard else CORS_ORIGINS,
     allow_origin_regex=(
-        r"https?://.*" if (has_wildcard or APP_DEBUG) else None
+        r"https?://(localhost|127\.0\.0\.1)(:\d+)?" if (has_wildcard or APP_DEBUG) else None
     ),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With", "Accept", "Origin"],
     expose_headers=["X-Process-Time-ms"],
 )
 
@@ -79,6 +82,14 @@ async def security_and_timing_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), payment=()"
+    if not APP_DEBUG:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    path = request.url.path
+    if path.startswith("/api/v1/auth") or path.startswith("/api/v1/platform") or "/compliance/" in path:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 # ── API Routers ───────────────────────────────────
@@ -101,11 +112,37 @@ app.include_router(honor.router)
 app.include_router(parents.router)
 app.include_router(users.router)
 
-# ── Uploads (user-generated files only) ──────────
-if UPLOAD_DIR.exists():
-    app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
+# ── Uploads (protected sensitive docs + path traversal guard) ──────────
+@app.get("/uploads/{file_path:path}")
+async def serve_upload_file(file_path: str, request: Request):
+    upload_root = UPLOAD_DIR.resolve()
+    target = (upload_root / file_path).resolve()
+    if not target.is_relative_to(upload_root) or not target.is_file():
+        raise HTTPException(404, "Không tìm thấy tệp.")
 
-from starlette.responses import FileResponse
+    norm_rel = file_path.replace("\\", "/").lstrip("/")
+    is_idcard = norm_rel.startswith("idcard_") or "/idcard_" in norm_rel
+    is_report = norm_rel.startswith("reports/")
+
+    if is_idcard or is_report:
+        auth_header = request.headers.get("authorization", "")
+        jwt_token = request.cookies.get("access_token")
+        if not jwt_token and auth_header.startswith("Bearer "):
+            jwt_token = auth_header.removeprefix("Bearer ").strip()
+        claims = decode_access_token(jwt_token) if jwt_token else None
+        if not claims or is_token_blacklisted(claims.get("jti")):
+            raise HTTPException(401, "Yêu cầu đăng nhập để xem tài liệu bảo mật.")
+
+        if is_idcard:
+            role = claims.get("role", "")
+            uid = str(claims.get("user_id") or claims.get("sub") or "")
+            fname = target.name
+            owner_prefix = f"idcard_{uid}_"
+            if role not in ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR", "TEACHER") and not fname.startswith(owner_prefix):
+                log.warning(f"[SECURITY_AUDIT] Unauthorized ID card access attempt by user {uid} on {fname}")
+                raise HTTPException(403, "Không có quyền xem giấy tờ tùy thân này.")
+
+    return FileResponse(target)
 
 # ── Frontend Web Static Files (All-in-One Serving) ──
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend-web"

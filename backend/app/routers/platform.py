@@ -3,13 +3,17 @@ backend/app/routers/platform.py — Platform Super Admin API
 Manage all schools, global stats, platform admin auth.
 """
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
 
 from app.database import get_db
-from app.core.security import verify_password, hash_password, generate_salt, create_access_token_with_jti, create_refresh_token
+from app.core.security import (
+    verify_password, hash_password, generate_salt,
+    create_access_token_with_jti, create_refresh_token, constant_time_equals,
+)
 from app.core.deps import get_current_user
+from app.core.rate_limit import check_rate_limit, get_client_ip
 
 router = APIRouter(prefix="/api/v1/platform", tags=["Platform Admin"])
 log    = logging.getLogger("stem.platform")
@@ -31,8 +35,9 @@ def require_platform_admin(current: dict = Depends(get_current_user)):
 
 
 @router.post("/login")
-async def platform_login(req: PlatformLogin):
+async def platform_login(req: PlatformLogin, request: Request):
     """Super Admin login — xác thực qua database platform_admins (không hardcode password)."""
+    check_rate_limit(f"platform_login:{get_client_ip(request)}", max_calls=5, window_seconds=60)
     conn = get_db()
     try:
         # Tra cứu trong bảng platform_admins theo email
@@ -43,9 +48,13 @@ async def platform_login(req: PlatformLogin):
 
         from app.config import PLATFORM_ADMIN_PASSWORD
         is_valid = False
-        if admin and verify_password(req.password, admin["salt"], admin["password_hash"]):
+        if admin and admin["password_hash"] and verify_password(req.password, admin["salt"], admin["password_hash"]):
             is_valid = True
-        elif PLATFORM_ADMIN_PASSWORD and req.password == PLATFORM_ADMIN_PASSWORD:
+        elif (
+            (not admin or not admin["password_hash"])
+            and PLATFORM_ADMIN_PASSWORD
+            and constant_time_equals(req.password, PLATFORM_ADMIN_PASSWORD)
+        ):
             is_valid = True
             new_salt = generate_salt()
             new_hash = hash_password(PLATFORM_ADMIN_PASSWORD, new_salt)

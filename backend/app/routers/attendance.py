@@ -18,6 +18,7 @@ from typing import Optional
 from app.database import get_db
 from app.config import UPLOAD_DIR
 from app.core.deps import get_current_user, require_role
+from app.core.security import decode_and_validate_image_b64
 from app.services.notification_service import notify_parent_attendance
 from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.routers.websocket import broadcast_to_school
@@ -283,13 +284,10 @@ async def edge_sync(school_id: int, req: AttendanceSync, background_tasks: Backg
                 proof_image_url = req.proof_image_url
                 if req.proof_image_base64:
                     try:
+                        img_bytes, ext = decode_and_validate_image_b64(req.proof_image_base64)
                         proofs_dir = UPLOAD_DIR / "proofs"
                         proofs_dir.mkdir(parents=True, exist_ok=True)
-                        raw_b64 = req.proof_image_base64
-                        if "," in raw_b64:
-                            raw_b64 = raw_b64.split(",", 1)[1]
-                        img_bytes = base64.b64decode(raw_b64)
-                        fn = f"stranger_{school_id}_{station['id']}_{date_only}_{int(time.time()*1000)}.jpg"
+                        fn = f"stranger_{school_id}_{station['id']}_{date_only}_{int(time.time()*1000)}.{ext}"
                         (proofs_dir / fn).write_bytes(img_bytes)
                         proof_image_url = f"/uploads/proofs/{fn}"
                     except Exception as e:

@@ -24,8 +24,8 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.config import UPLOAD_DIR
 from app.routers.websocket import broadcast_to_school
-from app.core.deps import require_role
-from app.core.security import decode_access_token
+from app.core.deps import require_role, is_token_blacklisted
+from app.core.security import decode_access_token, constant_time_equals, decode_and_validate_image_b64
 from app.services.camera_service import CameraService
 from app.services.camera_stream_service import CameraStreamService
 
@@ -253,7 +253,7 @@ async def get_runtime_config(
     cam = CameraService.get_camera_by_id(school_id, camera_id)
     if not cam:
         raise HTTPException(404, "Không tìm thấy trạm camera.")
-    if cam["secret_key"] != secret_key:
+    if not cam["secret_key"] or not constant_time_equals(cam["secret_key"], secret_key):
         raise HTTPException(403, "Secret key không hợp lệ.")
 
     return {
@@ -399,6 +399,97 @@ async def test_camera_connection(
         raise HTTPException(500, f"Lỗi kiểm tra kết nối: {str(e)}")
 
 
+def _process_camera_occlusion_alert(
+    conn,
+    station,
+    school_id: int,
+    camera_id: int,
+    req: CameraOcclusionAlert,
+    background_tasks: BackgroundTasks,
+):
+    # Kiểm tra nếu tính năng cảnh báo che khuất đang bị tắt trên camera này
+    if station["occlusion_check"] == 0:
+        return {
+            "status": "ignored",
+            "message": f"Tính năng cảnh báo che khuất đang TẮT trên trạm '{station['name']}'."
+        }
+
+    st_name = station["name"] or f"Camera #{camera_id}"
+    st_loc = station["location"] or "Khu vực cổng trường"
+    occlusion_pct = round(float(req.occlusion_percent), 1)
+
+    # Lưu ảnh bằng chứng nếu có (có kiểm tra kích thước & magic bytes)
+    proof_image_url = None
+    if req.proof_image_base64:
+        try:
+            img_bytes, ext = decode_and_validate_image_b64(req.proof_image_base64)
+            proofs_dir = UPLOAD_DIR / "proofs"
+            proofs_dir.mkdir(parents=True, exist_ok=True)
+            fn = f"occlusion_{school_id}_{camera_id}_{int(time.time()*1000)}.{ext}"
+            (proofs_dir / fn).write_bytes(img_bytes)
+            proof_image_url = f"/uploads/proofs/{fn}"
+        except Exception as e:
+            log.warning(f"Không thể lưu ảnh che khuất camera: {e}")
+
+    now_dt = datetime.now()
+    iso_timestamp = now_dt.isoformat()
+    date_only = now_dt.strftime("%Y-%m-%d")
+
+    alert_title = f"🚨 CẢNH BÁO: CAMERA BỊ CHE KHUẤT ({int(occlusion_pct)}%)"
+    alert_desc = f"Camera '{st_name}' ({st_loc}) đang bị che khuất {occlusion_pct}%, mất khả năng nhìn thấy! Giám thị và Ban Giám Hiệu cần kiểm tra xử lý ngay."
+
+    # Chống spam cảnh báo nếu vừa mới gửi trong vòng 20 giây gần nhất cho cùng camera
+    recent_alert = conn.execute("""
+        SELECT id, timestamp FROM security_alerts
+        WHERE school_id=? AND camera_station_id=? AND alert_type='CAMERA_OCCLUSION' AND date_only=?
+        ORDER BY id DESC LIMIT 1
+    """, (school_id, camera_id, date_only)).fetchone()
+
+    should_insert = True
+    if recent_alert:
+        try:
+            r_dt = datetime.fromisoformat(recent_alert["timestamp"].replace(" ", "T"))
+            if abs((now_dt - r_dt).total_seconds()) < 20:
+                should_insert = False
+                if proof_image_url:
+                    conn.execute("UPDATE security_alerts SET proof_image_url=? WHERE id=?", (proof_image_url, recent_alert["id"]))
+                    conn.commit()
+        except Exception:
+            pass
+
+    if should_insert:
+        conn.execute("""
+            INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
+            VALUES (?, ?, 'CAMERA_OCCLUSION', ?, ?, 'IN', ?, ?, ?)
+        """, (school_id, camera_id, alert_title, alert_desc, proof_image_url, iso_timestamp, date_only))
+        conn.commit()
+
+        # Phát thông báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
+        ws_payload = {
+            "type": "SECURITY_ALERT",
+            "alert_type": "CAMERA_OCCLUSION",
+            "title": alert_title,
+            "message": alert_desc,
+            "station_name": st_name,
+            "station_id": camera_id,
+            "location": st_loc,
+            "occlusion_percent": occlusion_pct,
+            "timestamp": iso_timestamp,
+            "proof_image_url": proof_image_url
+        }
+        background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
+        log.warning(f"[SECURITY] 🚨 Cảnh báo camera bị che khuất: {st_name} ({occlusion_pct}%) tại trường {school_id}")
+
+    return {
+        "status": "success",
+        "message": f"Đã ghi nhận cảnh báo che khuất camera {st_name} ({occlusion_pct}%)",
+        "camera_id": camera_id,
+        "camera_name": st_name,
+        "occlusion_percent": occlusion_pct,
+        "proof_image_url": proof_image_url
+    }
+
+
 @router.post("/{camera_id}/occlusion-alert")
 async def report_camera_occlusion(
     school_id: int,
@@ -407,8 +498,8 @@ async def report_camera_occlusion(
     background_tasks: BackgroundTasks
 ):
     """
-    Tiếp nhận cảnh báo camera bị che khuất (>=60%) từ máy trạm Edge hoặc kiểm tra.
-    Tự động ghi nhận Security Alert và phát thông báo khẩn cấp qua WebSocket cho Giám Thị & BGH.
+    Tiếp nhận cảnh báo camera bị che khuất (>=60%) từ máy trạm Edge.
+    Bắt buộc phải có secret_key hợp lệ khớp với trạm camera.
     """
     conn = get_db()
     try:
@@ -419,93 +510,10 @@ async def report_camera_occlusion(
         if not station:
             raise HTTPException(404, "Không tìm thấy trạm camera.")
 
-        if req.secret_key and station["secret_key"] and req.secret_key != station["secret_key"]:
-            raise HTTPException(401, "Mã bí mật trạm camera không khớp.")
+        if not station["secret_key"] or not req.secret_key or not constant_time_equals(req.secret_key, station["secret_key"]):
+            raise HTTPException(401, "Mã bí mật trạm camera không khớp hoặc bị thiếu.")
 
-        # Kiểm tra nếu tính năng cảnh báo che khuất đang bị tắt trên camera này
-        if station["occlusion_check"] == 0:
-            return {
-                "status": "ignored",
-                "message": f"Tính năng cảnh báo che khuất đang TẮT trên trạm '{station['name']}'."
-            }
-
-        st_name = station["name"] or f"Camera #{camera_id}"
-        st_loc = station["location"] or "Khu vực cổng trường"
-        occlusion_pct = round(float(req.occlusion_percent), 1)
-
-        # Lưu ảnh bằng chứng nếu có
-        proof_image_url = None
-        if req.proof_image_base64:
-            try:
-                proofs_dir = UPLOAD_DIR / "proofs"
-                proofs_dir.mkdir(parents=True, exist_ok=True)
-                raw_b64 = req.proof_image_base64
-                if "," in raw_b64:
-                    raw_b64 = raw_b64.split(",", 1)[1]
-                img_bytes = base64.b64decode(raw_b64)
-                fn = f"occlusion_{school_id}_{camera_id}_{int(time.time()*1000)}.jpg"
-                (proofs_dir / fn).write_bytes(img_bytes)
-                proof_image_url = f"/uploads/proofs/{fn}"
-            except Exception as e:
-                log.warning(f"Không thể lưu ảnh che khuất camera: {e}")
-
-        now_dt = datetime.now()
-        iso_timestamp = now_dt.isoformat()
-        date_only = now_dt.strftime("%Y-%m-%d")
-
-        alert_title = f"🚨 CẢNH BÁO: CAMERA BỊ CHE KHUẤT ({int(occlusion_pct)}%)"
-        alert_desc = f"Camera '{st_name}' ({st_loc}) đang bị che khuất {occlusion_pct}%, mất khả năng nhìn thấy! Giám thị và Ban Giám Hiệu cần kiểm tra xử lý ngay."
-
-        # Chống spam cảnh báo nếu vừa mới gửi trong vòng 20 giây gần nhất cho cùng camera
-        recent_alert = conn.execute("""
-            SELECT id, timestamp FROM security_alerts
-            WHERE school_id=? AND camera_station_id=? AND alert_type='CAMERA_OCCLUSION' AND date_only=?
-            ORDER BY id DESC LIMIT 1
-        """, (school_id, camera_id, date_only)).fetchone()
-
-        should_insert = True
-        if recent_alert:
-            try:
-                r_dt = datetime.fromisoformat(recent_alert["timestamp"].replace(" ", "T"))
-                if abs((now_dt - r_dt).total_seconds()) < 20:
-                    should_insert = False
-                    if proof_image_url:
-                        conn.execute("UPDATE security_alerts SET proof_image_url=? WHERE id=?", (proof_image_url, recent_alert["id"]))
-                        conn.commit()
-            except Exception:
-                pass
-
-        if should_insert:
-            conn.execute("""
-                INSERT INTO security_alerts (school_id, camera_station_id, alert_type, title, description, direction, proof_image_url, timestamp, date_only)
-                VALUES (?, ?, 'CAMERA_OCCLUSION', ?, ?, 'IN', ?, ?, ?)
-            """, (school_id, camera_id, alert_title, alert_desc, proof_image_url, iso_timestamp, date_only))
-            conn.commit()
-
-            # Phát thông báo khẩn cấp qua WebSocket cho toàn bộ Giám Thị, BGH, Giáo Viên
-            ws_payload = {
-                "type": "SECURITY_ALERT",
-                "alert_type": "CAMERA_OCCLUSION",
-                "title": alert_title,
-                "message": alert_desc,
-                "station_name": st_name,
-                "station_id": camera_id,
-                "location": st_loc,
-                "occlusion_percent": occlusion_pct,
-                "timestamp": iso_timestamp,
-                "proof_image_url": proof_image_url
-            }
-            background_tasks.add_task(broadcast_to_school, school_id, ws_payload)
-            log.warning(f"[SECURITY] 🚨 Cảnh báo camera bị che khuất: {st_name} ({occlusion_pct}%) tại trường {school_id}")
-
-        return {
-            "status": "success",
-            "message": f"Đã ghi nhận cảnh báo che khuất camera {st_name} ({occlusion_pct}%)",
-            "camera_id": camera_id,
-            "camera_name": st_name,
-            "occlusion_percent": occlusion_pct,
-            "proof_image_url": proof_image_url
-        }
+        return _process_camera_occlusion_alert(conn, station, school_id, camera_id, req, background_tasks)
     finally:
         conn.close()
 
@@ -519,11 +527,21 @@ async def test_camera_occlusion_alert(
 ):
     """Kiểm thử tính năng gửi cảnh báo camera bị che khuất (>60%) về Giám Thị & BGH."""
     _check_scope(school_id, current)
-    test_req = CameraOcclusionAlert(
-        occlusion_percent=75.0,
-        details="Thử nghiệm cảnh báo camera bị che khuất 75% từ Web Dashboard"
-    )
-    return await report_camera_occlusion(school_id, camera_id, test_req, background_tasks)
+    conn = get_db()
+    try:
+        station = conn.execute(
+            "SELECT * FROM camera_stations WHERE id=? AND school_id=?",
+            (camera_id, school_id)
+        ).fetchone()
+        if not station:
+            raise HTTPException(404, "Không tìm thấy trạm camera.")
+        test_req = CameraOcclusionAlert(
+            occlusion_percent=75.0,
+            details="Thử nghiệm cảnh báo camera bị che khuất 75% từ Web Dashboard"
+        )
+        return _process_camera_occlusion_alert(conn, station, school_id, camera_id, test_req, background_tasks)
+    finally:
+        conn.close()
 
 
 @router.post("/{camera_id}/auto-fix-ip")
@@ -602,7 +620,7 @@ def _authorize_viewer(
                 "SELECT secret_key FROM camera_stations WHERE id=? AND school_id=?",
                 (camera_id, school_id)
             ).fetchone()
-            if cam and cam["secret_key"] and cam["secret_key"].strip() == key.strip():
+            if cam and cam["secret_key"] and constant_time_equals(cam["secret_key"].strip(), key.strip()):
                 return {"role": "CAMERA_KEY", "school_id": school_id}
         finally:
             conn.close()
@@ -613,7 +631,7 @@ def _authorize_viewer(
         jwt_token = authorization.removeprefix("Bearer ").strip()
 
     claims = decode_access_token(jwt_token) if jwt_token else None
-    if not claims:
+    if not claims or is_token_blacklisted(claims.get("jti")):
         raise HTTPException(
             401,
             "Vui lòng đăng nhập trên trang Web để xem camera, hoặc dùng link có gắn ?token=... hoặc ?key=SECRET_KEY của camera."
@@ -658,7 +676,6 @@ async def camera_live_stream(
             "Pragma": "no-cache",
             "Expires": "0",
             "X-Accel-Buffering": "no",
-            "Access-Control-Allow-Origin": "*",
         }
     )
 
@@ -683,7 +700,6 @@ async def camera_snapshot(
         media_type="image/jpeg",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-            "Access-Control-Allow-Origin": "*",
         }
     )
 
@@ -692,9 +708,24 @@ async def camera_snapshot(
 async def camera_live_ws(
     websocket: WebSocket,
     school_id: int,
-    camera_id: int
+    camera_id: int,
+    token: Optional[str] = Query(None),
+    key: Optional[str] = Query(None),
+    secret: Optional[str] = Query(None),
 ):
-    """Truyền phát video qua WebSocket cho thiết bị mạng yếu."""
+    """Truyền phát video qua WebSocket cho thiết bị mạng yếu (bắt buộc xác thực)."""
+    eff_key = key or secret
+    cookie_token = websocket.cookies.get("access_token")
+    auth_header = websocket.headers.get("authorization", "")
+    try:
+        _authorize_viewer(
+            token, auth_header, school_id,
+            camera_id=camera_id, key=eff_key, cookie_token=cookie_token
+        )
+    except HTTPException as exc:
+        log.warning(f"[CAM-WS] Unauthorized WebSocket connection for school {school_id} cam {camera_id}: {exc.detail}")
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
     await CameraStreamService.proxy_camera_websocket(websocket, school_id, camera_id)
 
 
@@ -727,7 +758,6 @@ async def camera_webrtc_whep(
                 content=res.content,
                 status_code=res.status_code,
                 media_type="application/sdp",
-                headers={"Access-Control-Allow-Origin": "*"}
             )
         except Exception as e:
             raise HTTPException(502, f"Máy chủ WebRTC (go2rtc) chưa khởi động hoặc gặp lỗi: {e}")

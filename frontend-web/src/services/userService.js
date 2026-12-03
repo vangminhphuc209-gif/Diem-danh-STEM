@@ -33,4 +33,26 @@ export const userService = {
   /** Khóa hoặc mở khóa trạng thái hoạt động của thành viên cấp dưới */
   toggleSchoolUserStatus: (schoolId, userId, status = null) =>
     api.post(`/api/v1/s/${schoolId}/users/${userId}/toggle-status`, { status }),
+
+  /** Lọc danh sách tài khoản không sử dụng */
+  getUnusedSchoolUsers: (schoolId, params = {}) => {
+    const searchParams = new URLSearchParams();
+    if (params.inactive_days !== undefined) searchParams.append('inactive_days', String(params.inactive_days));
+    if (params.never_logged_in_only !== undefined) searchParams.append('never_logged_in_only', String(params.never_logged_in_only));
+    if (params.include_never_logged_in !== undefined) searchParams.append('include_never_logged_in', String(params.include_never_logged_in));
+    if (params.include_suspended !== undefined) searchParams.append('include_suspended', String(params.include_suspended));
+    if (params.min_age_days !== undefined) searchParams.append('min_age_days', String(params.min_age_days));
+    if (params.role && params.role !== 'ALL') searchParams.append('role', params.role);
+
+    const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
+    return api.get(`/api/v1/s/${schoolId}/users/unused${qs}`);
+  },
+
+  /** Xóa hàng loạt tài khoản không sử dụng */
+  bulkDeleteUnusedUsers: (schoolId, userIds) =>
+    api.post(`/api/v1/s/${schoolId}/users/unused/delete`, { user_ids: userIds }),
+
+  /** Xóa một tài khoản cấp dưới */
+  deleteSchoolUser: (schoolId, userId) =>
+    api.delete(`/api/v1/s/${schoolId}/users/${userId}`),
 };

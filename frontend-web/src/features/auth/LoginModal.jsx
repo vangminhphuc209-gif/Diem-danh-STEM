@@ -96,24 +96,24 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         {/* Toast thành công */}
         {successToast && (
-          <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2.5 animate-fadeIn">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2.5 animate-fadeIn">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span className="font-semibold">{successToast}</span>
           </div>
         )}
 
         {/* Lỗi tổng quát từ máy chủ */}
         {generalError && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>{generalError}</span>
           </div>
         )}
 
         {/* 1. Trường Tên đăng nhập */}
-        <div className="space-y-1">
-          <label htmlFor="login-username" className="block text-xs font-semibold text-gray-200">
-            Tên đăng nhập / Số điện thoại <span className="text-rose-400">*</span>
+        <div className="space-y-1.5">
+          <label htmlFor="login-username" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Tên đăng nhập / Số điện thoại <span className="text-rose-500">*</span>
           </label>
           <div className="relative">
             <input
@@ -126,19 +126,18 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
                 if (errors.username) setErrors(prev => ({ ...prev, username: '' }));
               }}
               placeholder="Ví dụ: nguyenvana hoặc 0901xxxxxx"
-              className={`w-full bg-[#0f1117] border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
+              className={`w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition focus:outline-none ${
                 errors.username
-                  ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                  : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
+                  ? 'bg-rose-50/70 dark:bg-rose-500/5 border border-rose-400 dark:border-rose-500/60 focus:border-rose-500'
+                  : 'bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 focus:border-blue-600 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-600/15 dark:focus:ring-sky-400/20'
               }`}
               disabled={loading || !!successToast}
               aria-invalid={!!errors.username}
               aria-describedby={errors.username ? 'username-error' : undefined}
             />
           </div>
-          {/* Báo lỗi tức thời bên dưới */}
           {errors.username && (
-            <p id="username-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+            <p id="username-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>{errors.username}</span>
             </p>
@@ -146,15 +145,15 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
         </div>
 
         {/* 2. Trường Mật khẩu có nút mắt ẩn/hiện */}
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <label htmlFor="login-password" className="block text-xs font-semibold text-gray-200">
-              Mật khẩu <span className="text-rose-400">*</span>
+            <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Mật khẩu <span className="text-rose-500">*</span>
             </label>
             <button
               type="button"
               onClick={onForgotPassword}
-              className="text-xs text-blue-400 hover:text-blue-300 font-medium hover:underline transition"
+              className="text-xs text-blue-600 dark:text-sky-400 hover:underline font-medium transition min-h-0"
               disabled={loading || !!successToast}
             >
               Quên mật khẩu?
@@ -170,51 +169,49 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
                 if (errors.password) setErrors(prev => ({ ...prev, password: '' }));
               }}
               placeholder="Nhập mật khẩu tài khoản"
-              className={`w-full bg-[#0f1117] border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
+              className={`w-full rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition focus:outline-none ${
                 errors.password
-                  ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                  : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
+                  ? 'bg-rose-50/70 dark:bg-rose-500/5 border border-rose-400 dark:border-rose-500/60 focus:border-rose-500'
+                  : 'bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 focus:border-blue-600 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-600/15 dark:focus:ring-sky-400/20'
               }`}
               disabled={loading || !!successToast}
               aria-invalid={!!errors.password}
               aria-describedby={errors.password ? 'password-error' : undefined}
             />
-            {/* Nút ẩn / hiện mật khẩu */}
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1 rounded-md transition focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 rounded-lg transition focus:outline-none min-h-0"
               aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
               tabIndex={0}
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
-          {/* Báo lỗi tức thời bên dưới */}
           {errors.password && (
-            <p id="password-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+            <p id="password-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>{errors.password}</span>
             </p>
           )}
         </div>
 
-        {/* Nút thao tác với trạng thái xoay vòng Spinner */}
+        {/* Nút thao tác */}
         <div className="pt-2 flex justify-end gap-3">
           <Button type="button" variant="ghost" onClick={onClose} disabled={loading || !!successToast}>
             Hủy
           </Button>
-          <Button type="submit" loading={loading} disabled={loading || !!successToast}>
+          <Button type="submit" variant="primary" loading={loading} disabled={loading || !!successToast}>
             {loading ? 'Đang đăng nhập...' : 'Đăng Nhập →'}
           </Button>
         </div>
 
-        <p className="text-center text-xs text-gray-400 pt-2 border-t border-white/5">
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-white/[0.06]">
           Chưa có tài khoản?{' '}
           <button
             type="button"
             onClick={onSwitchToRegister}
-            className="text-blue-400 font-semibold hover:underline"
+            className="text-blue-600 dark:text-sky-400 font-semibold hover:underline min-h-0"
             disabled={loading || !!successToast}
           >
             Đăng ký ngay →

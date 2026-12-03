@@ -60,7 +60,8 @@ if JWT_SECRET == _JWT_SECRET_DEFAULT:
             "Đặt JWT_SECRET trong file .env trước khi deploy."
         )
 
-PBKDF2_ITERATIONS = 100_000
+PBKDF2_ITERATIONS = 600_000
+PBKDF2_LEGACY_ITERATIONS = 100_000
 PBKDF2_HASH       = "sha256"
 
 # ── CORS ────────────────────────────────────────────────────────
@@ -83,7 +84,7 @@ CLEANUP_DELETE_RECORDS = os.getenv("CLEANUP_DELETE_RECORDS", "false").lower() ==
 # ── OTP ─────────────────────────────────────────────────────────
 OTP_EXPIRE_MINUTES = 5
 OTP_LENGTH         = 6
-OTP_DEV_MODE       = os.getenv("OTP_DEV_MODE", "true").lower() == "true"
+OTP_DEV_MODE       = os.getenv("OTP_DEV_MODE", "true" if APP_DEBUG else "false").lower() == "true"
 
 # ── Notification ─────────────────────────────────────────────────
 ZALO_OA_TOKEN  = os.getenv("ZALO_OA_TOKEN", "")

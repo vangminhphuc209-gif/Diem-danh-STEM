@@ -33,6 +33,13 @@ def seed_school_users():
         conn.execute("DELETE FROM students WHERE student_code='HS01-0001' OR school_id IN (1, 2) AND full_name LIKE 'Em Học Sinh%'")
         conn.execute("DELETE FROM users WHERE username LIKE 'test_%'")
 
+        # User Admin hệ thống
+        conn.execute("""
+            INSERT INTO users (school_id, username, email, phone, password_hash, salt, full_name, role, status, user_code)
+            VALUES (1, 'test_admin1', 'admin1@test.edu.vn', '0988000000', ?, ?, 'Quản Trị Viên', 'ADMIN', 'ACTIVE', 'AD01-0001')
+        """, (pw, salt))
+        admin1_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
         # User Hiệu trưởng trường 1
         conn.execute("""
             INSERT INTO users (school_id, username, email, phone, password_hash, salt, full_name, role, status, user_code)
@@ -79,6 +86,14 @@ def seed_school_users():
         conn.close()
 
     # Tạo JWT Tokens
+    admin_token = create_access_token({
+        "sub": str(admin1_id),
+        "user_id": admin1_id,
+        "school_id": 1,
+        "role": "ADMIN",
+        "full_name": "Quản Trị Viên",
+    })
+
     principal_token = create_access_token({
         "sub": str(principal1_id),
         "user_id": principal1_id,
@@ -96,11 +111,13 @@ def seed_school_users():
     })
 
     yield {
+        "admin_id": admin1_id,
         "principal_id": principal1_id,
         "principal2_id": principal2_id,
         "teacher_id": teacher1_id,
         "student_id": student1_id,
         "other_user_id": other_user_id,
+        "admin_token": admin_token,
         "principal_token": principal_token,
         "teacher_token": teacher_token,
     }
@@ -289,3 +306,100 @@ def test_teacher_cannot_access_user_management(seed_school_users):
 
     res = client.get("/api/v1/s/1/users", headers=headers)
     assert res.status_code == 403
+
+
+def test_list_and_bulk_delete_unused_users(seed_school_users):
+    """Chỉ Admin mới có quyền lọc và xóa hàng loạt các tài khoản không sử dụng."""
+    data = seed_school_users
+    admin_headers = {"Authorization": f"Bearer {data['admin_token']}"}
+    principal_headers = {"Authorization": f"Bearer {data['principal_token']}"}
+    teacher_headers = {"Authorization": f"Bearer {data['teacher_token']}"}
+
+    # Hiệu trưởng và Giáo viên không có quyền truy cập chức năng xóa tài khoản không sử dụng
+    assert client.get("/api/v1/s/1/users/unused?inactive_days=90", headers=principal_headers).status_code == 403
+    assert client.get("/api/v1/s/1/users/unused?inactive_days=90", headers=teacher_headers).status_code == 403
+    assert client.post("/api/v1/s/1/users/unused/delete", json={"user_ids": [data["student_id"]]}, headers=principal_headers).status_code == 403
+
+    conn = get_db()
+    try:
+        salt = generate_salt()
+        pw = hash_password("Password123!", salt)
+
+        # Tạo 1 tài khoản chưa từng đăng nhập
+        conn.execute("""
+            INSERT INTO users (school_id, username, email, phone, password_hash, salt, full_name, role, status, last_login_at)
+            VALUES (1, 'test_unused_never', 'unused_never@test.edu.vn', '0988000101', ?, ?, 'Tài Khoản Chưa Đăng Nhập', 'PARENT', 'ACTIVE', NULL)
+        """, (pw, salt))
+        unused_never_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # Tạo 1 tài khoản đăng nhập quá 120 ngày trước
+        conn.execute("""
+            INSERT INTO users (school_id, username, email, phone, password_hash, salt, full_name, role, status, last_login_at)
+            VALUES (1, 'test_unused_old', 'unused_old@test.edu.vn', '0988000102', ?, ?, 'Tài Khoản Lâu Không Dùng', 'TEACHER', 'ACTIVE', datetime('now', 'localtime', '-120 days'))
+        """, (pw, salt))
+        unused_old_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        # Tạo 1 tài khoản vừa đăng nhập hôm nay (không được nằm trong danh sách unused)
+        conn.execute("""
+            INSERT INTO users (school_id, username, email, phone, password_hash, salt, full_name, role, status, last_login_at)
+            VALUES (1, 'test_active_recent', 'active_recent@test.edu.vn', '0988000103', ?, ?, 'Tài Khoản Hoạt Động', 'TEACHER', 'ACTIVE', datetime('now', 'localtime', '-1 days'))
+        """, (pw, salt))
+        active_recent_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. Admin lấy danh sách tài khoản không sử dụng (>= 90 ngày)
+    res = client.get("/api/v1/s/1/users/unused?inactive_days=90", headers=admin_headers)
+    assert res.status_code == 200
+    body = res.json()
+    found_ids = {u["id"] for u in body["users"]}
+
+    assert unused_never_id in found_ids
+    assert unused_old_id in found_ids
+    assert active_recent_id not in found_ids
+    assert data["admin_id"] not in found_ids
+    assert data["principal_id"] not in found_ids
+    assert data["principal2_id"] not in found_ids
+
+    # 2. Lọc chỉ tài khoản chưa từng đăng nhập
+    res_never = client.get("/api/v1/s/1/users/unused?never_logged_in_only=true", headers=admin_headers)
+    assert res_never.status_code == 200
+    never_ids = {u["id"] for u in res_never.json()["users"]}
+    assert unused_never_id in never_ids
+    assert unused_old_id not in never_ids
+
+    # 3. Admin xóa hàng loạt (gửi kèm cả admin_id để test bảo vệ không tự xóa)
+    del_res = client.post(
+        "/api/v1/s/1/users/unused/delete",
+        json={"user_ids": [unused_never_id, unused_old_id, data["admin_id"]]},
+        headers=admin_headers,
+    )
+    assert del_res.status_code == 200
+    del_body = del_res.json()
+    assert del_body["deleted_count"] == 2
+    assert set(del_body["deleted_ids"]) == {unused_never_id, unused_old_id}
+    assert len(del_body["skipped"]) == 1
+    assert del_body["skipped"][0]["id"] == data["admin_id"]
+
+
+def test_delete_single_user_and_permissions(seed_school_users):
+    """Kiểm tra chỉ Admin mới có quyền xóa tài khoản và các ràng buộc bảo vệ."""
+    data = seed_school_users
+    admin_headers = {"Authorization": f"Bearer {data['admin_token']}"}
+    principal_headers = {"Authorization": f"Bearer {data['principal_token']}"}
+    teacher_headers = {"Authorization": f"Bearer {data['teacher_token']}"}
+
+    # Giáo viên và Hiệu trưởng không được xóa tài khoản
+    assert client.delete(f"/api/v1/s/1/users/{data['student_id']}", headers=teacher_headers).status_code == 403
+    assert client.delete(f"/api/v1/s/1/users/{data['student_id']}", headers=principal_headers).status_code == 403
+
+    # Admin không thể tự xóa chính mình
+    res_self = client.delete(f"/api/v1/s/1/users/{data['admin_id']}", headers=admin_headers)
+    assert res_self.status_code == 400
+
+    # Admin xóa học sinh (có liên kết bảng students) thành công
+    res_ok = client.delete(f"/api/v1/s/1/users/{data['student_id']}", headers=admin_headers)
+    assert res_ok.status_code == 200
+    assert res_ok.json()["deleted_id"] == data["student_id"]
