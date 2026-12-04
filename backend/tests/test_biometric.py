@@ -7,8 +7,15 @@ import base64
 # Small valid 1x1 jpeg base64 for testing
 TINY_JPEG_B64 = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
 
-def test_biometric_session_init(client):
+def test_biometric_session_init(client, auth_header):
+    # Không đăng nhập -> bị chặn (tránh dò mã học sinh)
     res = client.post("/api/v1/auth/biometric/session-init", json={
+        "school_id": 1,
+        "student_code": "HS-BIO-001"
+    })
+    assert res.status_code == 401
+
+    res = client.post("/api/v1/auth/biometric/session-init", headers=auth_header, json={
         "school_id": 1,
         "student_code": "HS-BIO-001"
     })

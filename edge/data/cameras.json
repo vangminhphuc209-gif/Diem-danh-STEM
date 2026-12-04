@@ -1,6 +1,6 @@
 {
   "school_id": 10,
-  "updated_at": "2026-12-04 14:51:30",
+  "updated_at": "2026-12-04 19:50:10",
   "cameras": [
     {
       "id": 1191,
@@ -14,19 +14,6 @@
       "uniform_check": true,
       "status": "ONLINE",
       "stream_port": 8081
-    },
-    {
-      "id": 1192,
-      "school_id": 10,
-      "camera_num": 3,
-      "name": "Camera 2",
-      "location": "Cổng 2",
-      "stream_type": "RTSP",
-      "stream_url": "rtsp://admin:123456@192.168.1.50:554/live",
-      "secret_key": "Dalct_YHmZGePwlh5WSHptwYFTtbs7hu",
-      "uniform_check": true,
-      "status": "ONLINE",
-      "stream_port": 8082
     }
   ]
 }
