@@ -51,6 +51,54 @@ def _check_scope(school_id: int, current: dict):
         raise HTTPException(403, "Không thuộc trường này.")
 
 
+STAFF_ROLES = {"TEACHER", "INSPECTOR", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN"}
+
+
+def _check_student_record_access(conn, current: dict, student_row) -> None:
+    """
+    Hồ sơ học sinh chứa dữ liệu nhạy cảm (ngày sinh, SĐT phụ huynh, mã QR điểm danh,
+    mã mời phụ huynh, ảnh bằng chứng). Chỉ cho phép:
+      - Cán bộ trường (GV, Giám thị, BGH, Admin)
+      - Chính học sinh đó
+      - Phụ huynh đã liên kết với học sinh đó
+    """
+    role = current.get("role")
+    if role in STAFF_ROLES:
+        return
+    uid = current.get("user_id") or current.get("id")
+    try:
+        uid = int(uid) if uid is not None else None
+    except (TypeError, ValueError):
+        uid = None
+    if role == "STUDENT" and uid is not None and student_row["user_id"] == uid:
+        return
+    if role == "PARENT" and uid is not None:
+        link = conn.execute(
+            "SELECT 1 FROM parent_student_links WHERE parent_user_id=? AND student_id=?",
+            (uid, student_row["id"]),
+        ).fetchone()
+        if link:
+            return
+    log.warning(f"[SECURITY_AUDIT] User #{uid} ({role}) bị chặn xem hồ sơ học sinh #{student_row['id']}")
+    raise HTTPException(403, "Bạn không có quyền xem hồ sơ của học sinh này.")
+
+
+def _check_face_write_access(current: dict, student_row) -> None:
+    """Ghi đè ảnh khuôn mặt = thay đổi danh tính điểm danh: chỉ cán bộ trường hoặc chính học sinh đó."""
+    role = current.get("role")
+    if role in STAFF_ROLES:
+        return
+    uid = current.get("user_id") or current.get("id")
+    try:
+        uid = int(uid) if uid is not None else None
+    except (TypeError, ValueError):
+        uid = None
+    if role == "STUDENT" and uid is not None and student_row["user_id"] == uid:
+        return
+    log.warning(f"[SECURITY_AUDIT] User #{uid} ({role}) bị chặn ghi ảnh khuôn mặt học sinh #{student_row['id']}")
+    raise HTTPException(403, "Bạn chỉ có thể cập nhật khuôn mặt cho tài khoản của chính mình.")
+
+
 def _save_b64_image(b64_str: str, target_path: Path):
     if not b64_str:
         return
@@ -116,7 +164,8 @@ async def list_students(
                 # Nếu là GVCN và không chọn lớp cụ thể -> ưu tiên hiển thị học sinh lớp chủ nhiệm
                 sql += " AND s.class_id=?"
                 params.append(hr_row["id"])
-        sql += " ORDER BY s.student_code ASC, s.full_name ASC"
+        # Xếp theo lớp, rồi theo thứ tự nhập (giữ đúng STT của danh sách lớp đã nhập từ file)
+        sql += " ORDER BY c.name IS NULL, c.name ASC, s.id ASC"
         rows = conn.execute(sql, params).fetchall()
 
         # Map linked parents for each student
@@ -161,6 +210,7 @@ async def get_student_by_code(school_id: int, student_code: str, current: dict =
         """, (student_code, school_id)).fetchone()
         if not row:
             raise HTTPException(404, f"Không tìm thấy học sinh có mã '{student_code}'.")
+        _check_student_record_access(conn, current, row)
         d = dict(row)
         d.pop("face_embedding_blob", None)
         if not d.get("parent_invite_code"):
@@ -196,10 +246,10 @@ async def get_student_by_code(school_id: int, student_code: str, current: dict =
 @router.get("/embeddings")
 async def get_student_embeddings(
     school_id: int,
-    current: dict = Depends(get_current_user)
+    current: dict = Depends(require_role("TEACHER", "INSPECTOR", "HEADMASTER", "ADMIN"))
 ):
     """
-    Lấy danh sách Vector Embeddings 128-D của học sinh toàn trường.
+    Lấy danh sách Vector Embeddings 128-D của học sinh toàn trường (chỉ cán bộ trường).
     Hỗ trợ Web Dashboard & Trạm Edge chạy Offline-First mà không cần truyền ảnh gốc.
     """
     _check_scope(school_id, current)
@@ -218,6 +268,7 @@ async def get_student(school_id: int, student_id: int, current: dict = Depends(g
         ).fetchone()
         if not row:
             raise HTTPException(404, "Không tìm thấy học sinh.")
+        _check_student_record_access(conn, current, row)
         d = dict(row)
         d.pop("face_embedding_blob", None)
 
@@ -330,11 +381,8 @@ async def enroll_student_faceid(
         if not student:
             raise HTTPException(404, "Không tìm thấy học sinh.")
         
-        # Kiểm tra quyền: nếu là học sinh thì chỉ được cập nhật cho tài khoản của chính mình
-        if current.get("role") == "STUDENT":
-            curr_uid = current.get("user_id") or current.get("id")
-            if student["user_id"] != curr_uid:
-                raise HTTPException(403, "Bạn chỉ có thể cập nhật khuôn mặt cho tài khoản của chính mình.")
+        # Kiểm tra quyền: cán bộ trường, hoặc học sinh cập nhật cho chính mình (phụ huynh / người khác bị chặn)
+        _check_face_write_access(current, student)
 
         student_code = re.sub(r"[^a-zA-Z0-9_-]", "", student["student_code"])
         if not student_code:
@@ -499,10 +547,7 @@ async def update_student_avatar(
         if not student:
             raise HTTPException(404, "Không tìm thấy học sinh.")
 
-        if current.get("role") == "STUDENT":
-            curr_uid = current.get("user_id") or current.get("id")
-            if student["user_id"] != curr_uid:
-                raise HTTPException(403, "Bạn chỉ có thể cập nhật ảnh cho tài khoản của chính mình.")
+        _check_face_write_access(current, student)
 
         student_code = re.sub(r"[^a-zA-Z0-9_-]", "", student["student_code"])
         face_filename = f"{student_code}.jpg"

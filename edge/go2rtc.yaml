@@ -18,35 +18,11 @@ ffmpeg:
   h264: "-c:v libx264 -preset ultrafast -tune zerolatency -b:v 2000k -maxrate 2500k -bufsize 5000k -g 30 -pix_fmt yuv420p"
 
 streams:
-  cam_1_ai:
+  cam_1191_ai:
     - ffmpeg:http://127.0.0.1:8081/stream#video=h264
-  cam_2_ai:
+  cam_1191_raw:
+    - "rtsp://admin:123456@192.168.1.50:554/live"
+  cam_1192_ai:
     - ffmpeg:http://127.0.0.1:8082/stream#video=h264
-  cam_3_ai:
-    - ffmpeg:http://127.0.0.1:8083/stream#video=h264
-  cam_4_ai:
-    - ffmpeg:http://127.0.0.1:8084/stream#video=h264
-  cam_5_ai:
-    - ffmpeg:http://127.0.0.1:8085/stream#video=h264
-  cam_100_ai:
-    - ffmpeg:http://127.0.0.1:8086/stream#video=h264
-  cam_101_ai:
-    - ffmpeg:http://127.0.0.1:8087/stream#video=h264
-  cam_102_ai:
-    - ffmpeg:http://127.0.0.1:8088/stream#video=h264
-  cam_103_ai:
-    - ffmpeg:http://127.0.0.1:8089/stream#video=h264
-  cam_104_ai:
-    - ffmpeg:http://127.0.0.1:8090/stream#video=h264
-  cam_105_ai:
-    - ffmpeg:http://127.0.0.1:8091/stream#video=h264
-  cam_106_ai:
-    - ffmpeg:http://127.0.0.1:8092/stream#video=h264
-  cam_107_ai:
-    - ffmpeg:http://127.0.0.1:8093/stream#video=h264
-  cam_108_ai:
-    - ffmpeg:http://127.0.0.1:8094/stream#video=h264
-  cam_109_ai:
-    - ffmpeg:http://127.0.0.1:8095/stream#video=h264
-  cam_99_ai:
-    - ffmpeg:http://127.0.0.1:8096/stream#video=h264
+  cam_1192_raw:
+    - "rtsp://admin:123456@192.168.1.50:554/live"

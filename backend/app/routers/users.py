@@ -554,6 +554,14 @@ async def generate_grade_accounts(
             salt = generate_salt()
             pw_hash = hash_password(plain_pw, salt)
 
+            # SĐT trên tài khoản phải duy nhất trong trường (UNIQUE school_id, phone).
+            # SĐT liên lạc là của phụ huynh nên anh chị em có thể trùng -> bỏ trống nếu đã có người dùng.
+            acc_phone = (stu["parent_phone"] or "").strip() or None
+            if acc_phone and conn.execute(
+                "SELECT 1 FROM users WHERE school_id=? AND phone=?", (school_id, acc_phone)
+            ).fetchone():
+                acc_phone = None
+
             cur = conn.execute("""
                 INSERT INTO users (
                     school_id, username, phone, password_hash, salt,
@@ -563,7 +571,7 @@ async def generate_grade_accounts(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT', 'ACTIVE',
                           'VERIFIED', 'ADMIN_BATCH_CREATE', ?, ?, ?, ?, ?)
             """, (
-                school_id, username, stu["parent_phone"], pw_hash, salt,
+                school_id, username, acc_phone, pw_hash, salt,
                 stu["full_name"], stu["dob"], stu["gender"],
                 f"Tạo tự động theo danh sách khối {req.grade_level}",
                 s_code, s_code, stu["class_name"], stu["grade_level"]
@@ -897,8 +905,11 @@ async def reset_school_user_password(
     """
     _check_school_scope(school_id, current)
 
-    if len(req.new_password) < 6:
-        raise HTTPException(400, "Mật khẩu mới phải có tối thiểu 6 ký tự.")
+    # Áp dụng cùng chính sách mật khẩu mạnh như khi đăng ký / đổi mật khẩu (>= 8 ký tự, có chữ và số)
+    try:
+        validate_password_strength(req.new_password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
     conn = get_db()
     try:

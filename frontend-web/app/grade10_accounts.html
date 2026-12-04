@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Danh Sách Tài Khoản Học Sinh Lớp 10 — EduSAMS</title>
+  <script src="/config.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card: #121826;
+      --border: rgba(255,255,255,0.1);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #10b981;
+      --blue: #38bdf8;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    .title { font-size: 1.35rem; font-weight: 800; color: #fff; }
+    .subtitle { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px; margin-bottom: 18px;
+    }
+    .input, .select {
+      background: #0b0f19; border: 1px solid var(--border); color: var(--text);
+      padding: 8px 12px; border-radius: 8px; font-size: 0.85rem; outline: none;
+    }
+    .input:focus, .select:focus { border-color: var(--accent); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
+      border-radius: 8px; font-size: 0.84rem; font-weight: 600; cursor: pointer;
+      border: 1px solid var(--border); background: #1e293b; color: #fff; text-decoration: none;
+    }
+    .btn:hover { opacity: 0.92; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #052e16; }
+    .btn-blue { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.45); color: var(--blue); }
+    .btn-xs { padding: 4px 8px; font-size: 0.75rem; }
+    .stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 18px;
+    }
+    .stat-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .stat-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-val { font-size: 1.5rem; font-weight: 800; margin-top: 4px; color: #fff; }
+    .class-section {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      margin-bottom: 18px; overflow: hidden;
+    }
+    .class-hdr {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      padding: 12px 16px; background: rgba(255,255,255,0.03); border-bottom: 1px solid var(--border);
+    }
+    .class-name { font-weight: 800; font-size: 1rem; color: var(--blue); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.06); }
+    th { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); background: rgba(0,0,0,0.2); }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    code {
+      background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem;
+    }
+    .chip {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700;
+    }
+    .chip-green { background: rgba(16,185,129,0.18); color: #6ee7b7; }
+    .chip-blue { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+    .chip-amber { background: rgba(251,191,36,0.18); color: #fde68a; }
+    .login-box {
+      max-width: 420px; margin: 60px auto; background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 24px;
+    }
+    .msg { padding: 10px 14px; border-radius: 8px; font-size: 0.84rem; margin-bottom: 14px; }
+    .msg-err { background: rgba(244,63,94,0.15); border: 1px solid rgba(244,63,94,0.35); color: #fda4af; }
+    .msg-ok { background: rgba(16,185,129,0.15); border: 1px solid rgba(16,185,129,0.35); color: #6ee7b7; }
+
+    @media print {
+      body { background: #fff; color: #000; }
+      .no-print { display: none !important; }
+      .class-section { border: 1px solid #ccc; break-inside: avoid; background: #fff; }
+      .class-hdr { background: #f1f5f9; border-bottom: 1px solid #ccc; }
+      .class-name { color: #000; }
+      th, td { border-bottom: 1px solid #ddd; color: #000; }
+      th { background: #f8fafc; color: #334155; }
+      code { background: #f1f5f9; color: #000; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header no-print">
+      <div>
+        <div class="title">🎓 Danh Sách Tài Khoản Học Sinh Khối 10 Theo Lớp</div>
+        <div class="subtitle" id="schoolSubtitle">Hệ thống Điểm danh & Quản lý Học sinh EduSAMS</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn" href="/app/index.html">← Về Dashboard</a>
+        <button class="btn btn-blue" onclick="window.print()">🖨️ In Danh Sách</button>
+        <button class="btn btn-primary" onclick="exportCsv()">⬇️ Xuất CSV / Excel</button>
+      </div>
+    </div>
+
+    <div id="loginSection" class="login-box" style="display:none;">
+      <h3 style="margin-top:0;">Đăng Nhập Quản Trị / Hiệu Trưởng</h3>
+      <p style="font-size:0.82rem;color:var(--muted);">Vui lòng đăng nhập tài khoản Admin hoặc Hiệu trưởng để xem và tạo bảng tài khoản khối 10.</p>
+      <div id="loginErr" class="msg msg-err" style="display:none;"></div>
+      <form onsubmit="handleQuickLogin(event)" style="display:flex;flex-direction:column;gap:10px;">
+        <input class="input" id="loginUser" placeholder="Tên đăng nhập (vd: admin)" required />
+        <input class="input" id="loginPass" type="password" placeholder="Mật khẩu" required />
+        <button class="btn btn-primary" type="submit" style="justify-content:center;">Đăng Nhập</button>
+      </form>
+    </div>
+
+    <div id="mainSection" style="display:none;">
+      <div class="toolbar no-print">
+        <select class="select" id="classFilter" onchange="renderClasses()">
+          <option value="ALL">Tất cả các lớp khối 10</option>
+        </select>
+        <input class="input" id="searchInput" style="flex:1;min-width:200px;" placeholder="🔍 Tìm theo họ tên, mã HS, tên đăng nhập..." oninput="renderClasses()" />
+        <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="chkResetPw" /> Đặt lại mật khẩu mới cho TK đã có
+        </label>
+        <button class="btn btn-primary" onclick="loadGrade10Accounts()">🔄 Tạo / Tải Bảng TK Lớp 10</button>
+        <button id="btnDeleteAllAdmin" class="btn" style="display:none;background:rgba(225,29,72,0.18);border-color:rgba(244,63,94,0.6);color:#fecdd3;" onclick="deleteAllAccountsAdmin()">⚠️ Xóa Toàn Bộ TK</button>
+      </div>
+
+      <div id="statusMsg" class="msg msg-ok" style="display:none;"></div>
+      <div id="errorMsg" class="msg msg-err" style="display:none;"></div>
+
+      <div class="stats no-print" id="statsRow">
+        <div class="stat-card"><div class="stat-label">Số Lớp Khối 10</div><div class="stat-val" id="statClasses">0</div></div>
+        <div class="stat-card"><div class="stat-label">Tổng Học Sinh</div><div class="stat-val" id="statTotal">0</div></div>
+        <div class="stat-card"><div class="stat-label">Tài Khoản Tạo Mới</div><div class="stat-val" id="statCreated" style="color:var(--accent);">0</div></div>
+        <div class="stat-card"><div class="stat-label">Tài Khoản Hiện Có</div><div class="stat-val" id="statExisting" style="color:var(--blue);">0</div></div>
+      </div>
+
+      <div id="classesContainer"></div>
+    </div>
+  </div>
+
+  <script>
+    const AUTH_KEYS = ['stem_auth_token', 'token', 'access_token', 'stem_admin_token'];
+    let allAccounts = [];
+    let schoolId = parseInt(new URLSearchParams(location.search).get('school_id') || localStorage.getItem('stem_school_id') || '10', 10) || 10;
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function getToken() {
+      for (const k of AUTH_KEYS) {
+        const v = localStorage.getItem(k);
+        if (v) return v;
+      }
+      return '';
+    }
+
+    function getApiBase() {
+      if (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) return STEM_CONFIG.API_BASE.replace(/\/$/, '');
+      return '';
+    }
+
+    async function apiFetch(method, path, body = null) {
+      const token = getToken();
+      const res = await fetch(getApiBase() + path, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : null,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function handleQuickLogin(e) {
+      e.preventDefault();
+      const errEl = document.getElementById('loginErr');
+      errEl.style.display = 'none';
+      try {
+        const res = await apiFetch('POST', '/api/v1/auth/login', {
+          username_or_phone: document.getElementById('loginUser').value.trim(),
+          password: document.getElementById('loginPass').value,
+        });
+        localStorage.setItem('stem_auth_token', res.access_token);
+        if (res.user?.school_id) {
+          schoolId = res.user.school_id;
+          localStorage.setItem('stem_school_id', String(schoolId));
+        }
+        await initPage();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function initPage() {
+      const token = getToken();
+      if (!token) {
+        document.getElementById('loginSection').style.display = 'block';
+        document.getElementById('mainSection').style.display = 'none';
+        return;
+      }
+      try {
+        const me = await apiFetch('GET', '/api/v1/auth/me');
+        const user = me.user || {};
+        if (!['ADMIN', 'PLATFORM_ADMIN', 'HEADMASTER'].includes(user.role)) {
+          throw new Error('Chỉ Admin hoặc Hiệu trưởng mới có quyền xem bảng tài khoản học sinh.');
+        }
+        if (user.school_id && !new URLSearchParams(location.search).get('school_id')) {
+          schoolId = user.school_id;
+        }
+        document.getElementById('loginSection').style.display = 'none';
+        document.getElementById('mainSection').style.display = 'block';
+        document.getElementById('schoolSubtitle').textContent = `Trường #${schoolId} · Người thao tác: ${user.full_name || user.username} (${user.role})`;
+        const isAdmin = ['ADMIN', 'PLATFORM_ADMIN'].includes(user.role);
+        window.__isAdminUser = isAdmin;
+        const btnDelAll = document.getElementById('btnDeleteAllAdmin');
+        if (btnDelAll) btnDelAll.style.display = isAdmin ? 'inline-flex' : 'none';
+        await loadGrade10Accounts();
+      } catch (err) {
+        document.getElementById('loginSection').style.display = 'block';
+        document.getElementById('mainSection').style.display = 'none';
+        const errEl = document.getElementById('loginErr');
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function loadGrade10Accounts() {
+      const msgEl = document.getElementById('statusMsg');
+      const errEl = document.getElementById('errorMsg');
+      msgEl.style.display = 'none';
+      errEl.style.display = 'none';
+      const container = document.getElementById('classesContainer');
+      container.innerHTML = '<div class="class-section" style="padding:28px;text-align:center;color:var(--muted);">Đang tải danh sách học sinh lớp 10...</div>';
+
+      try {
+        const resetPw = document.getElementById('chkResetPw').checked;
+        const res = await apiFetch('POST', `/api/v1/s/${schoolId}/users/generate-grade-accounts`, {
+          grade_level: 10,
+          reset_existing_passwords: resetPw,
+        });
+        allAccounts = res.accounts || [];
+        msgEl.textContent = res.message || `Đã tải ${allAccounts.length} tài khoản học sinh khối 10.`;
+        msgEl.style.display = 'block';
+
+        const classes = Array.from(new Set(allAccounts.map(a => a.class_name || 'Chưa phân lớp'))).sort();
+        document.getElementById('statClasses').textContent = classes.length;
+        document.getElementById('statTotal').textContent = res.total_students ?? allAccounts.length;
+        document.getElementById('statCreated').textContent = res.created_count ?? 0;
+        document.getElementById('statExisting').textContent = (res.existing_count ?? 0) + (res.reset_count ?? 0);
+
+        const sel = document.getElementById('classFilter');
+        const prev = sel.value;
+        sel.innerHTML = '<option value="ALL">Tất cả các lớp khối 10 (' + classes.length + ' lớp)</option>' +
+          classes.map(c => `<option value="${esc(c)}">Lớp ${esc(c)}</option>`).join('');
+        if (classes.includes(prev)) sel.value = prev;
+
+        renderClasses();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+        container.innerHTML = '';
+      }
+    }
+
+    function getFilteredAccounts() {
+      const clsFilter = document.getElementById('classFilter').value;
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      return allAccounts.filter(a => {
+        const cls = a.class_name || 'Chưa phân lớp';
+        if (clsFilter !== 'ALL' && cls !== clsFilter) return false;
+        if (q) {
+          const hay = `${a.full_name} ${a.student_code} ${a.username} ${cls}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderClasses() {
+      const container = document.getElementById('classesContainer');
+      const filtered = getFilteredAccounts();
+      if (!filtered.length) {
+        container.innerHTML = '<div class="class-section" style="padding:28px;text-align:center;color:var(--muted);">Không có học sinh lớp 10 nào khớp bộ lọc.</div>';
+        return;
+      }
+
+      const grouped = {};
+      for (const a of filtered) {
+        const cls = a.class_name || 'Chưa phân lớp';
+        if (!grouped[cls]) grouped[cls] = [];
+        grouped[cls].push(a);
+      }
+
+      container.innerHTML = Object.keys(grouped).sort().map(cls => {
+        const rows = grouped[cls];
+        return `
+          <div class="class-section">
+            <div class="class-hdr">
+              <div class="class-name">Lớp ${esc(cls)}</div>
+              <div style="font-size:0.8rem;color:var(--muted);">${rows.length} học sinh</div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:60px;">STT</th>
+                  <th>Mã HS</th>
+                  <th>Họ và Tên</th>
+                  <th>Tên Đăng Nhập</th>
+                  <th>Mật Khẩu</th>
+                  <th>Trạng Thái</th>
+                  <th class="no-print" style="width:140px;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map((a, idx) => `
+                  <tr>
+                    <td>${idx + 1}</td>
+                    <td><code>${esc(a.student_code)}</code></td>
+                    <td><strong>${esc(a.full_name)}</strong></td>
+                    <td><code style="color:#6ee7b7;">${esc(a.username)}</code></td>
+                    <td><code style="color:#fde68a;">${esc(a.password)}</code></td>
+                    <td>
+                      <span class="chip ${a.status === 'CREATED' ? 'chip-green' : (a.status === 'PASSWORD_RESET' ? 'chip-amber' : 'chip-blue')}">
+                        ${esc(a.status)}
+                      </span>
+                    </td>
+                    <td class="no-print" style="display:flex;gap:6px;">
+                      <button class="btn btn-xs" onclick="copyRow('${esc(a.username)}','${esc(a.password)}')">Copy</button>
+                      ${window.__isAdminUser && a.user_id ? `<button class="btn btn-xs" style="border-color:rgba(244,63,94,0.5);color:#fda4af;" onclick="deleteSingleUserAdmin(${a.user_id}, '${esc(a.full_name)}')">Xóa</button>` : ''}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function copyRow(u, p) {
+      navigator.clipboard?.writeText(`TK: ${u} | MK: ${p}`);
+    }
+
+    async function deleteSingleUserAdmin(userId, fullName) {
+      if (!confirm(`Xóa vĩnh viễn tài khoản của "${fullName}"?`)) return;
+      try {
+        const res = await apiFetch('DELETE', `/api/v1/s/${schoolId}/users/${userId}`);
+        const msgEl = document.getElementById('statusMsg');
+        msgEl.textContent = res.message || 'Đã xóa tài khoản.';
+        msgEl.style.display = 'block';
+        await loadGrade10Accounts();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function deleteAllAccountsAdmin() {
+      const code = prompt('CẢNH BÁO: XÓA VĨNH VIỄN toàn bộ tài khoản thành viên trong trường (chỉ giữ lại Admin).\n\nNhập "XOA TAT CA" để xác nhận:');
+      if (code !== 'XOA TAT CA') return;
+      try {
+        const res = await apiFetch('POST', `/api/v1/s/${schoolId}/users/delete-all`, { confirm: true, role: 'ALL' });
+        const msgEl = document.getElementById('statusMsg');
+        msgEl.textContent = res.message || `Đã xóa ${res.deleted_count} tài khoản.`;
+        msgEl.style.display = 'block';
+        await loadGrade10Accounts();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    function exportCsv() {
+      const filtered = getFilteredAccounts();
+      if (!filtered.length) return;
+      const header = ['STT', 'Lop', 'Ma HS', 'Ho Ten', 'Ten Dang Nhap', 'Mat Khau', 'Trang Thai'];
+      const rows = filtered.map((a, idx) => [idx + 1, a.class_name, a.student_code, a.full_name, a.username, a.password, a.status]);
+      const csv = '\uFEFF' + [header, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `danh_sach_tai_khoan_khoi_10_truong_${schoolId}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    }
+
+    initPage();
+  </script>
+</body>
+</html>

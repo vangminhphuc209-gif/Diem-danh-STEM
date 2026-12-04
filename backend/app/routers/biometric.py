@@ -64,11 +64,15 @@ class BiometricUploadRequest(BaseModel):
 
 
 @router.post("/api/v1/auth/biometric/session-init")
-async def init_biometric_session(req: BiometricSessionInit):
+async def init_biometric_session(req: BiometricSessionInit, current_user: dict = Depends(get_current_user)):
     """
     Khởi tạo phiên chụp sinh trắc học cho học sinh.
     Cung cấp session id và các thông số góc quét yêu cầu.
+    Yêu cầu đăng nhập và đúng trường (tránh dò mã học sinh từ ID).
     """
+    if current_user.get("role") not in ("ADMIN", "PLATFORM_ADMIN"):
+        if current_user.get("school_id") != req.school_id:
+            raise HTTPException(403, "Bạn không thuộc trường học này.")
     conn = get_db()
     try:
         school = conn.execute("SELECT id, name FROM schools WHERE id=?", (req.school_id,)).fetchone()
@@ -150,7 +154,9 @@ async def upload_biometric_samples(
             student_id = stu["id"]
             student_code = stu["student_code"]
         else:
-            # Giáo viên / Ban Giám Hiệu / Quản trị viên
+            # Giáo viên / Ban Giám Hiệu / Quản trị viên (phụ huynh, giám thị... không được nạp sinh trắc học hộ)
+            if current_user.get("role") not in ("TEACHER", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN"):
+                raise HTTPException(403, "Chỉ học sinh (cho chính mình) hoặc giáo viên / Ban Giám Hiệu mới được nạp ảnh sinh trắc học.")
             if not student_code and student_id:
                 s_row = conn.execute("SELECT student_code FROM students WHERE id=? AND school_id=?", (student_id, req.school_id)).fetchone()
                 if s_row:

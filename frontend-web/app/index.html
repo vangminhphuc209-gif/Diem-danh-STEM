@@ -2386,6 +2386,9 @@
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <input type="text" id="stuSearch" placeholder="🔍 Tìm tên, mã HS..." style="padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;" oninput="loadStudents()">
+        <select id="stuClassFilter" style="padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;" onchange="loadStudents()">
+          <option value="">🏫 Tất cả lớp</option>
+        </select>
         <button class="btn btn-primary" style="background:var(--purple);" onclick="openFaceIDScanner(null)">📸 Cấp Mã & Quét FaceID</button>
         <button class="btn btn-outline" onclick="openModal('modalAddStudent')">+ Thêm Thủ Công</button>
       </div>
@@ -3274,8 +3277,8 @@
         <div style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Hiệu trưởng chủ động cập nhật số điện thoại, email, vai trò cấp dưới (Giáo viên, Giám thị, Phụ huynh, Học sinh)</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <input type="text" id="memberSearch" placeholder="🔍 Tìm tên, sđt, email..." style="padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;font-size:0.85rem;" oninput="loadSchoolMembers()">
-        <select id="memberRoleFilter" style="padding:7px 10px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;font-size:0.85rem;" onchange="loadSchoolMembers()">
+        <input type="text" id="memberSearch" placeholder="🔍 Tìm tên, tài khoản, mã HS, sđt..." style="padding:7px 12px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;font-size:0.85rem;" oninput="loadSchoolMembers(1)">
+        <select id="memberRoleFilter" style="padding:7px 10px;background:var(--card);border:1px solid var(--border);border-radius:7px;color:var(--text);outline:none;font-size:0.85rem;" onchange="loadSchoolMembers(1)">
           <option value="ALL">Tất cả vai trò</option>
           <option value="TEACHER">Giáo viên</option>
           <option value="INSPECTOR">Giám thị / Sao đỏ</option>
@@ -3285,6 +3288,41 @@
         </select>
         <button class="btn btn-outline" onclick="loadSchoolMembers()">🔄 Tải Lại</button>
         <button id="btnToggleUnusedPanel" class="btn btn-outline" style="display:none;border-color:rgba(244,63,94,0.45);color:#fb7185;" onclick="toggleUnusedAccountsPanel()">🗑️ Xóa TK Không Sử Dụng</button>
+        <button id="btnDeleteAllUsers" class="btn btn-outline" style="display:none;border-color:rgba(244,63,94,0.7);background:rgba(225,29,72,0.16);color:#fecdd3;" onclick="deleteAllSchoolAccounts()">⚠️ Xóa Toàn Bộ TK</button>
+      </div>
+    </div>
+
+    <!-- Grade 10 Generated Account Table Panel -->
+    <div id="grade10AccountsPanel" style="display:none;margin-bottom:18px;padding:16px;background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.28);border-radius:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div>
+          <div style="font-weight:700;color:#6ee7b7;font-size:0.95rem;">📋 Bảng Tài Khoản Học Sinh Khối 10</div>
+          <div id="grade10SummaryText" style="font-size:0.78rem;color:var(--muted);margin-top:2px;">Danh sách tài khoản đăng nhập được tạo tự động từ danh sách học sinh lớp 10.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label style="font-size:0.78rem;color:var(--text);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="chkResetGrade10Pw"> Đặt lại MK cho TK đã có
+          </label>
+          <button class="btn btn-outline btn-xs" onclick="generateGrade10Accounts(document.getElementById('chkResetGrade10Pw')?.checked || false)">🔄 Tạo / Cập Nhật</button>
+          <button class="btn btn-outline btn-xs" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;" onclick="exportGrade10Csv()">⬇️ Xuất CSV / Excel</button>
+          <button class="btn btn-outline btn-xs" onclick="document.getElementById('grade10AccountsPanel').style.display='none'">Đóng</button>
+        </div>
+      </div>
+      <div style="max-height:360px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
+        <table class="data-table" style="width:100%;">
+          <thead>
+            <tr>
+              <th>STT</th>
+              <th>Mã HS</th>
+              <th>Họ Tên</th>
+              <th>Lớp</th>
+              <th>Tên Đăng Nhập</th>
+              <th>Mật Khẩu</th>
+              <th>Trạng Thái</th>
+            </tr>
+          </thead>
+          <tbody id="grade10AccountsBody"></tbody>
+        </table>
       </div>
     </div>
 
@@ -3353,6 +3391,7 @@
         <tbody id="membersBody"><tr><td colspan="8" style="text-align:center;padding:24px;color:var(--muted)">Đang tải danh sách...</td></tr></tbody>
       </table>
     </div>
+    <div id="membersPager" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:0.82rem;color:var(--muted);"></div>
   </div>
 
   <!-- JOIN REQUESTS VIEW -->
@@ -3923,10 +3962,10 @@
     <form id="formResetMemberPassword" onsubmit="submitResetMemberPassword(event)" style="display:flex;flex-direction:column;gap:12px;">
       <input type="hidden" id="resetMemberId">
       <div class="form-group">
-        <label>Mật Khẩu Mới (Tối thiểu 6 ký tự) *</label>
+        <label>Mật Khẩu Mới (ít nhất 8 ký tự, có chữ và số) *</label>
         <div style="display:flex;gap:6px;">
           <input type="text" id="resetMemberNewPass" required placeholder="Nhập mật khẩu mới..." style="flex:1;font-family:monospace;">
-          <button type="button" class="btn btn-outline" onclick="document.getElementById('resetMemberNewPass').value='123456'">123456</button>
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('resetMemberNewPass').value=generateStrongPassword()" title="Tạo mật khẩu ngẫu nhiên an toàn">🎲 Tạo ngẫu nhiên</button>
         </div>
       </div>
       <p style="font-size:0.75rem;color:var(--muted);margin:0;">Các phiên đăng nhập trước đó của tài khoản sẽ tự động thu hồi.</p>
@@ -4797,7 +4836,7 @@
 </div>
 
 <!-- MODAL: CẬP NHẬT KHUÔN MẶT HỌC SINH (DUAL MODE: TẢI ẢNH HOẶC QUÉT CAMERA) -->
-<div class="modal-overlay" id="modalStudentFaceUpdate" style="display:none;align-items:center;justify-content:center;z-index:99999;">
+<div class="modal-overlay" id="modalStudentFaceUpdate" style="align-items:center;justify-content:center;z-index:99999;">
   <div class="modal" style="max-width:540px;width:95%;padding:22px 24px;border-radius:16px;">
     <button class="modal-close" onclick="closeModal('modalStudentFaceUpdate')">✕</button>
     
@@ -6410,12 +6449,36 @@ const FACE_STEPS = [
   { id: 'tilt',  label: '🎯 Bước 4/4: Hơi ngước cằm lên / Mỉm cười', pct: '100%' }
 ];
 
+// Nạp danh sách lớp vào bộ lọc của trang Học sinh (giữ nguyên lớp đang chọn)
+async function fillStudentClassFilter(selectedId) {
+  const sel = document.getElementById('stuClassFilter');
+  if (!sel) return;
+  const keep = selectedId !== undefined ? String(selectedId) : sel.value;
+  try {
+    const classes = await api('GET', `/api/v1/s/${schoolId}/classes`);
+    sel.innerHTML = '<option value="">🏫 Tất cả lớp</option>' +
+      (classes || []).map(c => `<option value="${c.id}">Lớp ${escHtml(c.name)}</option>`).join('');
+  } catch (e) { /* giữ bộ lọc hiện có nếu không tải được */ }
+  sel.value = keep;
+}
+
+// Nút "Xem DS" ở Quản Lý Lớp: mở trang Học sinh đã lọc đúng lớp
+async function viewClassStudents(classId) {
+  const search = document.getElementById('stuSearch');
+  if (search) search.value = '';
+  await fillStudentClassFilter(classId);
+  navigate('view-students');
+}
+
 async function loadStudents() {
   const q   = document.getElementById('stuSearch')?.value || '';
   const tbl = document.getElementById('stuBody');
+  const sel = document.getElementById('stuClassFilter');
+  if (sel && sel.options.length <= 1) await fillStudentClassFilter();
+  const classId = sel?.value || '';
   tbl.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--muted);">Đang tải...</td></tr>';
   try {
-    const rows = await api('GET', `/api/v1/s/${schoolId}/students?q=${encodeURIComponent(q)}`);
+    const rows = await api('GET', `/api/v1/s/${schoolId}/students?q=${encodeURIComponent(q)}${classId ? `&class_id=${encodeURIComponent(classId)}` : ''}`);
     if (!rows.length) { tbl.innerHTML = emptyRow('Không có học sinh nào.', 8); return; }
     window.currentStudentsList = rows;
     tbl.innerHTML = rows.map(s => {
@@ -10181,7 +10244,7 @@ async function loadClassesView() {
             <button class="btn btn-primary btn-xs" style="padding:4px 9px;font-size:0.75rem;background:var(--blue);display:inline-flex;align-items:center;gap:4px;" onclick="openAssignTeacherModal(${c.id}, '${escHtml(c.name)}', ${c.homeroom_teacher_id || 'null'})" title="Bổ nhiệm hoặc bàn giao GVCN">
               👨‍🏫 Phân GVCN
             </button>
-            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;" onclick="navigate('view-students')">Xem DS</button>
+            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;" onclick="viewClassStudents(${c.id})">Xem DS</button>
           </div>
         </td>
       </tr>`).join('');
@@ -10207,10 +10270,41 @@ async function doAddClass() {
 // ── Members & Personnel Management (Quản Lý Nhân Sự) ───────────────
 let schoolMembersCache = [];
 
-async function loadSchoolMembers() {
+// Phân trang Quản Lý Nhân Sự (máy chủ cho tối đa 200 bản ghi/lần)
+const MEMBERS_PAGE_SIZE = 100;
+let membersPage = 1;
+
+function renderMembersPager(total, page) {
+  const el = document.getElementById('membersPager');
+  if (!el) return;
+  const pages = Math.max(1, Math.ceil(total / MEMBERS_PAGE_SIZE));
+  if (!total) { el.innerHTML = ''; return; }
+  const from = (page - 1) * MEMBERS_PAGE_SIZE + 1;
+  const to = Math.min(total, page * MEMBERS_PAGE_SIZE);
+  el.innerHTML = `
+    <span>Hiển thị <strong style="color:var(--text);">${from}–${to}</strong> / tổng <strong style="color:var(--text);">${total}</strong> tài khoản</span>
+    <span style="display:inline-flex;align-items:center;gap:6px;">
+      <button class="btn btn-outline btn-xs" ${page <= 1 ? 'disabled' : ''} onclick="loadSchoolMembers(${page - 1})">← Trước</button>
+      <span>Trang ${page} / ${pages}</span>
+      <button class="btn btn-outline btn-xs" ${page >= pages ? 'disabled' : ''} onclick="loadSchoolMembers(${page + 1})">Sau →</button>
+    </span>`;
+}
+
+async function loadSchoolMembers(page) {
+  if (Number.isInteger(page) && page > 0) membersPage = page;
   const isCurrentAdmin = (currentUser && ['ADMIN', 'PLATFORM_ADMIN'].includes(currentUser.role));
+  const isManager = (currentUser && ['ADMIN', 'PLATFORM_ADMIN', 'HEADMASTER'].includes(currentUser.role));
   const btnUnused = document.getElementById('btnToggleUnusedPanel');
+  const btnDeleteAll = document.getElementById('btnDeleteAllUsers');
+  const btnGrade10 = document.getElementById('btnGenerateGrade10');
+  const btnGrade10Page = document.getElementById('btnOpenGrade10Page');
   if (btnUnused) btnUnused.style.display = isCurrentAdmin ? 'inline-flex' : 'none';
+  if (btnDeleteAll) btnDeleteAll.style.display = isCurrentAdmin ? 'inline-flex' : 'none';
+  if (btnGrade10) btnGrade10.style.display = isManager ? 'inline-flex' : 'none';
+  if (btnGrade10Page) {
+    btnGrade10Page.style.display = isManager ? 'inline-flex' : 'none';
+    btnGrade10Page.href = `/app/grade10_accounts.html?school_id=${encodeURIComponent(schoolId || '')}`;
+  }
   if (!isCurrentAdmin) {
     const panel = document.getElementById('unusedAccountsPanel');
     if (panel) panel.style.display = 'none';
@@ -10223,15 +10317,26 @@ async function loadSchoolMembers() {
   const search = (document.getElementById('memberSearch')?.value || '').trim();
   const roleFilter = document.getElementById('memberRoleFilter')?.value || 'ALL';
   
-  let url = `/api/v1/s/${schoolId}/users?limit=100`;
-  if (roleFilter !== 'ALL') url += `&role=${encodeURIComponent(roleFilter)}`;
-  if (search) url += `&q=${encodeURIComponent(search)}`;
-  
+  const buildUrl = (p) => {
+    let u = `/api/v1/s/${schoolId}/users?limit=${MEMBERS_PAGE_SIZE}&page=${p}`;
+    if (roleFilter !== 'ALL') u += `&role=${encodeURIComponent(roleFilter)}`;
+    if (search) u += `&q=${encodeURIComponent(search)}`;
+    return u;
+  };
+
   try {
-    const res = await api('GET', url);
+    let res = await api('GET', buildUrl(membersPage));
+    // Nếu trang hiện tại không còn dữ liệu (vd: vừa xóa bớt tài khoản) thì lùi về trang cuối
+    const total = Number(res.total || 0);
+    const lastPage = Math.max(1, Math.ceil(total / MEMBERS_PAGE_SIZE));
+    if (membersPage > lastPage) {
+      membersPage = lastPage;
+      res = await api('GET', buildUrl(membersPage));
+    }
+    renderMembersPager(total, membersPage);
     const users = res.users || [];
     schoolMembersCache = users;
-    
+
     if (!users.length) {
       tbl.innerHTML = emptyRow('Không tìm thấy thành viên nào phù hợp.', 8);
       return;
@@ -10279,10 +10384,10 @@ async function loadSchoolMembers() {
             <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:var(--purple);border-color:rgba(192,132,252,0.4);" onclick="openEditMemberModal(${u.id})" title="Chỉnh sửa SĐT, email, họ tên">
               ✏️ Sửa
             </button>
-            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:var(--orange);border-color:rgba(245,158,11,0.4);" onclick="openResetMemberPasswordModal(${u.id}, ${JSON.stringify(u.full_name||'')}, ${JSON.stringify(u.username||'')})" title="Đặt lại mật khẩu">
+            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:var(--orange);border-color:rgba(245,158,11,0.4);" onclick="openResetMemberPasswordModal(${u.id})" title="Đặt lại mật khẩu">
               🔑 Reset MK
             </button>
-            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:${u.status==='ACTIVE'?'#f87171':'#34d399'};border-color:currentColor;" onclick="toggleMemberStatus(${u.id}, ${JSON.stringify(u.full_name||'')}, '${u.status}')" title="${u.status==='ACTIVE'?'Khóa tài khoản':'Mở khóa tài khoản'}">
+            <button class="btn btn-outline btn-xs" style="padding:4px 8px;font-size:0.72rem;color:${u.status==='ACTIVE'?'#f87171':'#34d399'};border-color:currentColor;" onclick="toggleMemberStatus(${u.id}, null, '${u.status}')" title="${u.status==='ACTIVE'?'Khóa tài khoản':'Mở khóa tài khoản'}">
               ${u.status === 'ACTIVE' ? '🔒 Khóa' : '🔓 Mở'}
             </button>
             ${isCurrentAdmin ? `
@@ -10425,6 +10530,73 @@ async function bulkDeleteUnusedUsers() {
   }
 }
 
+let grade10AccountsCache = [];
+
+async function deleteAllSchoolAccounts() {
+  const code = prompt('CẢNH BÁO: Thao tác này sẽ XÓA VĨNH VIỄN toàn bộ tài khoản thành viên trong trường (chỉ giữ lại tài khoản Admin).\n\nNhập "XOA TAT CA" để xác nhận:');
+  if (code !== 'XOA TAT CA') return;
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/users/delete-all`, { confirm: true, role: 'ALL' });
+    toast('Thành công', res.message || `Đã xóa ${res.deleted_count} tài khoản.`, 'success');
+    loadSchoolMembers();
+    if (document.getElementById('unusedAccountsPanel')?.style.display !== 'none') {
+      loadUnusedAccounts();
+    }
+  } catch (e) {
+    toast('Lỗi', e.detail || e.message || 'Không thể xóa toàn bộ tài khoản.', 'error');
+  }
+}
+
+async function generateGrade10Accounts(resetExisting = false) {
+  const panel = document.getElementById('grade10AccountsPanel');
+  const tbody = document.getElementById('grade10AccountsBody');
+  const summaryEl = document.getElementById('grade10SummaryText');
+  if (panel) panel.style.display = 'block';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--muted);">Đang tạo bảng tài khoản học sinh khối 10...</td></tr>';
+  try {
+    const res = await api('POST', `/api/v1/s/${schoolId}/users/generate-grade-accounts`, {
+      grade_level: 10,
+      reset_existing_passwords: !!resetExisting
+    });
+    grade10AccountsCache = res.accounts || [];
+    if (summaryEl) summaryEl.textContent = res.message || `Tổng ${grade10AccountsCache.length} học sinh khối 10.`;
+    if (!grade10AccountsCache.length) {
+      if (tbody) tbody.innerHTML = emptyRow('Chưa có học sinh khối 10 nào trong trường.', 7);
+    } else if (tbody) {
+      tbody.innerHTML = grade10AccountsCache.map(a => `
+        <tr>
+          <td>${a.stt}</td>
+          <td><code>${escHtml(a.student_code)}</code></td>
+          <td><strong>${escHtml(a.full_name)}</strong></td>
+          <td><span class="chip chip-muted">${escHtml(a.class_name || '')}</span></td>
+          <td><code style="color:#6ee7b7;">${escHtml(a.username)}</code></td>
+          <td><code style="color:#fbbf24;">${escHtml(a.password)}</code></td>
+          <td><span class="chip ${a.status === 'CREATED' ? 'chip-green' : 'chip-blue'}" style="font-size:0.72rem;">${escHtml(a.status)}</span></td>
+        </tr>
+      `).join('');
+    }
+    toast('Thành công', res.message || 'Đã tạo bảng tài khoản khối 10.', 'success');
+    loadSchoolMembers();
+  } catch (e) {
+    if (tbody) tbody.innerHTML = errorRow(e, 7);
+    toast('Lỗi', e.detail || e.message || 'Không thể tạo bảng tài khoản khối 10.', 'error');
+  }
+}
+
+function exportGrade10Csv() {
+  if (!grade10AccountsCache.length) return;
+  const header = ['STT', 'Ma HS', 'Ho Ten', 'Lop', 'Ten Dang Nhap', 'Mat Khau', 'Trang Thai'];
+  const rows = grade10AccountsCache.map(a => [a.stt, a.student_code, a.full_name, a.class_name, a.username, a.password, a.status]);
+  const csv = '\uFEFF' + [header, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `bang_tai_khoan_khoi_10_truong_${schoolId}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 function openEditMemberModal(userId) {
   const u = schoolMembersCache.find(item => item.id === userId);
   if (!u) return;
@@ -10491,9 +10663,28 @@ async function saveEditMember(e) {
   }
 }
 
+// Lấy thông tin thành viên từ danh sách đang hiển thị (tránh nhúng họ tên vào onclick làm hỏng HTML)
+function findCachedMember(userId) {
+  return (typeof schoolMembersCache !== 'undefined' && Array.isArray(schoolMembersCache))
+    ? schoolMembersCache.find(m => Number(m.id) === Number(userId)) : null;
+}
+
+// Mật khẩu ngẫu nhiên an toàn (dùng crypto của trình duyệt): >= 10 ký tự, có chữ hoa, chữ thường, số
+function generateStrongPassword() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const buf = new Uint32Array(8);
+  (window.crypto || window.msCrypto).getRandomValues(buf);
+  const body = Array.from(buf, n => alphabet[n % alphabet.length]).join('');
+  const d = new Uint32Array(1); window.crypto.getRandomValues(d);
+  return 'Stem@' + body + (d[0] % 10);
+}
+
 function openResetMemberPasswordModal(userId, fullName, username) {
+  const m = findCachedMember(userId);
+  if (fullName == null) fullName = m?.full_name || '';
+  if (username == null) username = m?.username || '';
   document.getElementById('resetMemberId').value = userId;
-  document.getElementById('resetMemberNewPass').value = '123456';
+  document.getElementById('resetMemberNewPass').value = generateStrongPassword();
   const sub = document.getElementById('resetMemberSub');
   if (sub) sub.innerText = `Cấp lại mật khẩu mới cho ${fullName} (@${username})`;
   
@@ -10510,12 +10701,12 @@ async function submitResetMemberPassword(e) {
   const btn = document.getElementById('btnSubmitResetMember');
   const alertBox = document.getElementById('resetMemberAlert');
 
-  if (newPass.length < 6) {
+  if (newPass.length < 8 || !/[A-Za-z]/.test(newPass) || !/\d/.test(newPass)) {
     if (alertBox) {
       alertBox.style.display = 'block';
       alertBox.style.background = 'rgba(239,68,68,0.15)';
       alertBox.style.color = '#f87171';
-      alertBox.innerText = 'Mật khẩu phải có tối thiểu 6 ký tự.';
+      alertBox.innerText = 'Mật khẩu phải có ít nhất 8 ký tự, gồm cả chữ cái và chữ số.';
     }
     return;
   }
@@ -10541,6 +10732,7 @@ async function submitResetMemberPassword(e) {
 }
 
 async function toggleMemberStatus(userId, name, currentStatus) {
+  if (name == null) name = findCachedMember(userId)?.full_name || '';
   const nextStatus = currentStatus === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
   const actionName = nextStatus === 'ACTIVE' ? 'mở khóa' : 'tạm khóa';
   if (!confirm(`Bạn có chắc chắn muốn ${actionName} tài khoản của "${name}"?`)) return;
@@ -10641,7 +10833,7 @@ async function loadPendingVerify() {
           ${isFaceScan
             ? `<div style="display:flex;align-items:center;gap:6px;">
                  <img src="${u.verification_doc_url || '/assets/icons/default_avatar.png'}" style="width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--purple);" onerror="this.src='/assets/icons/default_avatar.png'">
-                 <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;color:var(--purple);border-color:var(--purple);" onclick="viewBiometricDetails(${u.id}, ${JSON.stringify(u.full_name)})">👁️ Xem Mẫu Mặt</button>
+                 <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;color:var(--purple);border-color:var(--purple);" onclick="viewBiometricDetails(${u.id}, ${escHtml(JSON.stringify(u.full_name || ''))})">👁️ Xem Mẫu Mặt</button>
                </div>`
             : (isJoinReq
                 ? `<span style="font-size:0.78rem;color:var(--muted);">Đơn xin vào trường</span>`
@@ -11194,7 +11386,7 @@ async function loadPlatformAdminView() {
             <button class="btn btn-sm btn-primary" style="padding:4px 8px;font-size:0.75rem;" onclick="onAdminSchoolChange(${s.id})">
               🚀 Vào
             </button>
-            <button class="btn btn-sm btn-danger" style="padding:4px 8px;font-size:0.75rem;" onclick="deletePlatformSchool(${s.id}, ${JSON.stringify(s.name)})">
+            <button class="btn btn-sm btn-danger" style="padding:4px 8px;font-size:0.75rem;" onclick="deletePlatformSchool(${s.id}, ${escHtml(JSON.stringify(s.name || ''))})">
               🗑️ Xóa
             </button>
           </div>

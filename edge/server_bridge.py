@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import urllib.request
 import urllib.error
+import urllib.parse
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Dict, Any, List
@@ -482,6 +483,14 @@ class ServerBridge:
     def _download_file(self, source_url: str, dest_path: str) -> bool:
         """Tải một file từ URL và lưu an toàn vào dest_path."""
         try:
+            # Ảnh khuôn mặt trên máy chủ đã được bảo vệ -> trạm camera xác thực bằng secret_key
+            if self.secret_key and self.school_id and self.camera_id and "/uploads/" in source_url:
+                sep = "&" if "?" in source_url else "?"
+                source_url += sep + urllib.parse.urlencode({
+                    "school_id": self.school_id,
+                    "camera_id": self.camera_id,
+                    "secret_key": self.secret_key,
+                })
             req = urllib.request.Request(source_url, headers={"User-Agent": "StemEdgeDownloader/2.0"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status == 200:

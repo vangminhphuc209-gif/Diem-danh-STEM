@@ -12,6 +12,8 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
   const [errors, setErrors] = useState({});
   const [generalError, setGeneralError] = useState('');
   const [successToast, setSuccessToast] = useState('');
+  // Đồng ý chia sẻ thông tin: null = chưa chọn, 'yes' = đồng ý, 'no' = không đồng ý
+  const [consent, setConsent] = useState(null);
 
   const usernameInputRef = useRef(null);
 
@@ -24,6 +26,7 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
       setErrors({});
       setGeneralError('');
       setSuccessToast('');
+      setConsent(null);
       const timer = setTimeout(() => {
         usernameInputRef.current?.focus();
       }, 80);
@@ -38,6 +41,11 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
     }
     if (!password) {
       newErrors.password = 'Vui lòng nhập mật khẩu tài khoản.';
+    }
+    if (consent !== 'yes') {
+      newErrors.consent = consent === 'no'
+        ? 'Bạn đã chọn không đồng ý chia sẻ thông tin nên không thể gia nhập hệ thống.'
+        : 'Vui lòng chọn "Đồng ý" chia sẻ thông tin để tiếp tục.';
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -196,12 +204,68 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
           )}
         </div>
 
+        {/* 3. Đồng ý chia sẻ thông tin — bắt buộc chọn "Đồng ý" mới được đăng nhập */}
+        <div
+          role="radiogroup"
+          aria-labelledby="consent-label"
+          className={`rounded-xl p-3.5 space-y-2.5 border ${
+            consent === 'no' || errors.consent
+              ? 'bg-rose-50/70 dark:bg-rose-500/5 border-rose-300 dark:border-rose-500/40'
+              : consent === 'yes'
+                ? 'bg-emerald-50/70 dark:bg-emerald-500/5 border-emerald-300 dark:border-emerald-500/40'
+                : 'bg-slate-100/80 dark:bg-[#0B0F19] border-slate-200 dark:border-white/10'
+          }`}
+        >
+          <p id="consent-label" className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            Tôi sẵn sàng chia sẻ thông tin của mình <span className="text-rose-500">*</span>
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={consent === 'yes'}
+              onClick={() => { setConsent('yes'); setErrors(prev => ({ ...prev, consent: '' })); }}
+              disabled={loading || !!successToast}
+              className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold border transition min-h-0 ${
+                consent === 'yes'
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
+              }`}
+            >
+              ✓ Đồng ý
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={consent === 'no'}
+              onClick={() => {
+                setConsent('no');
+                setErrors(prev => ({ ...prev, consent: 'Bạn đã chọn không đồng ý chia sẻ thông tin nên không thể gia nhập hệ thống.' }));
+              }}
+              disabled={loading || !!successToast}
+              className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold border transition min-h-0 ${
+                consent === 'no'
+                  ? 'bg-rose-600 border-rose-600 text-white'
+                  : 'bg-white dark:bg-white/5 border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:border-rose-500'
+              }`}
+            >
+              ✕ Không đồng ý
+            </button>
+          </div>
+          {errors.consent && (
+            <p className="text-rose-600 dark:text-rose-400 text-xs flex items-center gap-1.5 animate-fadeIn">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{errors.consent}</span>
+            </p>
+          )}
+        </div>
+
         {/* Nút thao tác */}
         <div className="pt-2 flex justify-end gap-3">
           <Button type="button" variant="ghost" onClick={onClose} disabled={loading || !!successToast}>
             Hủy
           </Button>
-          <Button type="submit" variant="primary" loading={loading} disabled={loading || !!successToast}>
+          <Button type="submit" variant="primary" loading={loading} disabled={loading || !!successToast || consent !== 'yes'}>
             {loading ? 'Đang đăng nhập...' : 'Đăng Nhập →'}
           </Button>
         </div>

@@ -18,6 +18,8 @@ from app.config import (
 )
 from app.core.security import decode_access_token
 from app.core.deps import is_token_blacklisted
+from app.core.upload_access import authorize_upload
+from app.config import JWT_EXPIRE_HOURS
 from app.database import init_db, cleanup_expired_tokens
 from app.services.cleanup_service import start_cleanup_scheduler, stop_cleanup_scheduler
 from app.routers import auth, schools, students, attendance, disputes, leaves, classes, cameras, websocket, platform, health, compliance, biometric, notifications, posts, honor, parents, users
@@ -90,6 +92,30 @@ async def security_and_timing_middleware(request: Request, call_next):
     if path.startswith("/api/v1/auth") or path.startswith("/api/v1/platform") or "/compliance/" in path:
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
+    if path.startswith("/uploads/faces/") or path.startswith("/uploads/proofs/") or path.startswith("/uploads/test_proofs/"):
+        # Ảnh sinh trắc học: không cho trình duyệt / proxy lưu cache dùng chung
+        response.headers["Cache-Control"] = "private, no-store"
+
+    # Đồng bộ cookie HttpOnly `access_token` với token Bearer hợp lệ của trang web,
+    # để thẻ <img src="/uploads/..."> (không gửi được header) vẫn được xác thực.
+    # Cookie HttpOnly nên JavaScript (kể cả mã độc XSS) không đọc được.
+    if path == "/api/v1/auth/logout":
+        response.delete_cookie("access_token", path="/uploads")
+    elif path.startswith("/api/") and response.status_code < 400:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.startswith("Bearer "):
+            bearer = auth_header.removeprefix("Bearer ").strip()
+            if bearer and request.cookies.get("access_token") != bearer:
+                claims = decode_access_token(bearer)
+                if claims and not is_token_blacklisted(claims.get("jti")):
+                    response.set_cookie(
+                        "access_token", bearer,
+                        max_age=JWT_EXPIRE_HOURS * 3600,
+                        httponly=True,
+                        secure=(request.url.scheme == "https"),
+                        samesite="strict",
+                        path="/uploads",
+                    )
     return response
 
 # ── API Routers ───────────────────────────────────
@@ -120,7 +146,9 @@ async def serve_upload_file(file_path: str, request: Request):
     if not target.is_relative_to(upload_root) or not target.is_file():
         raise HTTPException(404, "Không tìm thấy tệp.")
 
-    norm_rel = file_path.replace("\\", "/").lstrip("/")
+    norm_rel = target.relative_to(upload_root).as_posix()
+    # Ảnh khuôn mặt / bằng chứng / ảnh đại diện: chỉ người có quyền mới xem được
+    authorize_upload(norm_rel, request)
     is_idcard = norm_rel.startswith("idcard_") or "/idcard_" in norm_rel
     is_report = norm_rel.startswith("reports/")
 
