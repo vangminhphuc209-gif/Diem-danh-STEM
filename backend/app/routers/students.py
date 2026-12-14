@@ -9,8 +9,8 @@ from pydantic import BaseModel
 from typing import Optional, List
 
 from app.database import get_db
-from app.config import UPLOAD_DIR, MAX_UPLOAD_MB
-from app.core.deps import get_current_user, require_role
+from app.config import UPLOAD_DIR, MAX_UPLOAD_MB, EDGE_DATA_DIR
+from app.core.deps import get_current_user, require_role, FACE_WRITE_ROLES
 from app.core.code_generator import generate_role_code
 
 router = APIRouter(prefix="/api/v1/s/{school_id}/students", tags=["Students"])
@@ -51,7 +51,7 @@ def _check_scope(school_id: int, current: dict):
         raise HTTPException(403, "Không thuộc trường này.")
 
 
-STAFF_ROLES = {"TEACHER", "INSPECTOR", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN"}
+STAFF_ROLES = {"TEACHER", "INSPECTOR", "HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN"}
 
 
 def _check_student_record_access(conn, current: dict, student_row) -> None:
@@ -84,9 +84,11 @@ def _check_student_record_access(conn, current: dict, student_row) -> None:
 
 
 def _check_face_write_access(current: dict, student_row) -> None:
-    """Ghi đè ảnh khuôn mặt = thay đổi danh tính điểm danh: chỉ cán bộ trường hoặc chính học sinh đó."""
+    """Ghi đè ảnh khuôn mặt = thay đổi danh tính điểm danh.
+    Chỉ GVCN/giáo viên, quản trị kỹ thuật hoặc chính học sinh đó.
+    Ban Giám Hiệu và Giám thị KHÔNG được can thiệp ảnh khuôn mặt (đặc quyền tối thiểu)."""
     role = current.get("role")
-    if role in STAFF_ROLES:
+    if role in FACE_WRITE_ROLES:
         return
     uid = current.get("user_id") or current.get("id")
     try:
@@ -108,23 +110,16 @@ def _save_b64_image(b64_str: str, target_path: Path):
     if not resolved_target.is_relative_to(resolved_root):
         raise HTTPException(400, "Đường dẫn tệp không an toàn.")
 
-    if "," in b64_str:
-        b64_str = b64_str.split(",", 1)[1]
+    from app.core.security import decode_and_validate_image_b64
+    from app.core.crypto import write_private_file
+
     try:
-        data = base64.b64decode(b64_str)
-    except Exception:
-        raise HTTPException(422, "Dữ liệu ảnh base64 không hợp lệ.")
+        clean_data, _ext = decode_and_validate_image_b64(b64_str, max_mb=MAX_UPLOAD_MB)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(413 if "kích thước cho phép" in msg else 422, msg)
 
-    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(413, f"Ảnh vượt quá kích thước cho phép ({MAX_UPLOAD_MB}MB).")
-
-    # Magic byte check: JPEG, PNG, WEBP
-    if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"RIFF")):
-        raise HTTPException(422, "Định dạng ảnh không được hỗ trợ (chỉ nhận JPEG, PNG, WEBP).")
-
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(target_path, "wb") as f:
-        f.write(data)
+    write_private_file(target_path, clean_data, encrypt=False)
 
 
 @router.get("")
@@ -410,8 +405,7 @@ async def enroll_student_faceid(
         """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_0_center.jpg"))
 
         # 2. Copy to Edge faces directory if running on the same host
-        from app.config import BASE_DIR
-        edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+        edge_face_dir = EDGE_DATA_DIR / "faces"
         has_edge = edge_face_dir.parent.exists()
         if has_edge:
             edge_face_dir.mkdir(parents=True, exist_ok=True)
@@ -537,7 +531,7 @@ async def update_student_avatar(
 ):
     """
     Cập nhật trực tiếp ảnh đại diện / ảnh thẻ cho học sinh:
-    Học sinh tự cập nhật cho chính mình, hoặc Giáo viên / BGH / Admin cập nhật cho học sinh.
+    Học sinh tự cập nhật cho chính mình, hoặc Giáo viên / Admin cập nhật cho học sinh (BGH không được).
     Đồng bộ ảnh sang FaceID, student_face_samples, bảng users và máy camera Edge.
     """
     _check_scope(school_id, current)
@@ -569,8 +563,7 @@ async def update_student_avatar(
             VALUES (?, ?, 0, 'CENTER', 0.0, 0.0, ?, 1.0, datetime('now','localtime'))
         """, (student_id, school_id, f"/uploads/faces/{school_id}/{student_code}/sample_0_center.jpg"))
 
-        from app.config import BASE_DIR
-        edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+        edge_face_dir = EDGE_DATA_DIR / "faces"
         if edge_face_dir.parent.exists():
             edge_face_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -616,7 +609,8 @@ async def update_face_approval(
     school_id: int,
     student_id: int,
     req: UpdateFaceApproval,
-    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+    # Duyệt ảnh khuôn mặt: GVCN (không phải Ban Giám Hiệu)
+    current: dict = Depends(require_role("TEACHER", "ADMIN"))
 ):
     _check_scope(school_id, current)
     conn = get_db()

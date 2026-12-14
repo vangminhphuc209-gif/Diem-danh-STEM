@@ -1,24 +1,132 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { useRoleAccess } from '../../hooks/useRoleAccess';
-import { AdminPendingRequests } from '../admin/AdminPendingRequests';
-import { SchoolMemberManagement } from '../admin/SchoolMemberManagement';
-import { StudentQRCard } from '../student/StudentQRCard';
-import { ParentChildTimeline } from '../parent/ParentChildTimeline';
-import { ClassHub } from '../classes/ClassHub';
-import { HonorBoard } from '../honor/HonorBoard';
 import {
   Heart, Share2, Calendar, Trash2,
-  Loader2, ImagePlus, Megaphone, Send, School,
-  AlertCircle, Sparkles, Clock
+  Loader2, Megaphone, Send, School,
+  AlertCircle, Sparkles, Clock, RefreshCw,
+  CheckSquare, Camera, Settings, HeartHandshake, ArrowUpRight,
+  LayoutDashboard, ShieldCheck
 } from 'lucide-react';
 import { postService } from '../../services/postService';
+
+const AdminPendingRequests = lazy(() =>
+  import('../admin/AdminPendingRequests').then((m) => ({ default: m.AdminPendingRequests }))
+);
+const SchoolMemberManagement = lazy(() =>
+  import('../admin/SchoolMemberManagement').then((m) => ({ default: m.SchoolMemberManagement }))
+);
+const StudentQRCard = lazy(() =>
+  import('../student/StudentQRCard').then((m) => ({ default: m.StudentQRCard }))
+);
+const ParentChildTimeline = lazy(() =>
+  import('../parent/ParentChildTimeline').then((m) => ({ default: m.ParentChildTimeline }))
+);
+const ClassHub = lazy(() =>
+  import('../classes/ClassHub').then((m) => ({ default: m.ClassHub }))
+);
+const HonorBoard = lazy(() =>
+  import('../honor/HonorBoard').then((m) => ({ default: m.HonorBoard }))
+);
+const TrendAnalysis = lazy(() =>
+  import('../trends/TrendAnalysis').then((m) => ({ default: m.TrendAnalysis }))
+);
+
+function TabLoader() {
+  return (
+    <div className="bento-card py-16 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+      <Loader2 className="w-7 h-7 animate-spin text-blue-600 dark:text-sky-400" />
+      <span className="text-xs font-medium">Đang tải phân hệ...</span>
+    </div>
+  );
+}
+
+const FALLBACK_TAB_CONFIG = {
+  class_attendance: {
+    icon: CheckSquare,
+    title: 'Điểm Danh Lớp Phụ Trách',
+    desc: 'Theo dõi trạng thái đúng giờ, đi muộn, đồng phục và duyệt đơn xin phép của lớp chủ nhiệm theo thời gian thực.',
+    view: 'view-attendance',
+    cta: 'Mở Bảng Điểm Danh Lớp',
+  },
+  class_announcements: {
+    icon: Megaphone,
+    title: 'Thông Báo Lớp Chủ Nhiệm',
+    desc: 'Quản lý danh sách lớp, gửi thông báo cho phụ huynh và theo dõi nề nếp từng học sinh trong lớp phụ trách.',
+    view: 'view-homeroom',
+    cta: 'Mở Không Gian GVCN',
+  },
+  moderation: {
+    icon: HeartHandshake,
+    title: 'Duyệt Thảo Luận & Khiếu Nại',
+    desc: 'Xem xét các phản hồi, khiếu nại nề nếp và yêu cầu xác minh từ học sinh, phụ huynh trong trường.',
+    view: 'view-disputes',
+    cta: 'Mở Mục Xử Lý Khiếu Nại',
+  },
+  teacher_notes: {
+    icon: Megaphone,
+    title: 'Lời Nhắn & Theo Dõi Từ GVCN',
+    desc: 'Xem nhật ký điểm danh, nhận xét nề nếp và gửi đơn xin nghỉ phép trực tiếp đến giáo viên chủ nhiệm.',
+    view: 'view-my-attendance',
+    cta: 'Xem Chi Tiết Trên Dashboard',
+  },
+  announcements: {
+    icon: Megaphone,
+    title: 'Ghim Thông Báo & Điều Hành Toàn Trường',
+    desc: 'Truy cập trung tâm điều hành nhanh để xem báo cáo chuyên cần toàn trường và gửi thông báo khẩn.',
+    view: 'view-launchpad',
+    cta: 'Mở Trung Tâm Điều Hành',
+  },
+  ai_cameras: {
+    icon: Camera,
+    title: 'Hệ Thống AI Camera Giám Sát',
+    desc: 'Xem luồng camera trực tiếp, kiểm tra trạng thái kết nối các cổng và nhật ký cảnh báo người lạ / che khuất.',
+    view: 'view-cameras',
+    cta: 'Mở Giám Sát Camera AI',
+  },
+  settings: {
+    icon: Settings,
+    title: 'Cấu Hình Quy Định & Giờ Giấc Trường',
+    desc: 'Thiết lập khung giờ điểm danh sáng/chiều/tối, quy tắc đồng phục, điểm trừ và mã mời gia nhập trường.',
+    view: 'view-config',
+    cta: 'Mở Cấu Hình Trường',
+  },
+};
+
+async function copyToClipboardSafe(text) {
+  if (!text) return false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below on non-HTTPS or denied clipboard permission
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function friendlyTime(dateStr) {
   if (!dateStr) return '';
+  const raw = String(dateStr).trim();
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw;
   const now  = new Date();
-  const then = new Date(dateStr);
+  const then = new Date(normalized);
+  if (Number.isNaN(then.getTime())) return String(dateStr);
   const diffMs  = now - then;
   const diffMin = Math.floor(diffMs / 60000);
   const diffH   = Math.floor(diffMin / 60);
@@ -40,6 +148,7 @@ function getInitials(name = '') {
 
 const ROLE_AVATAR = {
   HEADMASTER:     'from-rose-500 to-red-600',
+  VICE_PRINCIPAL: 'from-rose-500 to-red-600',
   SCHOOL_ADMIN:   'from-rose-500 to-red-600',
   TEACHER:        'from-violet-500 to-purple-600',
   INSPECTOR:      'from-orange-500 to-amber-500',
@@ -50,14 +159,15 @@ const ROLE_AVATAR = {
 };
 
 const ROLE_TAG = {
-  HEADMASTER:     { label: 'Hiệu Trưởng', cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/30' },
-  SCHOOL_ADMIN:   { label: 'Quản Lý',     cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/30' },
-  TEACHER:        { label: 'Giáo Viên',   cls: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-400 dark:border-violet-500/30' },
-  INSPECTOR:      { label: 'Giám Thị',    cls: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/30' },
-  STUDENT:        { label: 'Học Sinh',    cls: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/30' },
-  PARENT:         { label: 'Phụ Huynh',   cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30' },
-  ADMIN:          { label: 'Super Admin', cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30' },
-  PLATFORM_ADMIN: { label: 'Super Admin', cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30' },
+  HEADMASTER:     { label: 'Hiệu Trưởng',     cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/30' },
+  VICE_PRINCIPAL: { label: 'Phó Hiệu Trưởng', cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/30' },
+  SCHOOL_ADMIN:   { label: 'Quản Lý',         cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/30' },
+  TEACHER:        { label: 'Giáo Viên',       cls: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-400 dark:border-violet-500/30' },
+  INSPECTOR:      { label: 'Giám Thị',        cls: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/30' },
+  STUDENT:        { label: 'Học Sinh',        cls: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/30' },
+  PARENT:         { label: 'Phụ Huynh',       cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30' },
+  ADMIN:          { label: 'Super Admin',     cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30' },
+  PLATFORM_ADMIN: { label: 'Super Admin',     cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30' },
 };
 
 // ─── Skeleton Loader ──────────────────────────────────────────────────────────
@@ -121,7 +231,7 @@ function PostCard({ post, currentUser, onLike, onDelete }) {
   const [copied, setCopied]     = useState(false);
 
   const canDelete =
-    ['ADMIN', 'PLATFORM_ADMIN', 'HEADMASTER'].includes(currentUser?.role) ||
+    ['ADMIN', 'PLATFORM_ADMIN', 'HEADMASTER', 'VICE_PRINCIPAL'].includes(currentUser?.role) ||
     (currentUser?.id && post.authorId === currentUser?.id);
 
   const role       = post.authorRole || 'STUDENT';
@@ -136,35 +246,55 @@ function PostCard({ post, currentUser, onLike, onDelete }) {
     setTimeout(() => setLikeAnim(false), 300);
   };
 
-  const handleShare = () => {
-    navigator.clipboard?.writeText(window.location.href);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleShare = async () => {
+    const ok = await copyToClipboardSafe(window.location.href);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
+  const rawContent = String(post.content || '');
+  const isUrgentPost = Boolean(post.urgent) || rawContent.startsWith('🚨 [KHẨN CẤP]');
+  const cleanContent = rawContent.replace(/^🚨\s*\[KHẨN CẤP\]\s*/i, '');
+
   return (
-    <article className="bento-card bento-card-hover overflow-hidden">
+    <article
+      className={`bento-card bento-card-hover overflow-hidden ${
+        isUrgentPost
+          ? 'border-l-4 border-l-rose-600 dark:border-l-rose-500 ring-1 ring-rose-500/15'
+          : ''
+      }`}
+    >
+      {isUrgentPost && (
+        <div className="px-5 sm:px-6 py-2 bg-rose-50/90 dark:bg-rose-500/15 border-b border-rose-200/70 dark:border-rose-500/20 flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>Thông báo khẩn toàn trường</span>
+        </div>
+      )}
       <div className="p-5 sm:p-6 space-y-4">
         {/* Author Row */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${avatarGrad} flex items-center justify-center text-white text-sm font-extrabold shadow-md shrink-0`}>
+            <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${avatarGrad} flex items-center justify-center text-white text-sm font-extrabold shadow-sm shrink-0`}>
               {post.avatarText || getInitials(post.author)}
             </div>
             <div>
               <h4 className="font-heading text-sm font-bold text-slate-900 dark:text-white leading-none">{post.author}</h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
+                <Clock className="w-3 h-3 text-slate-400" />
                 <span>{friendlyTime(post.createdAt || post.timeText)}</span>
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${tagConf.cls}`}>
+            <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold border ${tagConf.cls}`}>
               {post.roleTag || tagConf.label}
             </span>
             {canDelete && (
               <button
+                type="button"
                 onClick={() => onDelete(post.id)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition min-h-0"
                 title="Xóa bài viết"
@@ -176,12 +306,13 @@ function PostCard({ post, currentUser, onLike, onDelete }) {
         </div>
 
         {/* Text Content */}
-        <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">{post.content}</p>
+        <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">{cleanContent}</p>
       </div>
 
       {/* Card Actions Footer */}
       <div className="px-5 sm:px-6 py-3 border-t border-slate-200/70 dark:border-white/[0.06] bg-slate-50/60 dark:bg-white/[0.02] flex items-center justify-between">
         <button
+          type="button"
           onClick={handleLike}
           className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl transition-all duration-150 min-h-0 ${
             isLiked
@@ -198,6 +329,7 @@ function PostCard({ post, currentUser, onLike, onDelete }) {
         </button>
 
         <button
+          type="button"
           onClick={handleShare}
           className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-3 py-1.5 rounded-xl hover:bg-slate-200/60 dark:hover:bg-white/[0.06] transition min-h-0"
         >
@@ -272,14 +404,6 @@ function ComposeBox({ currentUser, onPost }) {
       <div className="px-4 sm:px-5 py-3 border-t border-slate-200/70 dark:border-white/[0.06] bg-slate-50/70 dark:bg-black/20 flex items-center gap-2">
         <button
           type="button"
-          className="p-2 rounded-xl text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 hover:bg-blue-50 dark:hover:bg-sky-500/10 transition-all duration-150 min-h-0"
-          title="Đính kèm ảnh (sắp ra mắt)"
-        >
-          <ImagePlus className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
           onClick={() => setUrgent((u) => !u)}
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition-all duration-150 min-h-0 ${
             urgent
@@ -321,19 +445,30 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
   const [activeTab, setActiveTab] = useState(tabs[0]?.id || 'feed');
   const [posts, setPosts]         = useState([]);
   const [loading, setLoading]     = useState(false);
+  const [feedError, setFeedError] = useState('');
 
   const schoolId  = currentUser?.school_id || currentUser?.schoolId;
   const hasSchool = !!schoolId;
-  const canPost   = ['TEACHER', 'SCHOOL_ADMIN', 'HEADMASTER', 'ADMIN', 'PLATFORM_ADMIN', 'INSPECTOR'].includes(currentUser?.role);
+  const canPost   = ['TEACHER', 'SCHOOL_ADMIN', 'HEADMASTER', 'VICE_PRINCIPAL', 'ADMIN', 'PLATFORM_ADMIN', 'INSPECTOR'].includes(currentUser?.role);
+
+  useEffect(() => {
+    if (!tabs.some((t) => t.id === activeTab)) {
+      setActiveTab(tabs[0]?.id || 'feed');
+    }
+  }, [tabs, activeTab]);
 
   const fetchPosts = async () => {
     if (!schoolId) return;
     setLoading(true);
+    setFeedError('');
     try {
       const res = await postService.getPosts(schoolId);
-      if (res?.status === 'success' && Array.isArray(res.data)) setPosts(res.data);
+      if (res?.status === 'success' && Array.isArray(res.data)) {
+        setPosts(res.data);
+      }
     } catch (err) {
       console.error('Error fetching posts:', err);
+      setFeedError(err?.message || 'Không thể tải bảng tin trường học.');
     } finally {
       setLoading(false);
     }
@@ -398,8 +533,49 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
     }
   };
 
+  const displayName = currentUser?.fullName || currentUser?.full_name || currentUser?.username || 'Thành viên';
+  const schoolName = currentUser?.school_name || currentUser?.schoolName || (hasSchool ? `Trường #${schoolId}` : 'Chưa chọn trường');
+  const memberCode = currentUser?.memberCode || currentUser?.user_code || currentUser?.student_code;
+  const roleBadge = ROLE_TAG[currentUser?.role] || ROLE_TAG.STUDENT;
+
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+      {/* Campus Workspace Header Strip */}
+      {hasSchool && (
+        <div className="bento-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-slate-200/90 dark:border-white/10">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#1E40AF] dark:bg-sky-500 flex items-center justify-center text-white dark:text-slate-950 shadow-sm shrink-0">
+              <School className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-heading text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                  {schoolName}
+                </h2>
+                <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${roleBadge.cls}`}>
+                  {roleBadge.label}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
+                <span>Xin chào, <strong className="text-slate-800 dark:text-slate-200">{displayName}</strong></span>
+                {memberCode && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-white/[0.06] text-[#1E40AF] dark:text-sky-300 font-semibold">
+                    {memberCode}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <a
+            href={`/app/index.html?school_id=${schoolId}`}
+            className="self-start sm:self-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] border border-slate-200/90 dark:border-white/10 text-xs font-bold text-[#1E40AF] dark:text-sky-300 transition shrink-0 min-h-[40px]"
+          >
+            <LayoutDashboard className="w-4 h-4" />
+            <span>Mở Bảng điều khiển &amp; Camera</span>
+          </a>
+        </div>
+      )}
 
       {/* Onboarding Banner */}
       {!hasSchool && (
@@ -416,6 +592,7 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
             </p>
           </div>
           <button
+            type="button"
             onClick={onOpenSearchSchool}
             className="relative shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-slate-950 text-white text-xs font-bold shadow-lg shadow-orange-600/20 dark:shadow-amber-500/25 transition-all duration-150"
           >
@@ -445,6 +622,7 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
           </div>
           {onOpenSearchSchool && (
             <button
+              type="button"
               onClick={onOpenSearchSchool}
               className="relative shrink-0 text-xs text-blue-600 dark:text-sky-400 font-semibold hover:underline"
             >
@@ -454,18 +632,19 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
         </div>
       )}
 
-      {/* Role Navigation Tabs (Frosted Pill Bar) */}
-      <div className="edusams-glass rounded-2xl p-1.5 flex gap-1.5 overflow-x-auto scrollbar-none">
+      {/* Role Navigation Tabs (Sticky Segmented Academic Bar) */}
+      <div className="sticky top-[68px] z-30 edusams-glass rounded-2xl p-1.5 flex gap-1.5 overflow-x-auto scrollbar-none">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 ${
+              className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 min-h-[40px] ${
                 active
-                  ? 'bg-blue-700 dark:bg-sky-500 text-white dark:text-slate-950 shadow-md shadow-blue-700/20 dark:shadow-sky-500/20'
+                  ? 'bg-[#1E40AF] dark:bg-sky-500 text-white dark:text-slate-950 shadow-sm shadow-blue-900/15 dark:shadow-sky-500/20'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-white/[0.06] hover:text-slate-950 dark:hover:text-white'
               }`}
             >
@@ -476,87 +655,120 @@ export function SchoolFeed({ currentUser, onOpenSearchSchool }) {
         })}
       </div>
 
-      {/* ── Approvals Tab ── */}
-      {activeTab === 'approvals' && (
-        <AdminPendingRequests schoolId={schoolId} />
-      )}
+      <Suspense fallback={<TabLoader />}>
+        {/* ── Approvals Tab ── */}
+        {activeTab === 'approvals' && (
+          <AdminPendingRequests schoolId={schoolId} />
+        )}
 
-      {/* ── Members Management Tab ── */}
-      {activeTab === 'members' && (
-        <SchoolMemberManagement schoolId={schoolId} currentUser={currentUser} />
-      )}
+        {/* ── Members Management Tab ── */}
+        {activeTab === 'members' && (
+          <SchoolMemberManagement schoolId={schoolId} currentUser={currentUser} />
+        )}
 
-      {/* ── Feed Tab ── */}
-      {activeTab === 'feed' && (
-        <div className="space-y-4">
-          {canPost && <ComposeBox currentUser={currentUser} onPost={handlePost} />}
+        {/* ── Feed Tab ── */}
+        {activeTab === 'feed' && (
+          <div className="space-y-4">
+            {canPost && <ComposeBox currentUser={currentUser} onPost={handlePost} />}
 
-          {loading ? (
-            <div className="space-y-4">
-              <PostSkeleton />
-              <PostSkeleton />
-              <PostSkeleton />
-            </div>
-          ) : posts.length === 0 ? (
-            <EmptyFeedState canPost={canPost} />
-          ) : (
-            <div className="space-y-4">
-              {posts.map((post) => (
-                <PostCard
-                  key={post.id}
-                  post={post}
-                  currentUser={currentUser}
-                  onLike={handleLike}
-                  onDelete={handleDelete}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+            {feedError && (
+              <div className="bento-card p-4 border-rose-200 dark:border-rose-500/30 bg-rose-50/80 dark:bg-rose-500/10 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{feedError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchPosts}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 min-h-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Thử lại
+                </button>
+              </div>
+            )}
 
-      {/* ── Attendance History Tab — Student QR Card ── */}
-      {activeTab === 'attendance_history' && (
-        <StudentQRCard currentUser={currentUser} />
-      )}
-
-      {/* ── Child Attendance Tab — Parent Timeline ── */}
-      {activeTab === 'child_attendance' && (
-        <ParentChildTimeline currentUser={currentUser} />
-      )}
-
-      {/* ── Classes & Discussion Tab — Class Hub ── */}
-      {activeTab === 'classes' && (
-        <ClassHub currentUser={currentUser} />
-      )}
-
-      {/* ── Honor Board Tab ── */}
-      {activeTab === 'honor' && (
-        <HonorBoard currentUser={currentUser} />
-      )}
-
-      {/* ── Fallback for other tabs ── */}
-      {!['approvals', 'members', 'feed', 'attendance_history', 'child_attendance', 'classes', 'honor'].includes(activeTab) && (
-        <div className="bento-card p-8 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 flex items-center justify-center mx-auto">
-            <Calendar className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />
+            {loading ? (
+              <div className="space-y-4">
+                <PostSkeleton />
+                <PostSkeleton />
+                <PostSkeleton />
+              </div>
+            ) : posts.length === 0 ? (
+              <EmptyFeedState canPost={canPost} />
+            ) : (
+              <div className="space-y-4">
+                {posts.map((post) => (
+                  <PostCard
+                    key={post.id}
+                    post={post}
+                    currentUser={currentUser}
+                    onLike={handleLike}
+                    onDelete={handleDelete}
+                  />
+                ))}
+              </div>
+            )}
           </div>
-          <div className="space-y-1.5">
-            <h4 className="font-heading text-base font-bold text-slate-900 dark:text-white">
-              {tabs.find((t) => t.id === activeTab)?.label || activeTab}
-            </h4>
-            <p className="text-xs text-slate-600 dark:text-slate-300 max-w-xs mx-auto leading-relaxed">
-              Tính năng này được quản lý đầy đủ trên trang Dashboard Chuyên Sâu theo phân quyền của bạn.
-            </p>
-          </div>
-          <a
-            href={`/app/index.html?school_id=${schoolId || 1}`}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-indigo-500/25 transition"
-          >
-            Mở Dashboard ↗
-          </a>
-        </div>
-      )}
+        )}
+
+        {/* ── Attendance History Tab — Student QR Card ── */}
+        {activeTab === 'attendance_history' && (
+          <StudentQRCard currentUser={currentUser} />
+        )}
+
+        {/* ── Child Attendance Tab — Parent Timeline ── */}
+        {activeTab === 'child_attendance' && (
+          <ParentChildTimeline currentUser={currentUser} />
+        )}
+
+        {/* ── Classes & Discussion Tab — Class Hub ── */}
+        {activeTab === 'classes' && (
+          <ClassHub currentUser={currentUser} />
+        )}
+
+        {/* ── Honor Board Tab ── */}
+        {activeTab === 'honor' && (
+          <HonorBoard currentUser={currentUser} />
+        )}
+
+        {/* ── Trend Analysis Tab ── */}
+        {activeTab === 'trends' && (
+          <TrendAnalysis currentUser={currentUser} />
+        )}
+
+        {/* ── Deep-linked Dashboard Views for Role Tabs ── */}
+        {!['approvals', 'members', 'feed', 'attendance_history', 'child_attendance', 'classes', 'honor', 'trends'].includes(activeTab) && (() => {
+          const conf = FALLBACK_TAB_CONFIG[activeTab] || {};
+          const TabIcon = conf.icon || tabs.find((t) => t.id === activeTab)?.icon || Calendar;
+          const title = conf.title || tabs.find((t) => t.id === activeTab)?.label || activeTab;
+          const desc = conf.desc || 'Tính năng này được quản lý đầy đủ trên trang Dashboard Chuyên Sâu theo phân quyền của bạn.';
+          const viewQuery = conf.view ? `&view=${encodeURIComponent(conf.view)}` : '';
+          const targetHref = `/app/index.html?school_id=${schoolId || 1}${viewQuery}`;
+          return (
+            <div className="bento-card p-8 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 flex items-center justify-center mx-auto">
+                <TabIcon className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />
+              </div>
+              <div className="space-y-1.5">
+                <h4 className="font-heading text-base font-bold text-slate-900 dark:text-white">
+                  {title}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
+                  {desc}
+                </p>
+              </div>
+              <a
+                href={targetHref}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-indigo-500/25 transition"
+              >
+                <span>{conf.cta || 'Mở Dashboard Chuyên Sâu'}</span>
+                <ArrowUpRight className="w-4 h-4" />
+              </a>
+            </div>
+          );
+        })()}
+      </Suspense>
     </div>
   );
 }

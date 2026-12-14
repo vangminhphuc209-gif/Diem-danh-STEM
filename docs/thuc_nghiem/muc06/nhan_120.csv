@@ -1,0 +1,121 @@
+﻿stt,file,may_bao_thieu,nhan,giai_thich
+0,edge/data/violations/2026-11-12/scene_HS10-0343_195931_967_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+1,edge/data/violations/2026-11-12/scene_HS10-0343_201248_921_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+2,edge/data/violations/2026-11-12/scene_TRACK1_204520_252_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K1,Khong co nguoi trong khung / khung den
+3,edge/data/violations/2026-11-12/scene_TRACK1_204555_475_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K1,Khong co nguoi trong khung / khung den
+4,edge/data/violations/2026-11-12/scene_TRACK1_204817_413_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K1,Khong co nguoi trong khung / khung den
+5,edge/data/violations/2026-11-12/scene_TRACK1_205337_951_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K1,Khong co nguoi trong khung / khung den
+6,edge/data/violations/2026-11-19/scene_HS10-0343_201534_493_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+7,edge/data/violations/2026-11-19/scene_HS10-0343_202517_841_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,D,Vi pham that (khong mac trang phuc quy dinh)
+8,edge/data/violations/2026-11-19/scene_HS10-0343_202914_057_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+9,edge/data/violations/2026-11-19/scene_HS10-0343_203423_393_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+10,edge/data/violations/2026-11-19/scene_HS10-0343_203805_141_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+11,edge/data/violations/2026-11-19/scene_HS10-0343_205536_510_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+12,edge/data/violations/2026-11-19/scene_HS10-0343_205914_582_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+13,edge/data/violations/2026-11-19/scene_TRACK10_210127_979_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+14,edge/data/violations/2026-11-19/scene_TRACK11_210054_637_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+15,edge/data/violations/2026-11-19/scene_TRACK15_210114_174_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+16,edge/data/violations/2026-11-19/scene_TRACK16_210140_472_LOI_SAI_Can_ao_trang_dong_phuc_+_quan_dai_mau_den.jpg,AO TRANG + QUAN TOI,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+17,edge/data/violations/2026-11-19/scene_TRACK17_210200_328_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+18,edge/data/violations/2026-11-19/scene_TRACK19_210208_862_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+19,edge/data/violations/2026-11-19/scene_TRACK27_210307_098_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+20,edge/data/violations/2026-11-19/scene_TRACK28_210307_516_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+21,edge/data/violations/2026-11-19/scene_TRACK31_210341_943_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+22,edge/data/violations/2026-11-19/scene_TRACK3_205922_105_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+23,edge/data/violations/2026-11-19/scene_TRACK4_205924_225_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+24,edge/data/violations/2026-11-19/scene_TRACK8_202041_309_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+25,edge/data/violations/2026-11-24/scene_HS10-0343_183654_312_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+26,edge/data/violations/2026-11-24/scene_HS10-0343_195223_753_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+27,edge/data/violations/2026-11-24/scene_TRACK1_194201_676_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K1,Khong co nguoi trong khung / khung den
+28,edge/data/violations/2026-11-24/scene_TRACK2_194345_297_LOI_SAI_Can_ao_trang_dong_phuc_+_quan_dai_mau_den.jpg,AO TRANG + QUAN TOI,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+29,edge/data/violations/2026-11-26/scene_TRACK3_205154_405_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_khac)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+30,edge/data/violations/2026-12-04/scene_TRACK12_212354_693_LOI_SAI_AO_Can_ao_doan_xanh_duong_(chi_co_10%_xanh).jpg,AO DOAN XANH,K1,Khong co nguoi trong khung / khung den
+31,edge/data/violations/2026-12-04/scene_TRACK2_231007_211_LOI_SAI_AO_Can_ao_doan_xanh_duong_(chi_co_0%_xanh).jpg,AO DOAN XANH,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+32,edge/data/violations/2026-12-04/scene_TRACK8_212245_869_LOI_SAI_Can_ao_doan_xanh_+_quan_toi_mau.jpg,AO DOAN XANH + QUAN TOI,K1,Khong co nguoi trong khung / khung den
+33,edge/data/violations/2026-12-04/scene_TRACK9_212313_983_LOI_SAI_Can_ao_doan_xanh_+_quan_toi_mau.jpg,AO DOAN XANH + QUAN TOI,K1,Khong co nguoi trong khung / khung den
+34,edge/data/violations/2026-12-07/scene_2009623048_142253_105_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+35,edge/data/violations/2026-12-07/scene_2009623048_142851_132_LOI_SAI_Can_ao_co_do_sao_vang_+_quan_dai_toi_mau.jpg,AO CO DO + QUAN TOI,K1,Khong co nguoi trong khung / khung den
+36,edge/data/violations/2026-12-07/scene_2009623048_154454_717_LOI_SAI_QUAN_Quan_phai_toi_mau_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+37,edge/data/violations/2026-12-07/scene_2009623048_185749_965_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_9%_do).jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+38,edge/data/violations/2026-12-07/scene_TRACK10_142442_688_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+39,edge/data/violations/2026-12-07/scene_TRACK10_142517_760_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+40,edge/data/violations/2026-12-07/scene_TRACK11_142330_048_LOI_SAI_Can_ao_co_do_sao_vang_+_quan_dai_toi_mau.jpg,AO CO DO + QUAN TOI,K1,Khong co nguoi trong khung / khung den
+41,edge/data/violations/2026-12-07/scene_TRACK12_142823_199_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+42,edge/data/violations/2026-12-07/scene_TRACK12_184900_561_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_0%_do).jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+43,edge/data/violations/2026-12-07/scene_TRACK13_185102_842_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_23%_do).jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+44,edge/data/violations/2026-12-07/scene_TRACK13_185605_443_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_15%_do).jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+45,edge/data/violations/2026-12-07/scene_TRACK13_185645_017_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_23%_do).jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+46,edge/data/violations/2026-12-07/scene_TRACK14_142827_004_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+47,edge/data/violations/2026-12-07/scene_TRACK14_143013_051_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+48,edge/data/violations/2026-12-07/scene_TRACK14_143123_620_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+49,edge/data/violations/2026-12-07/scene_TRACK14_143158_774_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+50,edge/data/violations/2026-12-07/scene_TRACK14_143834_163_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+51,edge/data/violations/2026-12-07/scene_TRACK14_143913_548_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+52,edge/data/violations/2026-12-07/scene_TRACK14_144244_447_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+53,edge/data/violations/2026-12-07/scene_TRACK14_144354_601_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+54,edge/data/violations/2026-12-07/scene_TRACK14_144729_169_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+55,edge/data/violations/2026-12-07/scene_TRACK14_145024_871_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+56,edge/data/violations/2026-12-07/scene_TRACK14_145400_014_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+57,edge/data/violations/2026-12-07/scene_TRACK16_145814_841_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+58,edge/data/violations/2026-12-07/scene_TRACK16_145925_149_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+59,edge/data/violations/2026-12-07/scene_TRACK16_150035_523_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+60,edge/data/violations/2026-12-07/scene_TRACK16_150114_998_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+61,edge/data/violations/2026-12-07/scene_TRACK16_150445_640_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+62,edge/data/violations/2026-12-07/scene_TRACK16_150706_316_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+63,edge/data/violations/2026-12-07/scene_TRACK16_150930_889_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+64,edge/data/violations/2026-12-07/scene_TRACK16_151345_636_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+65,edge/data/violations/2026-12-07/scene_TRACK16_151420_793_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+66,edge/data/violations/2026-12-07/scene_TRACK16_151530_889_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+67,edge/data/violations/2026-12-07/scene_TRACK16_151716_345_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+68,edge/data/violations/2026-12-07/scene_TRACK16_152051_135_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+69,edge/data/violations/2026-12-07/scene_TRACK16_152201_514_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+70,edge/data/violations/2026-12-07/scene_TRACK16_152236_709_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+71,edge/data/violations/2026-12-07/scene_TRACK16_152316_130_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+72,edge/data/violations/2026-12-07/scene_TRACK16_152426_460_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+73,edge/data/violations/2026-12-07/scene_TRACK16_152726_437_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+74,edge/data/violations/2026-12-07/scene_TRACK16_152836_504_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+75,edge/data/violations/2026-12-07/scene_TRACK16_153132_106_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+76,edge/data/violations/2026-12-07/scene_TRACK16_153435_002_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+77,edge/data/violations/2026-12-07/scene_TRACK18_153607_997_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_3%_do).jpg,AO CO DO,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+78,edge/data/violations/2026-12-07/scene_TRACK19_153946_999_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+79,edge/data/violations/2026-12-07/scene_TRACK2_141455_042_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+80,edge/data/violations/2026-12-07/scene_TRACK3_161542_245_LOI_SAI_Can_ao_co_do_sao_vang_+_quan_dai_toi_mau.jpg,AO CO DO + QUAN TOI,D,Vi pham that (khong mac trang phuc quy dinh)
+81,edge/data/violations/2026-12-07/scene_TRACK4_141513_655_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+82,edge/data/violations/2026-12-07/scene_TRACK4_141624_237_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+83,edge/data/violations/2026-12-07/scene_TRACK4_141659_321_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+84,edge/data/violations/2026-12-07/scene_TRACK5_142012_370_LOI_SAI_QUAN_Quan_phai_toi_mau_(hien_tai_trung_binh).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+85,edge/data/violations/2026-12-07/scene_TRACK6_141858_916_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+86,edge/data/violations/2026-12-07/scene_TRACK9_142153_192_LOI_SAI_AO_Can_ao_co_do_sao_vang_(phat_hien_trang)_-_Quan_Khong_xac_dinh.jpg,AO CO DO,D,Vi pham that (khong mac trang phuc quy dinh)
+87,edge/data/violations/2026-12-07/scene_TRACK9_180206_651_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_10%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+88,edge/data/violations/2026-12-07/scene_TRACK9_180452_873_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_18%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+89,edge/data/violations/2026-12-07/scene_TRACK9_181755_574_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_18%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+90,edge/data/violations/2026-12-07/scene_TRACK9_181847_722_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_23%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+91,edge/data/violations/2026-12-07/scene_TRACK9_182042_416_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_13%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+92,edge/data/violations/2026-12-07/scene_TRACK9_182122_326_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_15%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+93,edge/data/violations/2026-12-07/scene_TRACK9_182715_326_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_20%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+94,edge/data/violations/2026-12-07/scene_TRACK9_183035_116_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_17%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+95,edge/data/violations/2026-12-07/scene_TRACK9_183232_302_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_18%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+96,edge/data/violations/2026-12-07/scene_TRACK9_183307_471_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_21%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+97,edge/data/violations/2026-12-07/scene_TRACK9_183505_316_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_11%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+98,edge/data/violations/2026-12-07/scene_TRACK9_183630_935_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_16%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+99,edge/data/violations/2026-12-07/scene_TRACK9_184020_980_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_16%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+100,edge/data/violations/2026-12-07/scene_TRACK9_184228_837_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_3%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+101,edge/data/violations/2026-12-07/scene_TRACK9_184752_455_LOI_SAI_AO_Can_ao_co_do_sao_vang_(chi_co_4%_do).jpg,AO CO DO,K1,Khong co nguoi trong khung / khung den
+102,edge/data/violations/2026-12-08/scene_2009623048_100701_075_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+103,edge/data/violations/2026-12-08/scene_2009623048_100851_942_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+104,edge/data/violations/2026-12-08/scene_2009623048_100926_972_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+105,edge/data/violations/2026-12-08/scene_2009623048_102021_671_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+106,edge/data/violations/2026-12-08/scene_2009623048_103532_302_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+107,edge/data/violations/2026-12-08/scene_2009623048_103645_402_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+108,edge/data/violations/2026-12-08/scene_2009623048_145631_459_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+109,edge/data/violations/2026-12-08/scene_2009623048_162826_147_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+110,edge/data/violations/2026-12-08/scene_TRACK11_100907_180_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+111,edge/data/violations/2026-12-08/scene_TRACK17_152044_826_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_do)_-_Quan_Khong_xac_dinh.jpg,AO TRANG + AO CO DO,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+112,edge/data/violations/2026-12-08/scene_TRACK21_154643_767_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K3,Doi tuong la anh tren man hinh dien thoai
+113,edge/data/violations/2026-12-08/scene_TRACK22_155028_968_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_xanh_duong)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+114,edge/data/violations/2026-12-08/scene_TRACK24_154710_326_LOI_SAI_AO_Can_ao_trang_dong_phuc_(phat_hien_co_trang_1_phan)_-_Quan_Khong_xac_dinh.jpg,AO TRANG,K3,Doi tuong la anh tren man hinh dien thoai
+115,edge/data/violations/2026-12-08/scene_TRACK31_163245_697_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+116,edge/data/violations/2026-12-08/scene_TRACK3_101226_703_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+117,edge/data/violations/2026-12-08/scene_TRACK5_100644_025_LOI_SAI_Can_ao_trang_dong_phuc_+_quan_dai_mau_den.jpg,AO TRANG + QUAN TOI,O,Bao oan (mac dung ao quy dinh hoac ao khoac truong)
+118,edge/data/violations/2026-12-08/scene_TRACK7_100838_304_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"
+119,edge/data/violations/2026-12-08/scene_TRACK7_101522_434_LOI_SAI_QUAN_Quan_phai_mau_den_(hien_tai_sang_mau).jpg,QUAN TOI/DEN,K2,"Co nguoi nhung khong thay ro ao/quan (qua gan, mep khung, bi che)"

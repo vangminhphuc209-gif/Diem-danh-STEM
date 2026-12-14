@@ -10,15 +10,40 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+from urllib.parse import quote, unquote
 from fastapi import HTTPException
 
+from app.config import EDGE_DATA_DIR, EDGE_DATA_DIR_OVERRIDDEN
 from app.database import get_db
 
 log = logging.getLogger("stem.camera_service")
 
-# Đường dẫn thư mục dữ liệu trạm Edge
 _PROJ_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-EDGE_DATA_DIR = _PROJ_ROOT / "edge" / "data"
+
+
+def normalize_stream_url(url: str) -> str:
+    """
+    Mã hóa ký tự đặc biệt trong tên đăng nhập / mật khẩu của link RTSP/HTTP.
+    Ví dụ mật khẩu 'Abc@123' gõ thẳng: rtsp://admin:Abc@123@192.168.1.5:554/x
+      -> rtsp://admin:Abc%40123@192.168.1.5:554/x  (dấu @ cuối cùng mới là ranh giới với IP).
+    Ký tự đã mã hóa sẵn (%40) được giữ nguyên, không mã hóa hai lần.
+    """
+    if not isinstance(url, str):
+        return url
+    url = url.strip()
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    slash = rest.find("/")
+    netloc, path = (rest, "") if slash < 0 else (rest[:slash], rest[slash:])
+    if "@" not in netloc:
+        return url
+    userinfo, host = netloc.rsplit("@", 1)
+    user, colon, pwd = userinfo.partition(":")
+    def enc(s):
+        return quote(unquote(s), safe="")
+    userinfo = enc(user) + (":" + enc(pwd) if colon else "")
+    return f"{scheme}://{userinfo}@{host}{path}"
 
 
 class CameraService:
@@ -70,7 +95,7 @@ class CameraService:
             c_name = name.strip() if name and name.strip() else f"Camera {camera_num}"
             c_loc = location.strip() if location and location.strip() else f"Cổng {camera_num}"
             c_type = stream_type.upper() if stream_type else "WEBCAM"
-            c_url = stream_url.strip() if stream_url else "0"
+            c_url = normalize_stream_url(stream_url) if stream_url else "0"
             c_dir = direction.upper() if direction and direction.upper() in ("IN", "OUT", "BIDIRECTIONAL") else "IN"
             u_check = 1 if uniform_check else 0
             occ_check = 1 if occlusion_check else 0
@@ -112,6 +137,8 @@ class CameraService:
     @staticmethod
     def update_camera(school_id: int, camera_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Cập nhật thông tin cấu hình trạm camera và tự động cập nhật link Tailscale HTTPS."""
+        if updates.get("stream_url"):
+            updates = {**updates, "stream_url": normalize_stream_url(updates["stream_url"])}
         conn = get_db()
         try:
             row = conn.execute(
@@ -141,6 +168,8 @@ class CameraService:
             # Đồng bộ lại ra tệp cấu hình Edge
             CameraService.sync_all_cameras_to_edge_conf(school_id)
 
+            final_url = updates.get("stream_url") or row["stream_url"]
+            final_type = updates.get("stream_type") or row["stream_type"]
             return {
                 "status": "success",
                 "message": "Đã cập nhật cấu hình camera thành công.",
@@ -400,7 +429,7 @@ occlusion_check = {'true' if occ_check else 'false'}
             conn = get_db()
             try:
                 rows = conn.execute(
-                    """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, occlusion_check, status 
+                    """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, occlusion_check, direction, status 
                        FROM camera_stations WHERE school_id=? AND (status != 'DISABLED' OR status IS NULL)
                        ORDER BY camera_num ASC, id ASC""",
                     (school_id,)
@@ -433,7 +462,7 @@ occlusion_check = {'true' if occ_check else 'false'}
             # Tự động cập nhật go2rtc.yaml và reload go2rtc WebRTC Server
             try:
                 gen_tool = _PROJ_ROOT / "edge" / "tools" / "gen_go2rtc_config.py"
-                if gen_tool.is_file():
+                if gen_tool.is_file() and not EDGE_DATA_DIR_OVERRIDDEN:
                     import subprocess
                     subprocess.run(["python3", str(gen_tool)], timeout=5.0, capture_output=True)
                     try:

@@ -17,5 +17,16 @@
   },
   "options": {
     "waist_up_auto_ignore_pants": true
+  },
+  "school_jacket": {
+    "enabled": true,
+    "body_colors": ["white", "blue"],
+    "side_body_min": 0.45,
+    "accent": null,
+    "accent_min": 0.0,
+    "required_colors": {"white": 0.10, "blue": 0.20},
+    "layout": {"bottom": "blue"},
+    "valid_weekdays": [0, 1, 2, 3, 4],
+    "_note": "Ao khoac truong: nguc/vai trang, than duoi + tay xanh duong dam. Hop le Thu 2..Thu 6. Mau: white|navy|blue|black|gray|red"
   }
 }

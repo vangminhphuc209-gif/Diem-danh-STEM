@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * BIOMETRIC SCANNER & CONSENT ONBOARDING MODULE (eKYC Apple FaceID 3-Pose HUD)
+ * BIOMETRIC SCANNER & CONSENT ONBOARDING MODULE (eKYC Apple FaceID 5-Pose HUD)
  * Author: Edusams Engineering Team
  * Design System: Apple FaceID HUD with Live Pose Estimation
  * ============================================================================
@@ -72,6 +72,16 @@
       this.phaseDurations = [2500, 2800, 2800, 2500, 2500]; // 5 poses ~13s total
       this.phaseProgress = 0;
       this.domInjected = false;
+      this.sessionGeneration = 0;
+      this.lastAnalysisTime = 0;
+      this.analysisIntervalMs = 80; // ~12.5 Hz CV inspection throttle (>= 75ms)
+      this.analysisCanvas = null;
+      this.captureCanvas = null;
+      this.lastAnalysis = {
+        lux: 120,
+        sharpness: 80,
+        pose: { detected: false, yaw: 0, pitch: 0, faceRatio: 0 }
+      };
     }
 
     /**
@@ -161,12 +171,19 @@
                     <div class="bio-progress-bar" id="bioProgressBar"></div>
                   </div>
                   <div class="bio-angles-strip" id="bioAnglesStrip"></div>
+                  <div class="bio-upload-error" id="bioUploadError" style="display:none;">
+                    <div class="bio-upload-error-text" id="bioUploadErrorText"></div>
+                    <div class="bio-upload-error-actions">
+                      <button type="button" class="bio-btn-retry" id="bioBtnRetryUpload" onclick="BiometricScanner.retryUpload()">🔄 Thử Gửi Lại</button>
+                      <button type="button" class="bio-btn-retake" id="bioBtnRetakeScan" onclick="BiometricScanner.resetAngles()">📸 Quét Lại</button>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Action Controls Bar -->
                 <div class="bio-controls-bar">
                   <button class="bio-btn-capture" id="bioBtnAutoScan" onclick="BiometricScanner.startAutoScanSequence()">
-                    ⚡ Tự Chụp Theo Hướng Dẫn (~10s)
+                    ⚡ Tự Chụp Theo Hướng Dẫn (~13s)
                   </button>
                   <button class="bio-btn-action" id="bioBtnManualCapture" onclick="BiometricScanner.captureManual()" title="Chụp ngay góc hiện tại">
                     📸 Chụp Góc Này
@@ -191,7 +208,7 @@
             </div>
 
             <div class="bio-footer" style="padding:12px 20px;">
-              <span style="font-size:0.8rem; color:#94a3b8;" id="bioProgressCount">Đã chụp: 0/3 góc (Chính diện & 2 bên)</span>
+              <span style="font-size:0.8rem; color:#94a3b8;" id="bioProgressCount">Đã chụp: 0/5 góc sinh trắc học FaceID 3D</span>
               <button class="bio-btn-secondary" onclick="BiometricScanner.skip()">Bỏ qua bước này</button>
             </div>
           </div>
@@ -222,11 +239,22 @@
      */
     start(enrollmentData) {
       this.ensureDOM();
+      this.sessionGeneration++;
       this.activeEnrollment = enrollmentData || {};
       this.samples = [];
       this.currentTargetIdx = 0;
       this.holdFrames = 0;
       this.isUploading = false;
+      this.phaseProgress = 0;
+      this.phaseStartTime = null;
+      this.lastAnalysisTime = 0;
+      this.lastAnalysis = {
+        lux: 120,
+        sharpness: 80,
+        pose: { detected: false, yaw: 0, pitch: 0, faceRatio: 0 }
+      };
+      this.setUploadError(null);
+      this.setControlsDisabled(false);
 
       // Update Student Header Display
       const nameDisp = document.getElementById('bioStudentNameDisplay');
@@ -264,6 +292,7 @@
     }
 
     async initCamera() {
+      const gen = this.sessionGeneration;
       const video = document.getElementById('bioVideoElement');
       const warning = document.getElementById('bioPermWarning');
       if (warning) warning.style.display = 'none';
@@ -271,14 +300,31 @@
       this.samples = [];
       this.currentTargetIdx = 0;
       this.holdFrames = 0;
+      this.isUploading = false;
+      this.lastAnalysisTime = 0;
+      this.setUploadError(null);
+      this.setControlsDisabled(false);
       this.updateProgressUI();
 
       try {
         if (this.stream) {
           this.stream.getTracks().forEach(t => t.stop());
+          this.stream = null;
         }
 
-        this.stream = await navigator.mediaDevices.getUserMedia({
+        // Trình duyệt chỉ cho dùng camera trên trang https (navigator.mediaDevices = undefined trên http).
+        if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          const host = location.hostname;
+          const isIpOrLocal = host === 'localhost' || /^[\d.]+$/.test(host) || host.endsWith('.local');
+          if (location.protocol === 'http:' && !isIpOrLocal) {
+            location.replace('https://' + location.host + location.pathname + location.search + location.hash);
+          }
+          const err = new Error('Insecure context');
+          err.name = 'InsecureContext';
+          throw err;
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             width: { ideal: 640 },
             height: { ideal: 480 },
@@ -287,25 +333,69 @@
           audio: false
         });
 
+        if (gen !== this.sessionGeneration) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+
+        this.stream = stream;
         video.srcObject = this.stream;
         await video.play();
 
-        // Kích hoạt chu trình Tự Chụp Theo Hướng Dẫn (~10 giây)
+        if (gen !== this.sessionGeneration) {
+          this.cleanup();
+          return;
+        }
+
+        // Kích hoạt chu trình Tự Chụp Theo Hướng Dẫn (~13 giây)
         this.startAutoScanSequence();
 
         // Start render loop
         if (this.animFrame) cancelAnimationFrame(this.animFrame);
         this.renderLoop();
       } catch (err) {
+        if (gen !== this.sessionGeneration) return;
         console.error('Camera access error:', err);
         if (warning) {
           warning.style.display = 'flex';
           const desc = document.getElementById('bioPermDesc');
           if (desc) {
-            desc.innerHTML = `Lỗi: <b>${err.name || 'NotAllowedError'}</b>.<br>Vui lòng bấm vào biểu tượng <b>Ổ khóa 🔒</b> hoặc <b>Camera 📹</b> trên thanh địa chỉ URL của trình duyệt và chọn <b>"Cho Phép" (Allow)</b>.`;
+            desc.innerHTML = this.cameraErrorHelp(err);
           }
         }
       }
+    }
+
+    // Hướng dẫn cụ thể theo lỗi + loại máy, thay cho thông báo chung chung "TypeError".
+    cameraErrorHelp(err) {
+      const ua = navigator.userAgent || '';
+      const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const inApp = /Zalo|FBAN|FBAV|FB_IAB|Instagram|Messenger|Line\//i.test(ua);
+      const name = (err && err.name) || 'Error';
+      const secureUrl = 'https://' + location.host + location.pathname;
+
+      if (name === 'InsecureContext') {
+        return `Trang đang mở bằng <b>http</b> (thanh địa chỉ ghi "Không bảo mật") nên trình duyệt chặn camera.<br>` +
+          `Hãy mở lại bằng địa chỉ <b>${secureUrl.replace(/</g, '')}</b> (có <b>https</b>) rồi quét lại.`;
+      }
+      if (inApp) {
+        return `Trình duyệt bên trong Zalo / Facebook thường không cho dùng camera.<br>` +
+          `Bấm nút <b>⋯</b> góc trên → <b>Mở bằng trình duyệt</b> (${isIOS ? 'Safari' : 'Chrome'}), đăng nhập rồi quét lại.`;
+      }
+      if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+        return isIOS
+          ? `Bạn đã chặn quyền camera.<br>Bấm <b>aA</b> trên thanh địa chỉ Safari → <b>Cài đặt trang web</b> → <b>Camera</b> → chọn <b>Cho phép</b>, rồi bấm <b>Thử lại</b>.<br>` +
+            `Nếu không thấy: vào <b>Cài đặt</b> của iPhone → <b>Safari</b> → <b>Camera</b> → chọn <b>Hỏi</b> hoặc <b>Cho phép</b>.`
+          : `Bạn đã chặn quyền camera.<br>Bấm biểu tượng <b>ổ khóa / ⚙</b> cạnh địa chỉ web → <b>Quyền</b> → <b>Máy ảnh</b> → <b>Cho phép</b>, rồi bấm <b>Thử lại</b>.`;
+      }
+      if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') {
+        return `Không tìm thấy camera trên thiết bị này. Hãy dùng điện thoại hoặc máy tính có camera trước.`;
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+        return `Camera đang bị ứng dụng khác sử dụng (Zalo, gọi video, ứng dụng máy ảnh…).<br>Hãy tắt các ứng dụng đó rồi bấm <b>Thử lại</b>.`;
+      }
+      return `Lỗi: <b>${String(name).replace(/</g, '')}</b>.<br>Hãy cho phép trang web dùng camera (bấm biểu tượng ổ khóa / aA trên thanh địa chỉ → Camera → Cho phép), ` +
+        `dùng Safari (iPhone) hoặc Chrome (Android), rồi bấm <b>Thử lại</b>.`;
     }
 
     restartCamera() {
@@ -351,52 +441,82 @@
       }
     }
 
+    analyzeFrame(video, w, h) {
+      const aw = this.analysisWidth || 160;
+      const ah = Math.max(90, Math.round(aw * (h / Math.max(1, w)))) || 120;
+
+      if (!this.analysisCanvas) {
+        this.analysisCanvas = document.createElement('canvas');
+      }
+      if (this.analysisCanvas.width !== aw || this.analysisCanvas.height !== ah) {
+        this.analysisCanvas.width = aw;
+        this.analysisCanvas.height = ah;
+      }
+
+      const aCtx = this.analysisCanvas.getContext('2d', { willReadFrequently: true });
+      aCtx.save();
+      aCtx.translate(aw, 0);
+      aCtx.scale(-1, 1);
+      aCtx.drawImage(video, 0, 0, aw, ah);
+      aCtx.restore();
+
+      const patchW = Math.round(aw * 0.55);
+      const patchH = Math.round(ah * 0.7);
+      const patchX = Math.round((aw - patchW) / 2);
+      const patchY = Math.round((ah - patchH) / 2);
+
+      const patchData = aCtx.getImageData(patchX, patchY, patchW, patchH);
+      const lux = this.computeLuminance(patchData);
+      const sharpness = this.computeLaplacian(patchData, patchW, patchH);
+      const pose = this.estimatePose(patchData, patchW, patchH);
+
+      return { lux, sharpness, pose };
+    }
+
     renderLoop() {
       const video = document.getElementById('bioVideoElement');
       const canvas = document.getElementById('bioCanvasElement');
 
-      if (!video || !canvas || video.readyState < 2) {
+      if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
         this.animFrame = requestAnimationFrame(() => this.renderLoop());
         return;
       }
 
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-        canvas.width = video.videoWidth || 640;
-        canvas.height = video.videoHeight || 480;
+      const ctx = canvas.getContext('2d');
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 480;
+      if (canvas.width !== vw || canvas.height !== vh) {
+        canvas.width = vw;
+        canvas.height = vh;
       }
 
       const w = canvas.width;
       const h = canvas.height;
 
-      // Draw camera video frame
-      ctx.drawImage(video, 0, 0, w, h);
+      // Clear HUD canvas (mirrored <video> renders smoothly beneath it)
+      ctx.clearRect(0, 0, w, h);
 
-      // Environmental metrics
-      const patchW = Math.round(w * 0.55);
-      const patchH = Math.round(h * 0.7);
-      const patchX = Math.round((w - patchW) / 2);
-      const patchY = Math.round((h - patchH) / 2);
+      // Throttle expensive pixel/CV inspection to ~12.5 Hz (>= 80ms) on offscreen 160x120 canvas
+      const now = performance.now();
+      if (!this.lastAnalysisTime || (now - this.lastAnalysisTime >= this.analysisIntervalMs)) {
+        this.lastAnalysisTime = now;
+        this.lastAnalysis = this.analyzeFrame(video, w, h);
+        this.updateBadges(this.lastAnalysis.lux, this.lastAnalysis.sharpness, this.lastAnalysis.pose);
+      }
 
-      const patchData = ctx.getImageData(patchX, patchY, patchW, patchH);
-      const lux = this.computeLuminance(patchData);
-      const sharpness = this.computeLaplacian(patchData, patchW, patchH);
-      const pose = this.estimatePose(patchData, patchW, patchH);
+      const { lux, sharpness, pose } = this.lastAnalysis;
 
-      // Update UI Badges
-      this.updateBadges(lux, sharpness, pose);
-
-      // Draw Apple FaceID HUD Overlay
+      // Draw Apple FaceID HUD Overlay (non-mirrored canvas so directional arrows/icons stay un-flipped)
       this.drawHUD(ctx, w, h, pose);
 
-      // Auto-capture evaluation & Guided Auto-Scan Sequence (~10s total: 3.0s front + 3.5s left + 3.5s right)
+      // Auto-capture evaluation & Guided Auto-Scan Sequence (5 poses)
       if (this.isAutoSequencing && this.currentTargetIdx < ANGLE_TARGETS.length && !this.isUploading) {
         const target = ANGLE_TARGETS[this.currentTargetIdx];
         if (!this.phaseStartTime) {
           this.phaseStartTime = performance.now();
         }
 
-        const duration = this.phaseDurations[this.currentTargetIdx] || 3500;
+        const duration = this.phaseDurations[this.currentTargetIdx] || 2800;
         const elapsed = performance.now() - this.phaseStartTime;
         const timeRatio = Math.min(1, elapsed / duration);
 
@@ -594,28 +714,93 @@
       ctx.restore();
     }
 
+    setControlsDisabled(disabled, uploading = false) {
+      const btnAuto = document.getElementById('bioBtnAutoScan');
+      const btnManual = document.getElementById('bioBtnManualCapture');
+      const btnReset = document.getElementById('bioBtnResetScan');
+      const btnRetry = document.getElementById('bioBtnRetryUpload');
+      const btnRetake = document.getElementById('bioBtnRetakeScan');
+      const isCaptureComplete = this.currentTargetIdx >= ANGLE_TARGETS.length;
+
+      if (btnAuto) btnAuto.disabled = disabled || isCaptureComplete;
+      if (btnManual) {
+        btnManual.disabled = disabled || isCaptureComplete;
+        btnManual.innerText = uploading
+          ? '⏳ Đang tải lên...'
+          : (isCaptureComplete ? '✅ Đã đủ 5/5 góc' : '📸 Chụp Góc Này');
+      }
+      if (btnReset) btnReset.disabled = disabled;
+      if (btnRetry) btnRetry.disabled = disabled;
+      if (btnRetake) btnRetake.disabled = disabled;
+    }
+
+    setUploadError(message) {
+      const box = document.getElementById('bioUploadError');
+      const text = document.getElementById('bioUploadErrorText');
+      if (!box || !text) return;
+      if (message) {
+        text.innerText = `⚠️ ${message}`;
+        box.style.display = 'flex';
+      } else {
+        text.innerText = '';
+        box.style.display = 'none';
+      }
+    }
+
     startAutoScanSequence() {
+      this.sessionGeneration++;
+      this.isUploading = false;
       this.samples = [];
       this.currentTargetIdx = 0;
       this.holdFrames = 0;
       this.isAutoSequencing = true;
       this.phaseStartTime = performance.now();
       this.phaseProgress = 0;
+      this.setUploadError(null);
+      this.setControlsDisabled(false);
       this.updateProgressUI();
     }
 
     captureCurrent(canvas, target, pose, lux, sharpness) {
-      if (!canvas) return;
+      if (this.isUploading || this.currentTargetIdx >= ANGLE_TARGETS.length) return;
+
+      const video = document.getElementById('bioVideoElement');
+      const hasLiveVideo = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0);
+      if (!hasLiveVideo) {
+        const sub = document.getElementById('bioPromptSub');
+        if (sub) sub.innerText = '⏳ Camera chưa sẵn sàng, vui lòng đợi khung hình hiển thị rồi thử lại...';
+        return;
+      }
 
       this.playSound('snap');
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      const cw = video.videoWidth;
+      const ch = video.videoHeight;
+
+      if (!this.captureCanvas) {
+        this.captureCanvas = document.createElement('canvas');
+      }
+      if (this.captureCanvas.width !== cw || this.captureCanvas.height !== ch) {
+        this.captureCanvas.width = cw;
+        this.captureCanvas.height = ch;
+      }
+
+      const cCtx = this.captureCanvas.getContext('2d');
+      cCtx.clearRect(0, 0, cw, ch);
+      cCtx.save();
+      cCtx.translate(cw, 0);
+      cCtx.scale(-1, 1);
+      cCtx.drawImage(video, 0, 0, cw, ch);
+      cCtx.restore();
+
+      const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.90);
+      const safePose = pose || { yaw: 0, pitch: 0 };
       this.samples.push({
         angle_id: target.id,
         angle_name: target.name,
         target_yaw: (target.minYaw + target.maxYaw) / 2,
-        actual_yaw: Math.round(pose.yaw || 0),
-        actual_pitch: Math.round(pose.pitch || 0),
+        actual_yaw: Math.round(safePose.yaw || 0),
+        actual_pitch: Math.round(safePose.pitch || 0),
         lux: Math.round(lux || 120),
         sharpness_score: Math.round(sharpness || 80),
         image_data: dataUrl
@@ -637,11 +822,23 @@
      * Bấm nút Chụp Thủ Công góc hiện tại
      */
     captureManual() {
+      if (this.isUploading || this.currentTargetIdx >= ANGLE_TARGETS.length) return;
+
       const canvas = document.getElementById('bioCanvasElement');
-      if (!canvas || this.isUploading) return;
+      const video = document.getElementById('bioVideoElement');
+      const hasLiveVideo = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0);
+      if (!hasLiveVideo) {
+        const sub = document.getElementById('bioPromptSub');
+        if (sub) sub.innerText = '⏳ Camera chưa sẵn sàng, vui lòng đợi khung hình hiển thị rồi thử lại...';
+        return;
+      }
 
       const target = ANGLE_TARGETS[this.currentTargetIdx] || ANGLE_TARGETS[0];
-      this.captureCurrent(canvas, target, { yaw: 0, pitch: 0, detected: true }, 120, 80);
+      const analysis = this.lastAnalysis || {};
+      const pose = (analysis.pose && analysis.pose.detected) ? analysis.pose : { yaw: 0, pitch: 0, detected: true };
+      const lux = analysis.lux || 120;
+      const sharpness = analysis.sharpness || 80;
+      this.captureCurrent(canvas, target, pose, lux, sharpness);
     }
 
     /**
@@ -699,6 +896,8 @@
     }
 
     async finishCapture() {
+      if (this.isUploading) return;
+      const gen = this.sessionGeneration;
       this.isUploading = true;
       this.playSound('complete');
 
@@ -707,20 +906,35 @@
       if (title) title.innerText = '✅ Quét Hoàn Tất!';
       if (sub) sub.innerText = 'Đang mã hóa AES-256 & Lưu trữ hồ sơ sinh trắc học...';
 
-      const btnManual = document.getElementById('bioBtnManualCapture');
-      if (btnManual) {
-        btnManual.disabled = true;
-        btnManual.innerText = '⏳ Đang tải lên...';
-      }
+      this.setUploadError(null);
+      this.setControlsDisabled(true, true);
 
-      await this.uploadSamples();
+      await this.uploadSamples(gen);
     }
 
-    async uploadSamples() {
+    async retryUpload() {
+      if (this.isUploading || !this.samples || this.samples.length === 0) return;
+      const gen = this.sessionGeneration;
+      this.isUploading = true;
+
+      const title = document.getElementById('bioPromptTitle');
+      const sub = document.getElementById('bioPromptSub');
+      if (title) title.innerText = '⏳ Đang Gửi Lại Hồ Sơ...';
+      if (sub) sub.innerText = 'Đang mã hóa AES-256 & đồng bộ ảnh lên máy chủ...';
+
+      this.setUploadError(null);
+      this.setControlsDisabled(true, true);
+
+      await this.uploadSamples(gen);
+    }
+
+    async uploadSamples(expectedGen) {
+      const gen = typeof expectedGen === 'number' ? expectedGen : this.sessionGeneration;
+      const enrollment = this.activeEnrollment || {};
       const apiBase = (typeof STEM_CONFIG !== 'undefined' && STEM_CONFIG.API_BASE) ? STEM_CONFIG.API_BASE : '';
-      const sid = this.activeEnrollment.schoolId || 1;
-      const stid = this.activeEnrollment.studentId;
-      const stcode = this.activeEnrollment.studentCode || `HS${sid}-${stid || Date.now()}`;
+      const sid = enrollment.schoolId || 1;
+      const stid = enrollment.studentId;
+      const stcode = enrollment.studentCode || `HS${sid}-${stid || Date.now()}`;
       const token = localStorage.getItem('stem_auth_token') || localStorage.getItem('stem_token') || localStorage.getItem('token');
 
       const headers = { 'Content-Type': 'application/json' };
@@ -735,15 +949,24 @@
             school_id: sid,
             student_id: stid,
             student_code: stcode,
-            full_name: this.activeEnrollment.studentName,
+            full_name: enrollment.studentName,
             consent_agreed: true,
             parent_consent: true,
             user_agent: navigator.userAgent
           })
         });
 
-        const initData = await initRes.json();
+        const initData = await initRes.json().catch(() => ({}));
+        if (gen !== this.sessionGeneration) return;
+
+        if (!initRes.ok) {
+          throw new Error(initData.detail || initData.message || `Không thể khởi tạo phiên sinh trắc học (HTTP ${initRes.status})`);
+        }
+
         const sessionToken = initData.session_token || initData.session_id;
+        if (!sessionToken) {
+          throw new Error('Máy chủ không trả về mã phiên sinh trắc học hợp lệ');
+        }
 
         // Chuẩn hóa danh sách mẫu ảnh
         const formattedSamples = (this.samples && this.samples.length > 0)
@@ -766,7 +989,7 @@
             student_id: stid,
             student_code: stcode,
             session_token: sessionToken,
-            verify_account: Boolean(this.activeEnrollment.verifyAccount !== false),
+            verify_account: Boolean(enrollment.verifyAccount !== false),
             consent: {
               accepted: true,
               consent_version: '1.0',
@@ -776,57 +999,72 @@
           })
         });
 
-        const uploadData = await uploadRes.json();
+        const uploadData = await uploadRes.json().catch(() => ({}));
+        if (gen !== this.sessionGeneration) return;
 
         if (uploadRes.ok && uploadData.status === 'success') {
+          this.isUploading = false;
+          this.setControlsDisabled(false);
+
           if (typeof toast === 'function') {
             toast('✅ Đăng Ký Sinh Trắc Học Thành Công', `Đã lưu ${this.samples.length} góc quét sinh trắc học bảo mật AES-256.`, 'success');
           }
           this.cleanup();
           this.closeModal('bioModalScanner');
 
-          if (typeof this.activeEnrollment.onComplete === 'function') {
-            this.activeEnrollment.onComplete(uploadData);
+          if (typeof enrollment.onComplete === 'function') {
+            enrollment.onComplete(uploadData);
           } else {
             // Chuyển hướng vào Dashboard nếu không có callback riêng
             setTimeout(() => {
+              if (gen !== this.sessionGeneration) return;
               window.location.href = `/app/index.html?school_id=${sid}`;
             }, 1200);
           }
         } else {
-          throw new Error(uploadData.detail || 'Lỗi tải ảnh sinh trắc học');
+          throw new Error(uploadData.detail || uploadData.message || `Lỗi tải ảnh sinh trắc học (HTTP ${uploadRes.status})`);
         }
       } catch (err) {
+        if (gen !== this.sessionGeneration) return;
         console.error('Upload biometric failed:', err);
+
+        this.isUploading = false;
+        this.setControlsDisabled(false);
+
+        const errMsg = (err && err.message) ? err.message : 'Không thể đồng bộ ảnh lên máy chủ';
+        const title = document.getElementById('bioPromptTitle');
+        const sub = document.getElementById('bioPromptSub');
+        if (title) title.innerText = '❌ Tải Lên Thất Bại';
+        if (sub) sub.innerText = 'Vui lòng bấm Thử Gửi Lại hoặc Quét Lại.';
+        this.setUploadError(errMsg);
+
         if (typeof toast === 'function') {
-          toast('Lưu Dữ Liệu Thất Bại', err.message || 'Không thể đồng bộ ảnh lên máy chủ', 'error');
+          toast('Lưu Dữ Liệu Thất Bại', errMsg, 'error');
         }
-        if (typeof this.activeEnrollment.onError === 'function') {
-          this.activeEnrollment.onError(err);
-        } else {
-          setTimeout(() => {
-            this.cleanup();
-            this.closeModal('bioModalScanner');
-            window.location.href = `/app/index.html?school_id=${sid}`;
-          }, 2000);
-        }
+        this.activeEnrollment?.onError?.(err);
       }
     }
 
     cancel() {
+      this.sessionGeneration++;
+      this.isUploading = false;
+      this.setUploadError(null);
+      this.setControlsDisabled(false);
       this.cleanup();
       this.closeModal('bioModalConsent');
       this.closeModal('bioModalScanner');
-      if (typeof this.activeEnrollment.onCancel === 'function') {
-        this.activeEnrollment.onCancel();
-      }
+      this.activeEnrollment?.onCancel?.();
     }
 
     skip() {
+      const gen = ++this.sessionGeneration;
+      this.isUploading = false;
+      this.setUploadError(null);
+      this.setControlsDisabled(false);
       this.cleanup();
       this.closeModal('bioModalConsent');
       this.closeModal('bioModalScanner');
-      if (typeof this.activeEnrollment.onSkip === 'function') {
+      if (typeof this.activeEnrollment?.onSkip === 'function') {
         this.activeEnrollment.onSkip();
         return;
       }
@@ -835,6 +1073,7 @@
         toast('Đã Lưu Tài Khoản', 'Bạn có thể bổ sung quét khuôn mặt sau tại Dashboard.', 'info');
       }
       setTimeout(() => {
+        if (gen !== this.sessionGeneration) return;
         window.location.href = `/app/index.html?school_id=${sid}`;
       }, 800);
     }
@@ -868,7 +1107,7 @@
       let varSum = 0;
       let mean = 0;
       let n = 0;
-      const step = 4;
+      const step = w < 200 ? 2 : 4;
 
       for (let y = 1; y < h - 1; y += step) {
         for (let x = 1; x < w - 1; x += step) {

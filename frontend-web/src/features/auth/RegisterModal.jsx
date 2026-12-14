@@ -107,6 +107,9 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
         if (res.access_token) {
           localStorage.setItem('stem_auth_token', res.access_token);
         }
+        if (res.refresh_token) {
+          localStorage.setItem('stem_refresh_token', res.refresh_token);
+        }
 
         // 3. Thông báo Toast thành công xanh lá trước khi đóng modal
         setSuccessToast('Đăng ký tài khoản thành công! Đang thiết lập phiên làm việc...');
@@ -127,6 +130,13 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
     }
   };
 
+  const inputCls = (hasErr) =>
+    `w-full rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition focus:outline-none ${
+      hasErr
+        ? 'bg-rose-50/70 dark:bg-rose-500/5 border border-rose-400 dark:border-rose-500/60 focus:border-rose-500'
+        : 'bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 focus:border-blue-600 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-600/15 dark:focus:ring-sky-400/20'
+    }`;
+
   return (
     <Modal
       isOpen={isOpen}
@@ -138,24 +148,24 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         {/* Toast thành công */}
         {successToast && (
-          <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2.5 animate-fadeIn">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2.5 animate-fadeIn">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span className="font-semibold">{successToast}</span>
           </div>
         )}
 
         {/* Lỗi tổng quát */}
         {generalError && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2 animate-fadeIn">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2 animate-fadeIn">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>{generalError}</span>
           </div>
         )}
 
         {/* 1. Họ và Tên */}
         <div className="space-y-1">
-          <label htmlFor="reg-fullname" className="block text-xs font-semibold text-gray-200">
-            Họ và Tên đầy đủ <span className="text-rose-400">*</span>
+          <label htmlFor="reg-fullname" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Họ và Tên đầy đủ <span className="text-rose-500">*</span>
           </label>
           <input
             id="reg-fullname"
@@ -167,17 +177,13 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
               if (errors.fullName) setErrors(prev => ({ ...prev, fullName: '' }));
             }}
             placeholder="Ví dụ: Nguyễn Văn An"
-            className={`w-full bg-[#0f1117] border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
-              errors.fullName
-                ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
-            }`}
+            className={inputCls(errors.fullName)}
             disabled={loading || !!successToast}
             aria-invalid={!!errors.fullName}
             aria-describedby={errors.fullName ? 'fullname-error' : undefined}
           />
           {errors.fullName && (
-            <p id="fullname-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+            <p id="fullname-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>{errors.fullName}</span>
             </p>
@@ -187,8 +193,8 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
         {/* 2. Tên đăng nhập & Số điện thoại */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
-            <label htmlFor="reg-username" className="block text-xs font-semibold text-gray-200">
-              Tên đăng nhập <span className="text-rose-400">*</span>
+            <label htmlFor="reg-username" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Tên đăng nhập <span className="text-rose-500">*</span>
             </label>
             <input
               id="reg-username"
@@ -199,17 +205,13 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
                 if (errors.username) setErrors(prev => ({ ...prev, username: '' }));
               }}
               placeholder="nguyenvanan"
-              className={`w-full bg-[#0f1117] border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
-                errors.username
-                  ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                  : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
-              }`}
+              className={inputCls(errors.username)}
               disabled={loading || !!successToast}
               aria-invalid={!!errors.username}
               aria-describedby={errors.username ? 'reg-username-error' : undefined}
             />
             {errors.username && (
-              <p id="reg-username-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+              <p id="reg-username-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>{errors.username}</span>
               </p>
@@ -217,7 +219,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="reg-phone" className="block text-xs font-semibold text-gray-200">
+            <label htmlFor="reg-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
               Số điện thoại liên hệ
             </label>
             <input
@@ -229,17 +231,13 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
                 if (errors.phone) setErrors(prev => ({ ...prev, phone: '' }));
               }}
               placeholder="0912345678"
-              className={`w-full bg-[#0f1117] border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
-                errors.phone
-                  ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                  : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
-              }`}
+              className={inputCls(errors.phone)}
               disabled={loading || !!successToast}
               aria-invalid={!!errors.phone}
               aria-describedby={errors.phone ? 'phone-error' : undefined}
             />
             {errors.phone && (
-              <p id="phone-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+              <p id="phone-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>{errors.phone}</span>
               </p>
@@ -249,8 +247,8 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
 
         {/* 3. Lựa chọn vai trò (Role Cards) */}
         <div className="space-y-1.5">
-          <label className="block text-xs font-semibold text-gray-200">
-            Vai trò của bạn trong trường <span className="text-rose-400">*</span>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Vai trò của bạn trong trường <span className="text-rose-500">*</span>
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {roles.map((r) => {
@@ -264,8 +262,8 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
                   disabled={loading || !!successToast}
                   className={`flex flex-col items-center justify-center p-2.5 rounded-xl border text-xs font-medium transition cursor-pointer ${
                     isSelected
-                      ? 'bg-blue-600/25 border-blue-500 text-blue-300 shadow-md shadow-blue-500/20 ring-1 ring-blue-500'
-                      : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10 hover:text-white'
+                      ? 'bg-blue-50 dark:bg-blue-600/25 border-blue-600 dark:border-blue-500 text-blue-700 dark:text-blue-300 shadow-sm ring-1 ring-blue-600 dark:ring-blue-500'
+                      : 'bg-slate-100/80 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 mb-1" />
@@ -280,8 +278,8 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* Mật khẩu */}
           <div className="space-y-1">
-            <label htmlFor="reg-password" className="block text-xs font-semibold text-gray-200">
-              Mật khẩu <span className="text-rose-400">*</span>
+            <label htmlFor="reg-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Mật khẩu <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <input
@@ -293,11 +291,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
                   if (errors.password) setErrors(prev => ({ ...prev, password: '' }));
                 }}
                 placeholder="Tối thiểu 6 ký tự"
-                className={`w-full bg-[#0f1117] border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
-                  errors.password
-                    ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                    : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
-                }`}
+                className={`${inputCls(errors.password)} pr-11`}
                 disabled={loading || !!successToast}
                 aria-invalid={!!errors.password}
                 aria-describedby={errors.password ? 'reg-pass-error' : undefined}
@@ -305,7 +299,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1 rounded-md transition focus:outline-none"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-md transition focus:outline-none min-h-0"
                 aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                 tabIndex={0}
               >
@@ -313,7 +307,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
               </button>
             </div>
             {errors.password && (
-              <p id="reg-pass-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+              <p id="reg-pass-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>{errors.password}</span>
               </p>
@@ -322,8 +316,8 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
 
           {/* Xác nhận mật khẩu */}
           <div className="space-y-1">
-            <label htmlFor="reg-confirm-password" className="block text-xs font-semibold text-gray-200">
-              Xác nhận mật khẩu <span className="text-rose-400">*</span>
+            <label htmlFor="reg-confirm-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Xác nhận mật khẩu <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <input
@@ -335,11 +329,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
                   if (errors.confirmPassword) setErrors(prev => ({ ...prev, confirmPassword: '' }));
                 }}
                 placeholder="Nhập lại mật khẩu"
-                className={`w-full bg-[#0f1117] border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-gray-500 transition focus:outline-none ${
-                  errors.confirmPassword
-                    ? 'border-rose-500/60 bg-rose-500/5 focus:border-rose-500'
-                    : 'border-white/10 focus:border-blue-500 focus:bg-white/[0.02]'
-                }`}
+                className={`${inputCls(errors.confirmPassword)} pr-11`}
                 disabled={loading || !!successToast}
                 aria-invalid={!!errors.confirmPassword}
                 aria-describedby={errors.confirmPassword ? 'reg-conf-pass-error' : undefined}
@@ -347,7 +337,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1 rounded-md transition focus:outline-none"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-md transition focus:outline-none min-h-0"
                 aria-label={showConfirmPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                 tabIndex={0}
               >
@@ -355,7 +345,7 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
               </button>
             </div>
             {errors.confirmPassword && (
-              <p id="reg-conf-pass-error" className="text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
+              <p id="reg-conf-pass-error" className="text-rose-600 dark:text-rose-400 text-xs mt-1 flex items-center gap-1.5 animate-fadeIn">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>{errors.confirmPassword}</span>
               </p>
@@ -373,12 +363,12 @@ export function RegisterModal({ isOpen, onClose, onRegisterSuccess, onSwitchToLo
           </Button>
         </div>
 
-        <p className="text-center text-xs text-gray-400 pt-1 border-t border-white/5">
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-200/80 dark:border-white/[0.06]">
           Đã có tài khoản?{' '}
           <button
             type="button"
             onClick={onSwitchToLogin}
-            className="text-blue-400 font-semibold hover:underline"
+            className="text-blue-600 dark:text-sky-400 font-semibold hover:underline min-h-0"
             disabled={loading || !!successToast}
           >
             Đăng nhập ngay →

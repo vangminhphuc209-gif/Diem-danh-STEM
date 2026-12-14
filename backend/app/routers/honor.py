@@ -109,6 +109,35 @@ def get_flame_tier(streak: int) -> Dict[str, Any]:
         }
 
 
+def _compute_streak_from_days(day_rows) -> int:
+    """
+    Tính chuỗi lửa từ danh sách ngày đã tổng hợp theo thứ tự date_only DESC.
+    Mỗi phần tử có dạng (has_violation, has_on_time, all_excused) hoặc sqlite3.Row tương ứng.
+    """
+    streak = 0
+    for idx, r in enumerate(day_rows):
+        if idx >= 90:
+            break
+        has_violation = bool(r["has_violation"])
+        has_on_time = bool(r["has_on_time"])
+        all_excused = bool(r["all_excused"])
+
+        # 1. Nếu có bất kỳ vi phạm nào trong ngày -> CẢ NGÀY BỊ HUỶ HỢP LỆ -> Dập tắt chuỗi!
+        if has_violation:
+            break
+
+        # 2. Nếu cả ngày là nghỉ có phép -> Bảo lưu chuỗi (không dập tắt, tiếp tục ngày trước)
+        if all_excused:
+            continue
+
+        # 3. Cả ngày đúng giờ và nề nếp tuyệt đối -> +1 ngày chuỗi lửa!
+        if has_on_time:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def _calculate_streak(conn, student_id: int, school_id: int) -> int:
     """
     Tính số ngày chuyên cần đúng giờ liên tục gần nhất theo tiêu chuẩn:
@@ -122,49 +151,19 @@ def _calculate_streak(conn, student_id: int, school_id: int) -> int:
     3. Nếu trong ngày đó có DÙ CHỈ 1 VI PHẠM -> CẢ NGÀY KHÔNG HỢP LỆ -> Chuỗi lửa bị dập tắt!
     4. Nếu cả ngày học sinh nghỉ có phép hợp lệ (tất cả logs là EXCUSED) -> Bảo lưu chuỗi, không bị dập tắt.
     """
-    distinct_dates = conn.execute("""
-        SELECT DISTINCT date_only
+    day_rows = conn.execute("""
+        SELECT
+            date_only,
+            MAX(CASE WHEN status IN ('LATE', 'ABSENT') OR uniform_status = 'VIOLATION' OR spoof_status = 'FAILED' THEN 1 ELSE 0 END) AS has_violation,
+            MAX(CASE WHEN status = 'ON_TIME' THEN 1 ELSE 0 END) AS has_on_time,
+            MIN(CASE WHEN status = 'EXCUSED' THEN 1 ELSE 0 END) AS all_excused
         FROM attendance_logs
         WHERE student_id=? AND school_id=?
+        GROUP BY date_only
         ORDER BY date_only DESC
         LIMIT 90
     """, (student_id, school_id)).fetchall()
-
-    streak = 0
-    for row in distinct_dates:
-        d = row["date_only"]
-        day_logs = conn.execute("""
-            SELECT status, uniform_status, spoof_status
-            FROM attendance_logs
-            WHERE student_id=? AND school_id=? AND date_only=?
-        """, (student_id, school_id, d)).fetchall()
-
-        if not day_logs:
-            continue
-
-        # Kiểm tra tính trọn vẹn của cả ngày học
-        has_late = any(r["status"] == "LATE" for r in day_logs)
-        has_absent = any(r["status"] == "ABSENT" for r in day_logs)
-        has_uniform_violation = any(r["uniform_status"] == "VIOLATION" for r in day_logs)
-        has_spoof_failed = any(r["spoof_status"] == "FAILED" for r in day_logs)
-        has_on_time = any(r["status"] == "ON_TIME" for r in day_logs)
-        all_excused = all(r["status"] == "EXCUSED" for r in day_logs)
-
-        # 1. Nếu có bất kỳ vi phạm nào trong ngày -> CẢ NGÀY BỊ HUỶ HỢP LỆ -> Dập tắt chuỗi!
-        if has_late or has_absent or has_uniform_violation or has_spoof_failed:
-            break
-
-        # 2. Nếu cả ngày là nghỉ có phép -> Bảo lưu chuỗi (không dập tắt, tiếp tục ngày trước)
-        if all_excused:
-            continue
-
-        # 3. Cả ngày đúng giờ và nề nếp tuyệt đối -> +1 ngày chuỗi lửa!
-        if has_on_time:
-            streak += 1
-        else:
-            break
-
-    return streak
+    return _compute_streak_from_days(day_rows)
 
 
 @router.get("")
@@ -191,28 +190,25 @@ async def get_honor_board(
                 SELECT s.id, s.student_code, s.full_name, s.current_points, c.name as class_name
                 FROM students s
                 LEFT JOIN classes c ON s.class_id = c.id
-                WHERE s.user_id=? AND s.school_id=?
+                WHERE s.user_id=? AND s.school_id=? AND COALESCE(s.is_deleted, 0)=0
             """, (user_id, school_id)).fetchone()
 
             if stu:
-                # Tính tổng ngày học hoàn hảo (nguyên ngày đúng giờ, không vi phạm)
-                perfect_days = 0
-                all_stu_dates = conn.execute("""
-                    SELECT DISTINCT date_only FROM attendance_logs
+                # Tính tổng ngày học hoàn hảo & chuỗi lửa trong 1 truy vấn duy nhất
+                stu_days = conn.execute("""
+                    SELECT
+                        date_only,
+                        MAX(CASE WHEN status IN ('LATE', 'ABSENT') OR uniform_status = 'VIOLATION' OR spoof_status = 'FAILED' THEN 1 ELSE 0 END) AS has_violation,
+                        MAX(CASE WHEN status = 'ON_TIME' THEN 1 ELSE 0 END) AS has_on_time,
+                        MIN(CASE WHEN status = 'EXCUSED' THEN 1 ELSE 0 END) AS all_excused
+                    FROM attendance_logs
                     WHERE student_id=? AND school_id=?
+                    GROUP BY date_only
+                    ORDER BY date_only DESC
                 """, (stu["id"], school_id)).fetchall()
-                for r_d in all_stu_dates:
-                    d_logs = conn.execute("""
-                        SELECT status, uniform_status, spoof_status FROM attendance_logs
-                        WHERE student_id=? AND school_id=? AND date_only=?
-                    """, (stu["id"], school_id, r_d["date_only"])).fetchall()
-                    if any(r["status"] == "ON_TIME" for r in d_logs) and not any(
-                        r["status"] in ("LATE", "ABSENT") or r["uniform_status"] == "VIOLATION" or r["spoof_status"] == "FAILED"
-                        for r in d_logs
-                    ):
-                        perfect_days += 1
 
-                cur_streak = _calculate_streak(conn, stu["id"], school_id)
+                perfect_days = sum(1 for r in stu_days if r["has_on_time"] and not r["has_violation"])
+                cur_streak = _compute_streak_from_days(stu_days)
                 tier_info = get_flame_tier(cur_streak)
                 my_streak_info = {
                     "student_id": stu["id"],
@@ -230,13 +226,35 @@ async def get_honor_board(
             SELECT s.id, s.student_code, s.full_name, s.current_points, c.name as class_name
             FROM students s
             LEFT JOIN classes c ON s.class_id = c.id
-            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
-            LIMIT 100
+            WHERE s.school_id=? AND s.is_active=1 AND COALESCE(s.is_deleted, 0)=0
         """, (school_id,)).fetchall()
+
+        days_by_student: Dict[int, List[Any]] = {}
+        if all_students:
+            bulk_days = conn.execute("""
+                SELECT
+                    a.student_id,
+                    a.date_only,
+                    MAX(CASE WHEN a.status IN ('LATE', 'ABSENT') OR a.uniform_status = 'VIOLATION' OR a.spoof_status = 'FAILED' THEN 1 ELSE 0 END) AS has_violation,
+                    MAX(CASE WHEN a.status = 'ON_TIME' THEN 1 ELSE 0 END) AS has_on_time,
+                    MIN(CASE WHEN a.status = 'EXCUSED' THEN 1 ELSE 0 END) AS all_excused
+                FROM attendance_logs a
+                JOIN students s ON s.id = a.student_id
+                WHERE a.school_id=? AND s.school_id=? AND s.is_active=1 AND COALESCE(s.is_deleted, 0)=0
+                GROUP BY a.student_id, a.date_only
+                ORDER BY a.student_id ASC, a.date_only DESC
+            """, (school_id, school_id)).fetchall()
+            for r in bulk_days:
+                sid = r["student_id"]
+                bucket = days_by_student.get(sid)
+                if bucket is None:
+                    days_by_student[sid] = [r]
+                elif len(bucket) < 90:
+                    bucket.append(r)
 
         streak_list = []
         for s in all_students:
-            strk = _calculate_streak(conn, s["id"], school_id)
+            strk = _compute_streak_from_days(days_by_student.get(s["id"], ()))
             tier = get_flame_tier(strk)
             streak_list.append({
                 "student_id": s["id"],
@@ -249,7 +267,10 @@ async def get_honor_board(
             })
 
         # Sắp xếp giảm dần theo streak, sau đó theo điểm rèn luyện
-        streak_list.sort(key=lambda x: (x["streak"], x["current_points"]), reverse=True)
+        streak_list.sort(
+            key=lambda x: (x["streak"], x["current_points"] if x["current_points"] is not None else 0),
+            reverse=True,
+        )
         streak_leaders = streak_list[:10]
 
         # ── 3. Top Học Sinh Điểm Nề Nếp Cao Nhất ──
@@ -257,7 +278,7 @@ async def get_honor_board(
             SELECT s.id, s.student_code, s.full_name, s.current_points, c.name as class_name
             FROM students s
             LEFT JOIN classes c ON s.class_id = c.id
-            WHERE s.school_id=? AND s.is_active=1 AND s.is_deleted=0
+            WHERE s.school_id=? AND s.is_active=1 AND COALESCE(s.is_deleted, 0)=0
             ORDER BY s.current_points DESC, s.full_name ASC
             LIMIT 10
         """, (school_id,)).fetchall()
@@ -276,28 +297,64 @@ async def get_honor_board(
         # ── 4. Xếp Hạng Thi Đua Giữa Các Lớp (Tập Thể) ──
         # Lấy điểm thi đua tuần gần nhất nếu có, hoặc tính trung bình điểm nề nếp của lớp
         class_rows = conn.execute("""
-            SELECT c.id, c.name, c.grade_level, u.full_name as teacher_name,
-                   (SELECT COUNT(*) FROM students s WHERE s.class_id=c.id AND s.is_active=1) as student_count,
-                   (SELECT AVG(s.current_points) FROM students s WHERE s.class_id=c.id AND s.is_active=1) as avg_points,
-                   (SELECT total_points FROM discipline_scores ds WHERE ds.class_id=c.id AND ds.school_id=c.school_id ORDER BY year DESC, week_number DESC LIMIT 1) as latest_score
+            SELECT c.id, c.name, c.grade_level, u.full_name as teacher_name
             FROM classes c
             LEFT JOIN users u ON c.homeroom_teacher_id = u.id
             WHERE c.school_id=? AND c.is_active=1
-            ORDER BY latest_score DESC, avg_points DESC
         """, (school_id,)).fetchall()
 
         class_rankings = []
-        for rank, c in enumerate(class_rows, 1):
-            score = c["latest_score"] if c["latest_score"] is not None else (round(c["avg_points"] or 100, 1))
-            class_rankings.append({
-                "rank": rank,
-                "class_id": c["id"],
-                "class_name": c["name"],
-                "grade_level": c["grade_level"],
-                "teacher_name": c["teacher_name"] or "Chưa phân công",
-                "student_count": c["student_count"],
-                "score": score
-            })
+        if class_rows:
+            class_stats_rows = conn.execute("""
+                SELECT class_id, COUNT(*) as student_count, AVG(current_points) as avg_points
+                FROM students
+                WHERE school_id=? AND is_active=1 AND COALESCE(is_deleted, 0)=0 AND class_id IS NOT NULL
+                GROUP BY class_id
+            """, (school_id,)).fetchall()
+            class_stats = {r["class_id"]: r for r in class_stats_rows}
+
+            score_rows = conn.execute("""
+                SELECT class_id, total_points
+                FROM discipline_scores
+                WHERE school_id=?
+                ORDER BY year DESC, week_number DESC
+            """, (school_id,)).fetchall()
+            latest_scores: Dict[int, Any] = {}
+            for r in score_rows:
+                cid = r["class_id"]
+                if cid not in latest_scores:
+                    latest_scores[cid] = r["total_points"]
+
+            enriched_classes = []
+            for c in class_rows:
+                cid = c["id"]
+                st = class_stats.get(cid)
+                student_count = st["student_count"] if st else 0
+                avg_points = st["avg_points"] if st else None
+                latest_score = latest_scores.get(cid)
+                enriched_classes.append((c, student_count, avg_points, latest_score))
+
+            enriched_classes.sort(
+                key=lambda item: (
+                    item[3] is not None,
+                    item[3] if item[3] is not None else 0,
+                    item[2] is not None,
+                    item[2] if item[2] is not None else 0,
+                ),
+                reverse=True,
+            )
+
+            for rank, (c, student_count, avg_points, latest_score) in enumerate(enriched_classes, 1):
+                score = latest_score if latest_score is not None else (round(avg_points, 1) if avg_points is not None else 100)
+                class_rankings.append({
+                    "rank": rank,
+                    "class_id": c["id"],
+                    "class_name": c["name"],
+                    "grade_level": c["grade_level"],
+                    "teacher_name": c["teacher_name"] or "Chưa phân công",
+                    "student_count": student_count,
+                    "score": score
+                })
 
         return {
             "status": "success",

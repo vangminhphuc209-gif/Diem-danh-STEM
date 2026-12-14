@@ -67,7 +67,9 @@ class AuthRemoteDataSourceRestImpl implements AuthRemoteDataSource {
         _authStateController.add(userModel);
         return userModel;
       } else {
-        final errDetail = response.data is Map ? response.data['detail'] : 'Đăng nhập thất bại';
+        var errDetail = response.data is Map ? response.data['detail'] : 'Đăng nhập thất bại';
+        // Học sinh đăng nhập lần đầu đang chờ GVCN/BGH duyệt: detail = {code, message}
+        if (errDetail is Map) errDetail = errDetail['message'] ?? errDetail['code'];
         throw AuthException(errDetail?.toString() ?? 'Tài khoản hoặc mật khẩu không đúng');
       }
     } on DioException catch (e) {
@@ -128,7 +130,7 @@ class AuthRemoteDataSourceRestImpl implements AuthRemoteDataSource {
     UserRole role = UserRole.student;
     if (rawRole == 'TEACHER') {
       role = UserRole.teacher;
-    } else if (rawRole == 'HEADMASTER' || rawRole == 'ADMIN' || rawRole == 'PLATFORM_ADMIN') {
+    } else if (rawRole == 'HEADMASTER' || rawRole == 'VICE_PRINCIPAL' || rawRole == 'ADMIN' || rawRole == 'PLATFORM_ADMIN') {
       role = UserRole.admin;
     }
 

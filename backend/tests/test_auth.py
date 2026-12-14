@@ -117,6 +117,11 @@ def test_login_auto_detect_school_id(client):
         "phone": phone,
         "role": "STUDENT"
     })
+    # Học sinh tự đăng ký phải được duyệt mới đăng nhập được
+    pending = client.post("/api/v1/auth/login", json={"username_or_phone": username, "password": "Password123!"})
+    assert pending.status_code == 403
+    from tests.conftest import approve_student_login
+    approve_student_login(username)
     # Login without school_id
     res = client.post("/api/v1/auth/login", json={
         "username_or_phone": username,

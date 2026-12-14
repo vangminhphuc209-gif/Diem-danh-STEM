@@ -50,6 +50,9 @@ CAMERA_INDEX = 0   # 0 = webcam mac dinh, 1 = ngoai, hoac URL IP cam http://192.
 
 # ── Logic diem danh ----------------------------------------------------------
 COOLDOWN_SECONDS = 5
+# Cung 1 HS: camera 1 chieu (VAO/RA) khong ghi lai trong 10 phut; camera 2 chieu phai cach >= 60s moi doi chieu
+REPEAT_SAME_DIRECTION_S = 600
+MIN_TOGGLE_DIRECTION_S  = 60
 
 # [v2] Offline buffer: luu SQLite khi Sheets loi, dong bo khi co mang
 OFFLINE_MODE       = False
@@ -78,13 +81,33 @@ ATTENDANCE_MODE        = "AUTO"
 MIN_FACE_SIZE          = 26     # [v6.2 Zero Blind-Spot] Kích thước tối thiểu (px) để nhận diện (từ 45 -> 26: bắt nét từ xa 4-5m và góc biên)
 ANTI_SPOOF_ENABLE      = True   # Bật/tắt phát hiện gian lận liveness
 STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
+# Bộ lọc báo động giả "người lạ" (chỉ áp cho cảnh báo, không ảnh hưởng điểm danh) — xem stranger_filter.py
+STRANGER_MIN_DET_SCORE = 0.80   # Điểm phát hiện mặt YuNet tối thiểu để coi là người lạ (vật thể nền thường < 0.8)
+STRANGER_MIN_FACE_PX   = 48     # Mặt người lạ phải rộng >= 48px ...
+STRANGER_MIN_FACE_RATIO = 0.025 # ... và >= 2.5% chiều rộng khung hình
+STRANGER_MIN_PERSIST_S = 1.2    # Phải xuất hiện liên tục >= 1.2s và có di chuyển
+STRANGER_STATIC_S      = 12.0   # Đứng yên quá 12s -> coi là vật thể nền
+STRANGER_HOTSPOT_TTL_S = 1800.0 # Bỏ qua vị trí vật thể nền đó trong 30 phút
 
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
 YUNET_SCORE_THRESHOLD  = 0.40   # [v6.2 Zero Blind-Spot] Nguong phat hien mat YuNet (0.40: quet goc nghieng 30°-60°, cui dau, quay ngang)
 YUNET_NMS_THRESHOLD    = 0.38   # [v6.2 Zero Blind-Spot] NMS threshold YuNet chong triet tieu hoc sinh di canh nhau
-SFACE_COSINE_THRESHOLD = 0.42   # Nguong so khop SFace Cosine (từ 0.48 -> 0.42: giảm tối đa bị nhận nhầm người lạ khi đổi ánh sáng)
-FACE_TOP2_MARGIN       = 0.08   # Khoang cach toi thieu giua Top-1 va Top-2 tranh nhan nham 2 hoc sinh
-FACE_CONFIRM_FRAMES    = 2      # [v6.2 Zero Blind-Spot] So frame lien tiep xac nhan danh tinh (2 frame ~ 0.06s: sieu nhay, bat tron khoanh khac)
+SFACE_COSINE_THRESHOLD = 0.50   # Nguong so khop SFace Cosine. Do tren 112 HS: 0.42 lam 94% mat bat ky vuot nguong cua 1 HS khac -> nhan nham
+FACE_UNCERTAIN_MIN     = 0.42   # Diem >= muc nay nhung chua du chac -> 'dang xac minh' (khong diem danh, khong bao nguoi la)
+FACE_TOP2_MARGIN = 0.15   # [chinh xac] Top-1 phai hon Top-2 >= 0.15 (do tren 238 nguoi: nguoi la bi gan ten 2.0% -> 1.1% moi khung)
+FACE_CONFIRM_FRAMES    = 4      # So lan nhan dien LIEN TIEP cung 1 HS moi diem danh (2 qua it -> nhay ten lien tuc)
+# ── Chế độ "chậm mà chắc" ----------------------------------------------------
+# Chỉ đối chiếu danh tính khi khuôn mặt đủ chất lượng (mặt nhỏ/mờ/nghiêng -> "Đang xác minh")
+RECOG_MIN_DET_SCORE    = 0.80   # Điểm phát hiện YuNet tối thiểu để so khớp (phát hiện/bám người vẫn dùng YUNET_SCORE_THRESHOLD)
+RECOG_MIN_FACE_PX      = 48     # [crowd-20] Giảm từ 64 -> 48px để bắt được HS đi hàng sau khi 10-20 em qua cổng cùng lúc
+RECOG_MIN_SHARPNESS    = 35.0   # Độ nét (Laplacian) tối thiểu của mặt đã căn chỉnh
+# Gom bằng chứng trong cửa sổ thời gian trước khi điểm danh (face_voter.py)
+FACE_VOTE_WINDOW_S     = 4.0    # [chinh xac] Cua so truot (giay)
+FACE_VOTE_MIN_HITS     = 5      # [crowd-20] Giam tu 8 -> 5 khung de kip chot HS di nhanh khi dong nguoi
+FACE_VOTE_MIN_RATIO    = 0.90   # [chinh xac] HS do chiem >= 90% so lan co danh tinh (truoc 80%)
+FACE_VOTE_MIN_RATIO_ALL = 0.60  # [chinh xac] HS do phai chiem >= 60% TONG so khung thay mat (ke ca khung 'khong ro')
+FACE_VOTE_MIN_SPAN_S   = 0.8    # [crowd-20] Giam tu 1.5s -> 0.8s de HS di qua cong nhanh khong bi truot cua so
+FACE_VOTE_MIN_MEAN     = 0.58   # [chinh xac] Diem TB >= 0.58 (truoc 0.55; HS that qua camera: trung vi 0.72)
 FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
 VIOLATION_COOLDOWN     = 30     # Cooldown ghi vi pham (giay, da toi uu tu 60s)
 CAPTURE_COOLDOWN       = 20     # Cooldown chup anh (giay, da toi uu tu 30s)
@@ -94,7 +117,10 @@ ASYNC_CAMERA_ENABLE    = True   # Luong capture rieng khong lag camera RTSP/Webc
 ASYNC_WORKER_ENABLE    = True   # Worker background cho AI / QR
 FACE_SKIP_FRAMES       = 1      # Voi YuNet/SFace co the chay moi 1-2 frame
 FACE_SCALE             = 1.0    # YuNet chay truc tiep 1.0 hoac 0.5 tuy do phan giai
-FRAME_MAX_WIDTH        = 1280   # Chuan hoa toi da 1280px giu dung aspect ratio cho camera do net cao
+FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "1280"))  # [fps-stable] 1280px (720p) on dinh FPS cao; dat STEM_FRAME_MAX_WIDTH=1920 neu dung cam 4K + LAN day
+GPU_DEVICE_ID          = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))       # [RTX 2050] DirectML adapter: 1 = GPU roi NVIDIA (laptop 2 GPU), tu fallback 0 neu may chi co 1 GPU
+SKIP_RECOG_FOR_DONE_TRACKS = True   # [crowd-20] Bo qua SFace & Liveness cho track da diem danh xong -> giai phong CPU cho HS phia sau
+SKIP_RECOG_IOU_THRESHOLD   = 0.45   # Nguong IoU de khop mat YuNet voi track da diem danh xong
 
 # [Storage & Retention Policy]
 VIOLATION_RETENTION_DAYS       = 30  # Tu dong don dep anh vi pham cu hon 30 ngay tren Edge
@@ -129,20 +155,25 @@ BANNER_DURATION = 3.0
 # Cho phep nhan dien CUNG LUC nhieu nguoi (3-8) ma khong nham lan du lieu
 # QR / khuon mat / trang phuc giua tung nguoi. Xem chi tiet: tracker.py
 MOT_ENABLE             = True   # Bat/tat Multi-Object Tracker
-MOT_DETECT_INTERVAL    = 8      # Chay HOG PersonDetector cho tracker moi 8 frame (~3-4 fps, giam 65% CPU)
-MOT_MAX_TRACKS         = 8      # Gioi han so nguoi theo doi cung luc
+MOT_DETECT_INTERVAL    = 15     # [fps-stable] Chay HOG PersonDetector moi 15 frame (giam ~50% CPU tranh chap voi Face AI)
+MOT_MAX_TRACKS         = 25     # [crowd-20] Theo doi toi da 25 nguoi cung luc (du du phong cho 20 HS + nguoi di kem/track tam)
 MOT_MAX_DISAPPEARED    = 45     # So frame toi da 1 track duoc giu khi mat dau
 MOT_IOU_THRESHOLD      = 0.25   # Nguong IoU de khop track (uu tien)
 MOT_MAX_CENTROID_DIST  = 140.0  # px — nguong fallback khop theo centroid
 MOT_DRAW_TRACKS        = True   # Mac dinh bat ve khung quet dong thoi Khuon mat & Body (Trang phuc)
 MOT_ATTENDANCE_COOLDOWN = 10    # Giay — tranh commit diem danh lap cho cung track
 
+# ── Nhan dien Trang phuc 54 Dan toc (Hybrid TFLite + Gemini Vision) -----------
+ETHNIC_54_VISION_ENABLE = True   # Bat AI Hybrid (Gemini Vision) nhan dien 54 dan toc VN chay ngam
+ETHNIC_54_AUTO_COLLECT  = True   # Tu dong luu anh da xac nhan vao uniform_dataset_54/train/<dan_toc>/
+ETHNIC_54_CACHE_TTL_S   = 600    # Giay — moi hoc sinh chi goi Gemini Vision toi da 1 lan trong 10 phut
+
 # ── MJPEG Preview Stream Server ----------------------------------------------
 # Bat/tat tinh nang stream giao dien da xu ly ve thiet bi camera
 STREAM_ENABLE   = True
 STREAM_PORT     = 8081      # Cong HTTP stream mac dinh cho Camera 1 (8081)
 STREAM_QUALITY  = 45        # Chat luong JPEG (0-100); 45 la toi uu sieu toc cho mang Cloudflare Tunnel ma van rat net
-STREAM_FPS      = 30        # FPS stream chuan 30 FPS thoi gian thuc sieu muot
+STREAM_FPS      = 15        # [fps-stable] 15 FPS cho MJPEG preview (giam 50% tai nen JPEG, van muot tren Web)
 
 
 import configparser
@@ -163,7 +194,7 @@ elif os.path.isfile(_alt_local_conf):
 else:
     _conf_file = "/etc/stem_camera.conf"
 
-_pi_cfg = configparser.ConfigParser()
+_pi_cfg = configparser.ConfigParser(interpolation=None)  # mat khau RTSP co the chua %40
 if os.path.isfile(_conf_file):
     try:
         _pi_cfg.read(_conf_file, encoding="utf-8")
@@ -224,3 +255,23 @@ if not CAMERA_SECRET:
     print("                   Hãy tạo file /etc/stem_camera.conf hoặc đặt biến môi trường STEM_CAMERA_SECRET.")
 
 
+
+# Gio bat dau buoi chieu cho quy dinh trang phuc (chieu Thu 2: ao co do sao vang)
+UNIFORM_AFTERNOON_START_HOUR = 12
+
+# Tu gio nay tro di la buoi toi: ao tu do, chi yeu cau quan dai (Thu 2..Thu 6)
+UNIFORM_EVENING_START_HOUR = 18
+
+# ---- CHONG GIA MAO (anh in / anh the / man hinh) - MiniFASNet, quyet dinh theo trung binh nhieu khung ----
+LIVE_WINDOW       = 8     # So khung gan nhat dung de tinh diem "mat that" trung binh
+LIVE_MIN_FRAMES   = 4     # Can it nhat 4 khung de xac nhan MAT THAT -> moi duoc diem danh
+LIVE_PASS_MEAN    = 0.35  # Diem mat that TB >= 0.35 -> MAT THAT (that: trung vi 0.93; HS that tren camera nay co luc chi 0.46-0.49)
+SPOOF_MIN_FRAMES  = 6     # Can it nhat 6 khung de ket luan GIA MAO (bao dong)
+SPOOF_MAX_MEAN    = 0.25  # Diem mat that TB <= 0.25 va >= 70% khung < 0.30 -> GIA MAO (anh in gia lap: trung vi 0.00)
+LIVE_MIN_FACE_PX  = 48    # Mat nho hon 48px khong tinh vao ket luan
+REQUIRE_LIVENESS_FOR_ATTENDANCE = True  # Chi diem danh khi da xac nhan MAT THAT
+PAPER_BLOCK_RATIO = 0.50  # >= 50% khung thay mep giay/vien the o >= 2 phia quanh mat -> KHONG diem danh
+PAPER_SPOOF_RATIO = 0.60  # >= 60% khung thay mep giay + diem mat that TB < 0.6 -> bao GIA MAO
+IR_SAT_MAX        = 16.0  # Do bao hoa mau TB < 16 -> camera dang che do dem (hong ngoai, anh den trang)
+LIVE_PASS_MEAN_IR = 0.30  # Ban dem: nguong xac nhan mat that thap hon (mo hinh hoc tren anh mau)
+SPOOF_MAX_MEAN_IR = 0.10  # Ban dem: chi bao gia mao theo mo hinh khi rat chac (TB <= 0.10 va >= 85% khung thap)

@@ -13,6 +13,28 @@ export default defineConfig({
   optimizeDeps: {
     entries: ['index.html'],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (!normalized.includes('/node_modules/')) return;
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalized)) {
+            return 'vendor-react';
+          }
+          if (/\/node_modules\/lucide-react\//.test(normalized)) {
+            return 'vendor-icons';
+          }
+          if (/\/node_modules\/qrcode\.react\//.test(normalized)) {
+            return 'vendor-qr';
+          }
+          if (/\/node_modules\/react-router(-dom)?\//.test(normalized)) {
+            return 'vendor-router';
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: '0.0.0.0',

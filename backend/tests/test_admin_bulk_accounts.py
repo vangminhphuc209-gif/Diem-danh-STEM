@@ -120,11 +120,18 @@ def test_only_admin_can_delete_all_users_and_generate_grade10_accounts(client, a
 
     # Verify generated credentials actually work for login
     first_acc = data["accounts"][0]
-    login_stu = client.post("/api/v1/auth/login", json={
-        "school_id": sid,
-        "username_or_phone": first_acc["username"],
-        "password": first_acc["password"],
-    })
+    creds = {"school_id": sid, "username_or_phone": first_acc["username"], "password": first_acc["password"]}
+    # Lần đầu đăng nhập: chờ duyệt
+    pending = client.post("/api/v1/auth/login", json=creds)
+    assert pending.status_code == 403, pending.text
+    assert pending.json()["detail"]["code"] == "PENDING_LOGIN_APPROVAL"
+    approvals = client.get(f"/api/v1/s/{sid}/users/login-approvals", headers=auth_header)
+    assert approvals.status_code == 200, approvals.text
+    uid_pending = [p["user_id"] for p in approvals.json()["pending"] if p["username"] == first_acc["username"]]
+    assert uid_pending, approvals.text
+    ok = client.post(f"/api/v1/s/{sid}/users/login-approvals/approve", headers=auth_header, json={"user_ids": uid_pending})
+    assert ok.status_code == 200, ok.text
+    login_stu = client.post("/api/v1/auth/login", json=creds)
     assert login_stu.status_code == 200, login_stu.text
     assert login_stu.json()["user"]["role"] == "STUDENT"
 

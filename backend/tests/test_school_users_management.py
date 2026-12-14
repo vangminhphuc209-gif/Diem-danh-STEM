@@ -403,3 +403,119 @@ def test_delete_single_user_and_permissions(seed_school_users):
     res_ok = client.delete(f"/api/v1/s/1/users/{data['student_id']}", headers=admin_headers)
     assert res_ok.status_code == 200
     assert res_ok.json()["deleted_id"] == data["student_id"]
+
+
+def test_delete_student_account_also_removes_student_profile(seed_school_users):
+    """Xoá tài khoản HỌC SINH phải xoá mềm luôn hồ sơ học sinh (kể cả khi chỉ liên kết qua mã, user_id NULL),
+    để trạm camera thôi nhận diện khuôn mặt đó. Hồ sơ của học sinh khác không bị ảnh hưởng."""
+    data = seed_school_users
+    admin_headers = {"Authorization": f"Bearer {data['admin_token']}"}
+    conn = get_db()
+    try:
+        salt = generate_salt()
+        conn.execute(
+            "INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status) "
+            "VALUES (1, 'test_bgk_del', ?, ?, 'Giám khảo xoá', 'STUDENT', 'ACTIVE')",
+            (hash_password("Password123!", salt), salt),
+        )
+        uid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        # Hồ sơ liên kết qua MÃ (giống BGK02 thật: user_id NULL, student_code trùng username khác hoa/thường)
+        conn.execute("INSERT OR REPLACE INTO students (id, user_id, school_id, student_code, full_name, is_active, is_deleted) "
+                     "VALUES (9990, NULL, 1, 'TEST_BGK_DEL', 'Giám khảo xoá', 1, 0)")
+        # Hồ sơ khác cùng trường: phải giữ nguyên
+        conn.execute("INSERT OR REPLACE INTO students (id, user_id, school_id, student_code, full_name, is_active, is_deleted) "
+                     "VALUES (9991, NULL, 1, 'TEST_KEEP_ME', 'Học sinh khác', 1, 0)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    try:
+        res = client.delete(f"/api/v1/s/1/users/{uid}", headers=admin_headers)
+        assert res.status_code == 200
+        assert res.json()["removed_student_profiles"] == 1
+
+        conn = get_db()
+        try:
+            gone = conn.execute("SELECT is_deleted, is_active FROM students WHERE id=9990").fetchone()
+            kept = conn.execute("SELECT is_deleted, is_active FROM students WHERE id=9991").fetchone()
+        finally:
+            conn.close()
+        assert (gone["is_deleted"], gone["is_active"]) == (1, 0)
+        assert (kept["is_deleted"], kept["is_active"]) == (0, 1)
+    finally:
+        conn = get_db()
+        try:
+            conn.execute("DELETE FROM students WHERE id IN (9990, 9991)")
+            conn.execute("DELETE FROM users WHERE username='test_bgk_del'")
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def test_bulk_delete_selected_users(seed_school_users):
+    """Admin chọn nhiều tài khoản trong danh sách thành viên để xóa một lúc:
+    - chỉ Admin được gọi; danh sách rỗng bị từ chối;
+    - tài khoản học sinh bị xóa kéo theo hồ sơ học sinh (giống xóa từng tài khoản);
+    - tự xóa chính mình / tài khoản trường khác bị bỏ qua kèm lý do, hồ sơ khác giữ nguyên."""
+    data = seed_school_users
+    admin_headers = {"Authorization": f"Bearer {data['admin_token']}"}
+    principal_headers = {"Authorization": f"Bearer {data['principal_token']}"}
+    teacher_headers = {"Authorization": f"Bearer {data['teacher_token']}"}
+    names = ("test_bulk_a", "test_bulk_b", "test_bulk_c", "test_bulk_other_school")
+
+    conn = get_db()
+    try:
+        salt = generate_salt()
+        pw = hash_password("Password123!", salt)
+        ids = {}
+        for n in names:
+            sch = 2 if n.endswith("other_school") else 1
+            conn.execute(
+                "INSERT INTO users (school_id, username, password_hash, salt, full_name, role, status) "
+                "VALUES (?, ?, ?, ?, ?, 'STUDENT', 'ACTIVE')",
+                (sch, n, pw, salt, n),
+            )
+            ids[n] = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        for sid, n in ((9992, "test_bulk_a"), (9993, "test_bulk_b"), (9994, "test_bulk_c")):
+            conn.execute("INSERT OR REPLACE INTO students (id, user_id, school_id, student_code, full_name, is_active, is_deleted) "
+                         "VALUES (?, ?, 1, ?, ?, 1, 0)", (sid, ids[n], f"HS-BULK-{sid}", n))
+        conn.execute("INSERT OR REPLACE INTO students (id, user_id, school_id, student_code, full_name, is_active, is_deleted) "
+                     "VALUES (9995, NULL, 1, 'HS-BULK-KEEP', 'Học sinh giữ lại', 1, 0)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    try:
+        picked = [ids["test_bulk_a"], ids["test_bulk_b"], ids["test_bulk_c"]]
+        url = "/api/v1/s/1/users/bulk-delete"
+        assert client.post(url, json={"user_ids": picked}, headers=principal_headers).status_code == 403
+        assert client.post(url, json={"user_ids": picked}, headers=teacher_headers).status_code == 403
+        assert client.post(url, json={"user_ids": []}, headers=admin_headers).status_code == 400
+
+        res = client.post(url, json={"user_ids": picked + [picked[0], data["admin_id"], ids["test_bulk_other_school"]]},
+                          headers=admin_headers)
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["deleted_count"] == 3 and set(body["deleted_ids"]) == set(picked)
+        assert body["removed_student_profiles"] == 3
+        assert {s["id"] for s in body["skipped"]} == {data["admin_id"], ids["test_bulk_other_school"]}
+
+        conn = get_db()
+        try:
+            left = conn.execute(f"SELECT COUNT(*) FROM users WHERE id IN ({','.join('?' * len(picked))})", picked).fetchone()[0]
+            gone = conn.execute("SELECT COUNT(*) FROM students WHERE id IN (9992, 9993, 9994) AND is_deleted=1 AND is_active=0").fetchone()[0]
+            kept = conn.execute("SELECT is_deleted, is_active FROM students WHERE id=9995").fetchone()
+            other = conn.execute("SELECT COUNT(*) FROM users WHERE id=?", (ids["test_bulk_other_school"],)).fetchone()[0]
+            me = conn.execute("SELECT COUNT(*) FROM users WHERE id=?", (data["admin_id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        assert left == 0 and gone == 3 and other == 1 and me == 1
+        assert (kept["is_deleted"], kept["is_active"]) == (0, 1)
+    finally:
+        conn = get_db()
+        try:
+            conn.execute("DELETE FROM students WHERE id IN (9992, 9993, 9994, 9995)")
+            conn.execute(f"DELETE FROM users WHERE username IN ({','.join('?' * len(names))})", names)
+            conn.commit()
+        finally:
+            conn.close()

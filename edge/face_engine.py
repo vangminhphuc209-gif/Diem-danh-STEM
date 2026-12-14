@@ -42,16 +42,44 @@ try:
         FACE_TOP2_MARGIN, FACE_TOLERANCE, MIN_FACE_SIZE
     )
 except ImportError:
+    FACE_TOLERANCE = 0.45
     MODELS_DIR = os.path.join(BASE_DIR, "assets", "models")
     YUNET_MODEL = os.path.join(MODELS_DIR, "face_detection_yunet_2023mar.onnx")
     SFACE_MODEL = os.path.join(MODELS_DIR, "face_recognition_sface_2021dec.onnx")
     FACE_CACHE_PATH = os.path.join(BASE_DIR, "data", "stuface_embeddings.npz")
     YUNET_SCORE_THRESHOLD = 0.65
     YUNET_NMS_THRESHOLD = 0.3
-    SFACE_COSINE_THRESHOLD = 0.42
-    FACE_TOP2_MARGIN = 0.08
-    FACE_TOLERANCE = 0.45
+    SFACE_COSINE_THRESHOLD = 0.50
+    FACE_TOP2_MARGIN = 0.12
     MIN_FACE_SIZE = 45
+try:
+    from config import FACE_UNCERTAIN_MIN
+except ImportError:
+    FACE_UNCERTAIN_MIN = 0.42
+try:
+    from config import RECOG_MIN_DET_SCORE, RECOG_MIN_FACE_PX, RECOG_MIN_SHARPNESS
+except ImportError:
+    RECOG_MIN_DET_SCORE, RECOG_MIN_FACE_PX, RECOG_MIN_SHARPNESS = 0.80, 48, 35.0
+try:
+    from config import FRAME_MAX_WIDTH, SKIP_RECOG_IOU_THRESHOLD
+except ImportError:
+    FRAME_MAX_WIDTH, SKIP_RECOG_IOU_THRESHOLD = 1920, 0.45
+
+
+def _face_loc_iou(loc_a: Tuple[int, int, int, int], loc_b: Tuple[int, int, int, int]) -> float:
+    """Tinh IoU giua 2 bounding box khuon mat dang (top, right, bottom, left)."""
+    at, ar, ab, al = loc_a
+    bt, br, bb, bl = loc_b
+    it, il = max(at, bt), max(al, bl)
+    ib, ir = min(ab, bb), min(ar, br)
+    ih, iw = max(0, ib - it), max(0, ir - il)
+    inter = ih * iw
+    if inter <= 0:
+        return 0.0
+    area_a = max(0, ab - at) * max(0, ar - al)
+    area_b = max(0, bb - bt) * max(0, br - bl)
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
 
 # Model download URLs (OpenCV Zoo Official CDN & Mirrors)
 YUNET_URLS = [
@@ -119,6 +147,8 @@ class FaceEngine:
         self.has_sface = False
         self.detector: Optional[cv2.FaceDetectorYN] = None
         self.recognizer: Optional[cv2.FaceRecognizerSF] = None
+        self.ort_sface = None
+        self._ort_sface_input: Optional[str] = None
         self._input_size = (320, 320)
 
         # Fallback Haar Cascade
@@ -229,11 +259,59 @@ class FaceEngine:
                     print(f"[WARN] Khong the nap SFace ONNX: {e}")
                     self.has_sface = False
 
+            # Thu tang toc SFace tren GPU NVIDIA (RTX 2050...) bang ONNX Runtime DirectML / CUDA
+            if self.has_sface and self.recognizer is not None and backend_id != cv2.dnn.DNN_BACKEND_CUDA:
+                try:
+                    import onnxruntime as ort
+                    avail = ort.get_available_providers()
+                    gpu_providers = []
+                    if "CUDAExecutionProvider" in avail:
+                        gpu_providers.append("CUDAExecutionProvider")
+                    if "DmlExecutionProvider" in avail:
+                        try:
+                            from config import GPU_DEVICE_ID as _pref_gpu
+                        except Exception:
+                            _pref_gpu = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))
+                        gpu_providers.append(("DmlExecutionProvider", {"device_id": _pref_gpu}))
+                    if gpu_providers:
+                        so = ort.SessionOptions()
+                        so.log_severity_level = 3
+                        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                        try:
+                            self.ort_sface = ort.InferenceSession(
+                                SFACE_MODEL, sess_options=so,
+                                providers=gpu_providers + ["CPUExecutionProvider"]
+                            )
+                        except Exception:
+                            # Fallback ve device_id=0 neu may chi co 1 GPU
+                            self.ort_sface = ort.InferenceSession(
+                                SFACE_MODEL, sess_options=so,
+                                providers=[("DmlExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]
+                            )
+                        self._ort_sface_input = self.ort_sface.get_inputs()[0].name
+                        active_prov = self.ort_sface.get_providers()[0]
+                        print(f"🔥 [FACE GPU] Da kich hoat tang toc GPU ({active_prov} / device={_pref_gpu if 'DmlExecutionProvider' in avail else 0}) cho SFace ONNX!")
+                except Exception:
+                    self.ort_sface = None
+
         # 5. Fallback Haar Cascade neu YuNet khong kha dung
         if not self.has_yunet:
             cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
             self.face_cascade = cv2.CascadeClassifier(cascade_path)
             print("[FACE] Su dung che do du phong: Haar Cascade Face Detector.")
+
+    def _extract_sface_feature(self, aligned_bgr: np.ndarray) -> np.ndarray:
+        """Trich xuat vector 128-d SFace (uu tien ONNX Runtime GPU DirectML/CUDA, fallback OpenCV CPU)."""
+        if self.ort_sface is not None and self._ort_sface_input is not None:
+            try:
+                blob = cv2.dnn.blobFromImage(
+                    aligned_bgr, scalefactor=1.0, size=(112, 112),
+                    mean=(0, 0, 0), swapRB=True, crop=False
+                )
+                return self.ort_sface.run(None, {self._ort_sface_input: blob})[0]
+            except Exception:
+                self.ort_sface = None
+        return self.recognizer.feature(aligned_bgr)
 
     # -------------------------------------------------------------------------
     # LOAD & CACHE EMBEDDINGS
@@ -251,8 +329,14 @@ class FaceEngine:
         ]
 
         if not files:
+            with self._lock:   # da xoa het anh -> xoa du lieu trong bo nho (reload khong con tu xoa truoc)
+                self.known_ids, self.known_encs, self.known_encs_matrix = [], [], None
             print(f"[FACE] Thu muc {FACE_DB_PATH} chua co anh mau nao.")
             return
+
+        # Nap vector tung anh da luu (neu co) de lan nap lai chi tinh anh moi
+        if not getattr(self, "_feat_memo", None):
+            self._feat_memo = self._load_feat_memo()
 
         # Kiem tra bo dem Cache
         cached_ids, cached_encs = self._load_cache(files)
@@ -284,6 +368,12 @@ class FaceEngine:
         failed = []
         new_ids = []
         new_encs = []
+        new_memo = {}
+        n_extracted = 0
+        if not hasattr(self, "_feat_memo"):
+            self._feat_memo = {}
+        if not hasattr(self, "_bg_reload_active"):
+            self._bg_reload_active = False
 
         total_students = len(student_files)
         print(f"[FACE] Dang trich xuat dac trung sinh trac hoc da goc (3D FaceID) cho {total_students} hoc sinh...")
@@ -292,6 +382,25 @@ class FaceEngine:
             stu_encs: List[np.ndarray] = []
             for fname in stu_fnames:
                 path = os.path.join(FACE_DB_PATH, fname)
+                # [chong dung hinh] Anh khong doi (ten + kich thuoc + thoi gian sua) -> dung lai vector da tinh,
+                # chi trich xuat anh MOI/THAY DOI. Truoc day moi lan co 1 anh moi la tinh lai ~1.600 anh.
+                try:
+                    _st = os.stat(path)
+                    memo_key = f"{fname}:{_st.st_size}:{_st.st_mtime_ns}"
+                except OSError:
+                    memo_key = None
+                if memo_key and memo_key in self._feat_memo:
+                    enc, flip_enc = self._feat_memo[memo_key]
+                    new_memo[memo_key] = (enc, flip_enc)
+                    if enc is not None:
+                        stu_encs.append(enc)
+                        count += 1
+                    else:
+                        failed.append(fname)
+                    if flip_enc is not None:
+                        stu_encs.append(flip_enc)
+                    continue
+
                 img = cv2.imread(path)
                 if img is None:
                     failed.append(fname)
@@ -307,12 +416,18 @@ class FaceEngine:
 
                 # 2. Doi voi cac goc nghieng (left/right/tilt), tao them anh lat ngang doi xung (Horizontal Flip)
                 # Ky thuat nay bo sung goc nhin doi xung tu nhien cua khuon mat (Pose Symmetry)
+                flip_enc = None
                 is_side_pose = any(k in fname.lower() for k in ("left", "right", "tilt"))
                 if is_side_pose and img is not None:
                     flipped_img = cv2.flip(img, 1)
                     flip_enc = self._extract_feature_from_image(flipped_img)
                     if flip_enc is not None:
                         stu_encs.append(flip_enc)
+                if memo_key:
+                    new_memo[memo_key] = (enc, flip_enc)
+                n_extracted += 1
+                if self._bg_reload_active:
+                    time.sleep(0.03)    # nhuong CPU cho camera + nhan dien khi nap lai o luong nen (~+45s/1.500 anh)
 
             # 3. Ky thuat Dung Hop Dac Trung Da Goc: Tao Vector Trung Tam Chuan Hoa (Normalized Centroid Embedding)
             # Vector nay la tam hinh hoc (geodesic centroid) tren mat cau dac trung cua toan bo cac goc khuon mat,
@@ -334,7 +449,9 @@ class FaceEngine:
             else:
                 self.known_encs_matrix = None
 
-        print(f"[FACE] Da nap va dung hop thanh cong {len(new_encs)} vectors da goc ({total_students} hoc sinh)")
+        self._feat_memo = new_memo
+        print(f"[FACE] Da nap va dung hop thanh cong {len(new_encs)} vectors da goc ({total_students} hoc sinh)"
+              f" | trich xuat moi {n_extracted} anh, dung lai {len(new_memo) - n_extracted} anh")
         if failed:
             print(f"[FACE] Khong trich xuat duoc mat trong: {', '.join(failed)}")
 
@@ -367,8 +484,23 @@ class FaceEngine:
         curr_sig = self._compute_files_signature(files)
         if hasattr(self, "_last_sig") and self._last_sig == curr_sig:
             return False
-        print("[FACE] 🔄 Phát hiện thay đổi ảnh sinh trắc học trên đĩa -> Tự động nạp lại Model...")
-        self.reload()
+        if getattr(self, "_bg_reload_active", False):
+            return False   # dang nap lai o luong nen; lan kiem tra sau se bat thay doi moi (neu co)
+        print("[FACE] 🔄 Phát hiện thay đổi ảnh sinh trắc học trên đĩa -> Nạp lại Model ở luồng nền (camera vẫn chạy)...")
+        # [chong dung hinh] Truoc day reload chay ngay trong vong lap chinh (~1 phut) -> camera dung hinh,
+        # mat tin hieu, khong diem danh duoc. Nay chay nen; nhan dien van dung du lieu cu cho toi khi nap xong.
+        self._bg_reload_active = True
+
+        def _bg():
+            try:
+                self.reload()
+            except Exception as e:
+                print(f"[FACE] ⚠️ Loi nap lai du lieu khuon mat: {e}")
+                self._last_sig = curr_sig   # tranh nap lai lien tuc khi loi
+            finally:
+                self._bg_reload_active = False
+
+        threading.Thread(target=_bg, daemon=True, name="FaceReload").start()
         return True
 
     def _save_cache(self, ids: List[str], encs: List[np.ndarray], sig: str = ""):
@@ -377,9 +509,39 @@ class FaceEngine:
             return
         try:
             os.makedirs(os.path.dirname(FACE_CACHE_PATH), exist_ok=True)
-            np.savez_compressed(FACE_CACHE_PATH, ids=np.array(ids), encodings=np.array(encs), sig=np.array([sig]))
+            extra = {}
+            memo = getattr(self, "_feat_memo", None) or {}
+            if memo:
+                # [chong dung hinh] Luu vector tung anh -> sau khi khoi dong lai, anh moi chi can tinh rieng anh do
+                keys = list(memo.keys())
+                dim = next((v.shape[-1] for pair in memo.values() for v in pair if v is not None), 128)
+                z = np.zeros(dim, dtype=np.float32)
+                extra = dict(
+                    memo_keys=np.array(keys),
+                    memo_enc=np.array([np.asarray(memo[k][0], np.float32).reshape(-1) if memo[k][0] is not None else z for k in keys]),
+                    memo_has=np.array([memo[k][0] is not None for k in keys]),
+                    memo_flip=np.array([np.asarray(memo[k][1], np.float32).reshape(-1) if memo[k][1] is not None else z for k in keys]),
+                    memo_has_flip=np.array([memo[k][1] is not None for k in keys]),
+                )
+            np.savez_compressed(FACE_CACHE_PATH, ids=np.array(ids), encodings=np.array(encs), sig=np.array([sig]), **extra)
         except Exception as e:
             print(f"[FACE] Khong the luu cache: {e}")
+
+    def _load_feat_memo(self) -> dict:
+        """Doc vector tung anh tu cache .npz (khoa = ten:kich thuoc:thoi gian sua, nen luon dung voi anh do)."""
+        try:
+            if not os.path.isfile(FACE_CACHE_PATH):
+                return {}
+            data = np.load(FACE_CACHE_PATH, allow_pickle=False)
+            if "memo_keys" not in data:
+                return {}
+            out = {}
+            for k, e, he, f, hf in zip(data["memo_keys"], data["memo_enc"], data["memo_has"],
+                                       data["memo_flip"], data["memo_has_flip"]):
+                out[str(k)] = (e.copy() if he else None, f.copy() if hf else None)
+            return out
+        except Exception:
+            return {}
 
     def _load_cache(self, current_files: List[str]) -> Tuple[Optional[List[str]], Optional[List[np.ndarray]]]:
         """Doc cache neu danh sach file khop voi cache signature."""
@@ -407,6 +569,18 @@ class FaceEngine:
             pass
         return None, None
 
+    def _enroll_models(self):
+        """YuNet + SFace RIENG (CPU) chi de trich dac trung anh dang ky - khong dung chung voi luong nhan dien."""
+        if getattr(self, "_enroll_det", None) is None:
+            self._enroll_det = cv2.FaceDetectorYN.create(
+                model=YUNET_MODEL, config="", input_size=(320, 320),
+                score_threshold=float(YUNET_SCORE_THRESHOLD), nms_threshold=float(YUNET_NMS_THRESHOLD),
+                top_k=5000, backend_id=cv2.dnn.DNN_BACKEND_OPENCV, target_id=cv2.dnn.DNN_TARGET_CPU)
+            self._enroll_rec = cv2.FaceRecognizerSF.create(
+                model=SFACE_MODEL, config="",
+                backend_id=cv2.dnn.DNN_BACKEND_OPENCV, target_id=cv2.dnn.DNN_TARGET_CPU)
+        return self._enroll_det, self._enroll_rec
+
     def _extract_feature_from_image(self, img_bgr: np.ndarray) -> Optional[np.ndarray]:
         """Trich xuat vector 128-d tu 1 buc anh tinh."""
         if img_bgr is None or img_bgr.size == 0:
@@ -415,9 +589,13 @@ class FaceEngine:
         h, w = img_bgr.shape[:2]
 
         # 1. Su dung YuNet + SFace
+        # [fix] Dung BO MO HINH RIENG cho viec nap anh dang ky. Truoc day dung chung self.detector voi
+        # luong nhan dien nen: setInputSize(480x640) giua chung -> luong nen gap loi "Size does not match"
+        # va CHET HAN -> camera van hien hinh nhung khong nhan dien/diem danh nua.
         if self.has_yunet and self.has_sface and self.detector and self.recognizer:
-            self.detector.setInputSize((w, h))
-            _, faces = self.detector.detect(img_bgr)
+            det, rec = self._enroll_models()
+            det.setInputSize((w, h))
+            _, faces = det.detect(img_bgr)
             if faces is not None and len(faces) > 0:
                 # Chon mat co score cao nhat hoac dien tich lon nhat
                 best_face = faces[0]
@@ -425,8 +603,8 @@ class FaceEngine:
                     areas = faces[:, 2] * faces[:, 3]
                     best_face = faces[np.argmax(areas)]
 
-                aligned_face = self.recognizer.alignCrop(img_bgr, best_face)
-                feature = self.recognizer.feature(aligned_face)
+                aligned_face = rec.alignCrop(img_bgr, best_face)
+                feature = rec.feature(aligned_face)
                 # Chuan hoa L2-norm
                 norm_feat = feature / (np.linalg.norm(feature) + 1e-6)
                 return norm_feat.flatten()
@@ -488,9 +666,13 @@ class FaceEngine:
     # =========================================================================
     # MULTI-TARGET FACE RECOGNITION (SFace + Vectorized Cosine Match)
     # =========================================================================
-    def recognize(self, frame_bgr: np.ndarray) -> List[Dict[str, Any]]:
+    def recognize(self, frame_bgr: np.ndarray,
+                  skip_faces: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """
-        Nhan dien danh tinh da muc tieu (3-8 nguoi cung luc trong 1 frame).
+        Nhan dien danh tinh da muc tieu (toi uu 10-20 nguoi cung luc trong 1 frame).
+        skip_faces: danh sach khuon mat thuoc cac track da diem danh xong
+                    [{"location": (t,r,b,l), "student_id": str, "name": str}]
+                    de bo qua SFace va giai phong CPU cho hoc sinh phia sau.
         Tra ve list dict:
           {
             "student_id": "HS001" hoac None,
@@ -537,6 +719,32 @@ class FaceEngine:
                 if (bottom - top) < int(MIN_FACE_SIZE) or (right - left) < int(MIN_FACE_SIZE):
                     continue
 
+                # [crowd-20] Neu khuon mat khop IoU cao voi track DA DIEM DANH XONG -> bo qua SFace (~15-20ms/mat)
+                if skip_faces:
+                    cur_loc = (top, right, bottom, left)
+                    matched_done = None
+                    best_iou = float(SKIP_RECOG_IOU_THRESHOLD)
+                    for sf in skip_faces:
+                        s_loc = sf.get("location")
+                        if not s_loc:
+                            continue
+                        ov = _face_loc_iou(cur_loc, s_loc)
+                        if ov >= best_iou:
+                            best_iou = ov
+                            matched_done = sf
+                    if matched_done is not None:
+                        results.append({
+                            "student_id": matched_done.get("student_id"),
+                            "name": matched_done.get("name") or matched_done.get("student_id") or "Hoc sinh",
+                            "location": cur_loc,
+                            "confidence": 0.99,
+                            "status": "ok",
+                            "raw_face": face,
+                            "det_score": score,
+                            "skipped_done": True,
+                        })
+                        continue
+
                 # 1. Kiem tra hinh hoc Landmark: Cho phep nhan dien mat nghieng goc ngang toi 65-70 do
                 eye_dx = float(face[4] - face[6])
                 eye_dy = float(face[5] - face[7])
@@ -556,6 +764,21 @@ class FaceEngine:
                 if lap_var < 20.0:
                     continue
 
+                # Cổng chất lượng cho bước SO KHỚP: mặt nhỏ / mờ / phát hiện kém thì không đoán danh tính
+                # (đoán trên ảnh xấu là nguồn nhận nhầm lớn nhất) -> hiện "Đang xác minh", chờ khung hình tốt hơn
+                # Mat bi cat o mep khung hinh (chi thay 1 phan khuon mat) -> khong du tin cay de
+                # ket luan danh tinh / nguoi la / gia mao.
+                edge_m = 6
+                cut_by_edge = (x < edge_m or y < edge_m or x + bw > w - edge_m or y + bh > h - edge_m)
+                if (cut_by_edge or score < float(RECOG_MIN_DET_SCORE) or (right - left) < int(RECOG_MIN_FACE_PX)
+                        or lap_var < float(RECOG_MIN_SHARPNESS)):
+                    results.append({
+                        "student_id": None, "name": "Dang xac minh",
+                        "location": (top, right, bottom, left), "confidence": 0.0,
+                        "status": "uncertain", "raw_face": face, "det_score": score
+                    })
+                    continue
+
                 # 3. Chuan hoa anh sang nhe bang CLAHE khi mat bi toi hoac nguoc sang cong truong
                 mean_lum = float(np.mean(gray_aligned))
                 if mean_lum < 65.0 or mean_lum > 205.0:
@@ -565,11 +788,11 @@ class FaceEngine:
                         clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(4, 4))
                         l_enh = clahe.apply(l_ch)
                         enhanced_bgr = cv2.cvtColor(cv2.merge((l_enh, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
-                        feature = self.recognizer.feature(enhanced_bgr)
+                        feature = self._extract_sface_feature(enhanced_bgr)
                     except Exception:
-                        feature = self.recognizer.feature(aligned)
+                        feature = self._extract_sface_feature(aligned)
                 else:
-                    feature = self.recognizer.feature(aligned)
+                    feature = self._extract_sface_feature(aligned)
 
                 norm_feat = (feature / (np.linalg.norm(feature) + 1e-6)).flatten()
 
@@ -579,7 +802,8 @@ class FaceEngine:
                     "location": (top, right, bottom, left),
                     "confidence": 0.0,
                     "status": "stranger",
-                    "raw_face": face
+                    "raw_face": face,
+                    "det_score": score
                 }
 
                 if matrix_snap is not None and len(ids_snap) > 0:
@@ -618,15 +842,17 @@ class FaceEngine:
                         runner_up_sim = sorted_matches[1][1] if len(sorted_matches) > 1 else -1.0
                         margin = top_sim - runner_up_sim if runner_up_sim > -1.0 else 1.0
 
-                        # Tieu chuan nhan dien:
-                        # 1. Diem cosine top 1 phai dat nguong an toan (>= SFACE_COSINE_THRESHOLD: 0.48)
-                        # 2. Xu ly truong hop luong lu (ambiguity):
-                        #    - Neu co á quân dat diem canh tranh, bat buoc phai co khoang cach an toan (margin >= FACE_TOP2_MARGIN)
-                        is_confident = (top_sim >= float(SFACE_COSINE_THRESHOLD))
-                        if is_confident and runner_up_sim >= (float(SFACE_COSINE_THRESHOLD) - 0.08):
-                            req_margin = float(FACE_TOP2_MARGIN) if top_sim < 0.60 else 0.04
-                            if margin < req_margin:
-                                is_confident = False  # Tranh nhan nham giua 2 hoc sinh
+                        # Tieu chuan nhan dien (do tren du lieu 112 HS, xem config.py):
+                        # 1. Diem cosine top 1 >= SFACE_COSINE_THRESHOLD
+                        # 2. LUON yeu cau Top-1 hon Top-2 >= FACE_TOP2_MARGIN. Moi HS co ~12 anh mau va lay goc
+                        #    khop nhat, nen HS "giong giong" thuong dat 0.5-0.67 -> chi nguong diem la khong du.
+                        is_confident = (top_sim >= float(SFACE_COSINE_THRESHOLD)
+                                        and margin >= float(FACE_TOP2_MARGIN))
+
+                        if not is_confident and top_sim >= float(FACE_UNCERTAIN_MIN):
+                            # Giong 1 HS nhung chua du chac: KHONG diem danh, cung KHONG bao nguoi la
+                            result.update({"name": "Dang xac minh", "status": "uncertain",
+                                           "confidence": round(top_sim, 2)})
 
                         if is_confident:
                             name = self.students.get(top_sid, top_sid)
@@ -740,6 +966,11 @@ class FaceEngine:
             elif status == "warn":
                 color = COLOR_FACE_WARN
                 vio_tag = "CHUA QUET THE!"
+            elif status == "uncertain":
+                color = (180, 180, 180)
+                vio_tag = "DANG XAC MINH"
+                sid = "..."
+                name = "Dang xac minh"
             else:
                 color = COLOR_FACE_STRANGER
                 vio_tag = "NGUOI LA"
@@ -863,17 +1094,12 @@ class FaceEngine:
         return True
 
     def reload(self):
-        """Hot reload toan bo database khuon mat tu dia."""
-        with self._lock:
-            self.known_ids = []
-            self.known_encs = []
-            self.known_encs_matrix = None
-        # Xoa cache cu de ep trich xuat lai neu co anh moi
-        if os.path.exists(FACE_CACHE_PATH):
-            try:
-                os.remove(FACE_CACHE_PATH)
-            except OSError:
-                pass
+        """Hot reload toan bo database khuon mat tu dia.
+        [chong dung hinh] KHONG xoa du lieu cu truoc: _load_known_faces() thay the nguyen khoi (duoi lock)
+        khi da tinh xong, nen trong luc nap lai van nhan dien binh thuong."""
+        # [chong dung hinh] Khong xoa cache truoc: _load_known_faces() tu so chu ky file (anh moi -> cache khong
+        # khop -> tinh lai, chi anh moi nho bo nho tam) va ghi cache moi khi xong. Xoa truoc ma tram bi tat giua
+        # chung thi lan khoi dong sau phai tinh lai toan bo ~1.600 anh.
         self._load_known_faces()
         print("[FACE] Reload database khuon mat hoan tat.")
 
@@ -1046,107 +1272,261 @@ class FaceEngine:
 
 
 # =============================================================================
-# THREADED CAMERA STREAM (Zero-Lag 30 FPS Capture)
+# MỞ LUỒNG CAMERA (RTSP IP / Webcam) VỚI TIMEOUT NGẮN
+# =============================================================================
+RTSP_OPEN_TIMEOUT_MS = 6000   # Không chờ quá 6s khi camera không phản hồi
+RTSP_READ_TIMEOUT_MS = 5000   # Mất hình quá 5s -> coi như rớt luồng, kết nối lại
+
+# Ghi chú: FFmpeg >= 5 (đi kèm OpenCV 4.8+/5.x) đã BỎ tùy chọn 'stimeout' -> trước đây
+# tùy chọn này bị bỏ qua, mỗi lần mất kết nối camera bị treo ~30 giây.
+# Dùng 'timeout' (micro giây) + CAP_PROP_*_TIMEOUT_MSEC của OpenCV.
+# 'allowed_media_types;video': bỏ luồng âm thanh của camera (giảm lỗi "Error parsing AU headers").
+RTSP_FFMPEG_OPTIONS = (
+    "rtsp_transport;tcp|allowed_media_types;video|fflags;nobuffer|flags;low_delay|"
+    f"probesize;500000|analyzeduration;1000000|timeout;{RTSP_READ_TIMEOUT_MS * 1000}"
+)
+
+
+def is_network_source(src: Any) -> bool:
+    return isinstance(src, str) and not src.strip().isdigit()
+
+
+def open_video_capture(src: Any, width: int = 1280, height: int = 720) -> "cv2.VideoCapture":
+    """Mở camera: RTSP/HTTP qua FFmpeg (TCP, timeout ngắn), webcam qua DirectShow trên Windows."""
+    if is_network_source(src):
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = RTSP_FFMPEG_OPTIONS
+        params = [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_OPEN_TIMEOUT_MS,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MS,
+        ]
+        try:
+            cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG, params)
+        except Exception:
+            cap = cv2.VideoCapture(src)
+    elif isinstance(src, int) and sys.platform.startswith("win"):
+        cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
+    else:
+        cap = cv2.VideoCapture(src)
+
+    try:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except Exception:
+        pass
+    if isinstance(src, int):
+        # Khóa MJPG + 30 FPS để webcam USB không bị giới hạn băng thông YUYV (15-20 FPS)
+        try:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        except Exception:
+            pass
+        cap.set(cv2.CAP_PROP_FPS, 30)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    return cap
+
+
+def _mask_url(src: Any) -> str:
+    """Ẩn mật khẩu camera khi in log."""
+    return re.sub(r"(://[^:/@]+):[^@]*@", r"\1:***@", str(src))
+
+
+# =============================================================================
+# THREADED CAMERA STREAM (Zero-Lag Capture + Tự kết nối lại + Tự dò IP mới)
 # =============================================================================
 class ThreadedCamera:
     """
-    Luong doc Camera nen doc lap (Camera Capture Thread).
-    - Giai quyet dut diem tinh trang giat lag, drop FPS cua camera USB / RTSP IP.
-    - Luon duy tri frame moi nhat trong bo dem (Discard stale frames).
+    Luồng đọc camera nền độc lập.
+    - Luôn giữ frame mới nhất (bỏ frame cũ) -> không trễ hình khi AI xử lý chậm.
+    - Mở camera ngay trong luồng nền: chương trình không bị treo khi camera chưa sẵn sàng.
+    - Mất hình -> tự kết nối lại (giãn cách 2s, 4s, 8s... tối đa 15s).
+    - Camera RTSP mất kết nối lâu -> tự dò IP mới của camera trong mạng LAN
+      (nhận đúng camera theo địa chỉ MAC), thay IP và kết nối lại.
     """
 
-    def __init__(self, src: Any = 0, width: int = 1280, height: int = 720):
+    MIN_RETRY_S = 2.0
+    MAX_RETRY_S = 15.0
+    RELOCATE_AFTER_FAILS = 3      # Sau 3 lần kết nối hỏng liên tiếp mới dò IP mới
+    RELOCATE_INTERVAL_S = 60.0    # Không quét mạng quá 1 lần/phút
+    # Camera EZVIZ/Hikvision tự KHÓA khi bị đăng nhập sai liên tục -> sai mật khẩu thì giãn thời gian thử
+    AUTH_FAIL_RETRY_S = 180.0
+
+    def __init__(self, src: Any = 0, width: int = 1280, height: int = 720,
+                 on_source_changed=None):
         if isinstance(src, str):
             clean_src = src.strip().strip('"\'')
-            if clean_src.isdigit():
-                self.src = int(clean_src)
-            else:
-                self.src = clean_src
+            self.src = int(clean_src) if clean_src.isdigit() else clean_src
         else:
             self.src = src
 
         self.width = width
         self.height = height
+        self.on_source_changed = on_source_changed   # callback(new_url) khi đổi IP camera
+        self.last_error = ""  # "AUTH" (sai mật khẩu / camera khóa), "PATH" (sai đường dẫn) hoặc ""
 
-        if isinstance(self.src, str) and not str(self.src).isdigit():
-            # Tối ưu siêu tốc luồng RTSP IP: triệt tiêu toàn bộ bộ đệm (Zero Buffer Lag), giảm tối đa trễ
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|"
-                "probesize;32768|analyzeduration;100000|stimeout;4000000"
-            )
-
-        if isinstance(self.src, int) and sys.platform.startswith("win"):
-            self.cap = cv2.VideoCapture(self.src, cv2.CAP_DSHOW)
-        else:
-            self.cap = cv2.VideoCapture(self.src)
-        # Bắt buộc khóa CAP_PROP_BUFFERSIZE = 1 cho TẤT CẢ các luồng camera (cả IP RTSP và USB)
-        try:
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        except Exception:
-            pass
-
-        if isinstance(self.src, int):
-            # Khóa định dạng phần cứng MJPG và 30 FPS để tránh bị Linux V4L2 USB giới hạn băng thông YUYV (15-20 FPS)
-            try:
-                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-            except Exception:
-                pass
-            self.cap.set(cv2.CAP_PROP_FPS, 30)
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-
-        self.grabbed, self.frame = self.cap.read()
+        self.cap = None
+        self.grabbed = False
+        self.frame = None
         self.stopped = False
+        self.connected = False
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
-        self.frame_id = 1 if self.grabbed else 0
+        self.frame_id = 0
         self._last_read_id = 0
+        self.last_lost_ts = 0.0   # lan cuoi mat tin hieu (de bo qua khung hong ngay sau khi ket noi lai)
         self.fps = 0.0
+        self._camera_mac = ""
+        self._last_relocate = 0.0
 
-        self.thread = threading.Thread(target=self._update, daemon=True)
+        self.thread = threading.Thread(target=self._update, daemon=True, name="ThreadedCamera")
         self.thread.start()
 
+    # ---------------------------------------------------------------- kết nối
+    def _host(self) -> str:
+        m = re.match(r"^[a-z]+://(?:[^@/]*@)?([^:/]+)", str(self.src), re.I)
+        return m.group(1) if m else ""
+
+    def _connect(self) -> bool:
+        try:
+            if self.cap is not None:
+                self.cap.release()
+        except Exception:
+            pass
+        self.cap = open_video_capture(self.src, self.width, self.height)
+        if not self.cap.isOpened():
+            return False
+        ok, frame = self.cap.read()
+        if not ok or frame is None:
+            return False
+        self._publish(frame)
+        # Vua ket noi (ke ca lan dau): camera con dang tu chinh phoi sang/can bang trang vai giay
+        # -> coi nhu "vua mat tin hieu" de main.py tam bo qua cham trang phuc & che khuat 10s.
+        self.last_lost_ts = time.time()
+        # Ghi nhớ MAC của camera để sau này nhận ra nó khi router cấp IP mới
+        if is_network_source(self.src) and not self._camera_mac:
+            try:
+                from net_discovery import get_mac_for_ip
+                self._camera_mac = get_mac_for_ip(self._host())
+            except Exception:
+                pass
+        return True
+
+    def _rtsp_status(self):
+        """Mã RTSP khi DESCRIBE (200/401/404) hoặc None nếu không kết nối được / không phải RTSP."""
+        if not (isinstance(self.src, str) and self.src.lower().startswith("rtsp://")):
+            return None
+        try:
+            from net_discovery import rtsp_describe
+            code, _ = rtsp_describe(self.src, timeout=4.0)
+            return code
+        except Exception:
+            return None
+
+    def _try_relocate(self, fail_streak: int) -> None:
+        if not (isinstance(self.src, str) and self.src.lower().startswith("rtsp://")):
+            return
+        if fail_streak < self.RELOCATE_AFTER_FAILS:
+            return
+        if time.time() - self._last_relocate < self.RELOCATE_INTERVAL_S:
+            return
+        self._last_relocate = time.time()
+        try:
+            from net_discovery import relocate_camera_url, probe_rtsp_port, parse_rtsp_url
+            p = parse_rtsp_url(self.src)
+            # Camera vẫn mở cổng ở IP cũ -> không phải lỗi đổi IP (sai mật khẩu/đường dẫn...)
+            if p.get("valid") and probe_rtsp_port(p["host"], p["port"], timeout=1.0)[0]:
+                return
+            print(f"[CAMERA] Không thấy camera ở {p.get('host')} -> đang dò IP mới trong mạng LAN...")
+            new_src = relocate_camera_url(self.src, self._camera_mac)
+        except Exception as e:
+            print(f"[CAMERA] Lỗi dò IP camera: {e}")
+            return
+        if new_src and new_src != self.src:
+            print(f"[CAMERA] ✅ Tìm thấy camera ở địa chỉ mới: {_mask_url(new_src)}")
+            self.src = new_src
+            if self.on_source_changed:
+                try:
+                    self.on_source_changed(new_src)
+                except Exception as e:
+                    print(f"[CAMERA] Không lưu được IP mới: {e}")
+
+    def _publish(self, frame) -> None:
+        # Tự động thu nhỏ luồng > FRAME_MAX_WIDTH về rộng tối đa theo config (mặc định 1920px cho đông người)
+        max_w = max(640, int(FRAME_MAX_WIDTH))
+        if frame is not None and frame.shape[1] > max_w:
+            orig_h, orig_w = frame.shape[:2]
+            target_h = max(240, int(orig_h * (float(max_w) / orig_w)))
+            frame = cv2.resize(frame, (max_w, target_h), interpolation=cv2.INTER_AREA)
+        with self._condition:
+            self.grabbed = True
+            self.frame = frame
+            self.frame_id += 1
+            self._condition.notify_all()
+
+    def _mark_lost(self) -> None:
+        with self._condition:
+            self.grabbed = False
+            self.frame = None   # main loop hiện màn hình "mất kết nối" thay vì đứng hình cũ
+            self.connected = False
+            self.last_lost_ts = time.time()
+            self._condition.notify_all()
+
+    # ---------------------------------------------------------------- vòng đọc
     def _update(self):
         fps_counter = 0
         fps_timer = time.time()
-        last_reconnect = time.time()
+        retry_delay = self.MIN_RETRY_S
+        fail_streak = 0
+        read_fails = 0
 
         while not self.stopped:
-            if not self.cap.isOpened():
-                if time.time() - last_reconnect >= 3.0:
-                    last_reconnect = time.time()
-                    try:
-                        self.cap.open(self.src)
-                    except Exception:
-                        pass
-                time.sleep(0.2)
+            if not self.connected:
+                if self._connect():
+                    if fail_streak:
+                        print(f"[CAMERA] ✅ Đã kết nối lại camera: {_mask_url(self.src)}")
+                    self.connected = True
+                    self.last_error = ""
+                    fail_streak = 0
+                    read_fails = 0
+                    retry_delay = self.MIN_RETRY_S
+                    continue
+                fail_streak += 1
+                wait_s = retry_delay
+                code = self._rtsp_status()
+                if code == 401:
+                    wait_s = self.AUTH_FAIL_RETRY_S
+                    if self.last_error != "AUTH" or fail_streak % 10 == 0:
+                        print(f"[CAMERA] 🔒 Camera TỪ CHỐI MẬT KHẨU RTSP ({_mask_url(self.src)}). "
+                              f"Sửa mật khẩu trên Dashboard (thường là mã xác minh 6 chữ trên nhãn camera). "
+                              f"Thử lại sau {wait_s:.0f}s để camera không bị khóa.")
+                    self.last_error = "AUTH"
+                elif code == 404:
+                    if self.last_error != "PATH":
+                        print(f"[CAMERA] ❓ Camera báo SAI ĐƯỜNG DẪN luồng ({_mask_url(self.src)}).")
+                    self.last_error = "PATH"
+                else:
+                    self.last_error = ""
+                if code is None and (fail_streak == 1 or fail_streak % 10 == 0):
+                    print(f"[CAMERA] ⚠️ Chưa kết nối được camera {_mask_url(self.src)} "
+                          f"(lần {fail_streak}), thử lại sau {wait_s:.0f}s")
+                if code is None:
+                    self._try_relocate(fail_streak)
+                t_end = time.time() + wait_s
+                while not self.stopped and time.time() < t_end:
+                    time.sleep(0.2)
+                retry_delay = min(self.MAX_RETRY_S, retry_delay * 2)
                 continue
 
             grabbed, frame = self.cap.read()
-            if not grabbed:
-                # Nếu mất kết nối luồng RTSP (string source), thử kết nối lại sau 3s
-                if isinstance(self.src, str) and not self.src.isdigit() and (time.time() - last_reconnect >= 3.0):
-                    last_reconnect = time.time()
-                    try:
-                        self.cap.release()
-                        self.cap.open(self.src)
-                    except Exception:
-                        pass
-                time.sleep(0.02)
+            if not grabbed or frame is None:
+                read_fails += 1
+                # Webcam đôi khi trả hụt vài frame; RTSP đã có read-timeout 5s nên hỏng 1 lần là rớt luồng
+                if read_fails >= (1 if is_network_source(self.src) else 30):
+                    print(f"[CAMERA] ⚠️ Mất tín hiệu camera {_mask_url(self.src)} -> kết nối lại...")
+                    self._mark_lost()
+                else:
+                    time.sleep(0.02)
                 continue
-
-            # Tối ưu siêu tốc: Tự động scale luồng phân giải cao (> 1280px) về chuẩn chiều rộng 1280px
-            # bảo toàn tỷ lệ khung hình gốc (Aspect Ratio) giúp hình ảnh không bị méo mặt
-            if frame is not None and frame.shape[1] > 1280:
-                orig_h, orig_w = frame.shape[:2]
-                target_h = max(240, int(orig_h * (1280.0 / orig_w)))
-                frame = cv2.resize(frame, (1280, target_h), interpolation=cv2.INTER_LINEAR)
-
-            with self._condition:
-                self.grabbed = grabbed
-                self.frame = frame
-                self.frame_id += 1
-                self._condition.notify_all()
+            read_fails = 0
+            self._publish(frame)
 
             fps_counter += 1
             if time.time() - fps_timer >= 1.0:
@@ -1156,9 +1536,8 @@ class ThreadedCamera:
 
     def read(self, wait_new: bool = True, timeout: float = 0.04) -> Tuple[bool, Optional[np.ndarray]]:
         """
-        Đọc frame mới nhất.
-        Nếu wait_new=True, tiến trình sẽ chờ frame mới thực sự từ camera (tối đa timeout giây)
-        thay vì lặp vô ích gây cháy CPU khi nguồn camera phát FPS thấp (ví dụ RTSP 10-15 FPS).
+        Đọc frame mới nhất. wait_new=True: chờ frame mới thật sự (tối đa timeout giây)
+        thay vì lặp vô ích gây cháy CPU khi camera phát FPS thấp.
         """
         with self._condition:
             if wait_new and self.frame is not None and self.frame_id == self._last_read_id:
@@ -1169,15 +1548,19 @@ class ThreadedCamera:
             return self.grabbed, self.frame.copy()
 
     def isOpened(self) -> bool:
-        return self.cap.isOpened() and not self.stopped
+        return not self.stopped
 
     def stop(self):
         self.stopped = True
         with self._condition:
             self._condition.notify_all()
         if self.thread.is_alive():
-            self.thread.join(timeout=1.0)
-        self.cap.release()
+            self.thread.join(timeout=2.0)
+        try:
+            if self.cap is not None:
+                self.cap.release()
+        except Exception:
+            pass
 
     def release(self):
         self.stop()
@@ -1222,7 +1605,8 @@ class AsyncFaceWorker:
         self.thread = threading.Thread(target=self._worker_loop, daemon=True)
         self.thread.start()
 
-    def submit_frame(self, frame: np.ndarray):
+    def submit_frame(self, frame: np.ndarray,
+                     skip_faces: Optional[List[Dict[str, Any]]] = None):
         """Gui frame moi nhat vao queue (tu dong bo qua frame cu neu worker dang ban)."""
         if self.stopped or frame is None:
             return
@@ -1233,22 +1617,39 @@ class AsyncFaceWorker:
                     self.in_queue.get_nowait()
                 except queue.Empty:
                     pass
-            self.in_queue.put_nowait(frame.copy())
+            self.in_queue.put_nowait((frame.copy(), list(skip_faces) if skip_faces else None))
         except queue.Full:
             pass
 
     def _worker_loop(self):
         while not self.stopped:
             try:
-                frame = self.in_queue.get(timeout=0.05)
+                item = self.in_queue.get(timeout=0.05)
             except queue.Empty:
                 continue
+
+            if isinstance(item, tuple):
+                frame, skip_faces = item
+            else:
+                frame, skip_faces = item, None
 
             t0 = time.perf_counter()
             # [TỐI ƯU 1-PASS AI] recognize() đã chạy bộ dò YuNet bên trong.
             # Trích xuất trực tiếp locations từ results thay vì gọi detect_locations() lần thứ 2,
             # giúp giảm ngay 40-50% AI latency trên CPU!
-            results = self.engine.recognize(frame)
+            try:
+                results = self.engine.recognize(frame, skip_faces=skip_faces)
+            except Exception as e:
+                # [fix] 1 khung loi KHONG duoc lam chet ca luong nhan dien (truoc day chet han, phai khoi dong lai)
+                now_e = time.time()
+                if now_e - getattr(self, "_last_err_log", 0.0) > 30:
+                    self._last_err_log = now_e
+                    print(f"[AI PIPELINE] ⚠️ Loi nhan dien 1 khung, bo qua va tiep tuc: {e}")
+                try:
+                    self.engine._input_size = None   # buoc dat lai kich thuoc o khung sau
+                except Exception:
+                    pass
+                continue
             locs = [r["location"] for r in results if "location" in r]
             if not locs and not results and not (self.engine.has_yunet and self.engine.has_sface):
                 locs = self.engine.detect_locations(frame)

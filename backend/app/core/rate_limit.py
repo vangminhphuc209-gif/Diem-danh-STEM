@@ -81,6 +81,24 @@ def get_client_ip(request: Request) -> str:
     return peer_ip or "unknown"
 
 
+def is_https_request(request: Request) -> bool:
+    """
+    Xác định kết nối từ người dùng bên ngoài có đi qua HTTPS hay không
+    (TLS trực tiếp, Cloudflare cf-visitor, hoặc Nginx Reverse Proxy tin cậy trên VPS).
+    """
+    if request.url.scheme == "https":
+        return True
+    visitor = request.headers.get("cf-visitor", "").replace(" ", "").lower()
+    if '"scheme":"https"' in visitor:
+        return True
+    peer_ip = request.client.host if request.client else ""
+    if _is_trusted_proxy(peer_ip):
+        xfp = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        if xfp == "https":
+            return True
+    return False
+
+
 _fail_buckets: dict[str, deque] = {}
 
 

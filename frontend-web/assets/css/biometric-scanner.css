@@ -28,17 +28,17 @@
 /* ── Modal Card Container ── */
 .bio-card {
   background: #0f172a;
-  border: 1px solid rgba(168, 85, 247, 0.28);
+  border: 1px solid rgba(56, 189, 248, 0.28);
   border-radius: 24px;
-  box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.7),
-              0 0 35px rgba(168, 85, 247, 0.15);
+  box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.72),
+              0 0 32px rgba(2, 132, 199, 0.16);
   width: 100%;
   max-width: 540px;
   overflow: hidden;
   color: #f8fafc;
-  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   transform: translateY(18px) scale(0.97);
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bio-overlay.active .bio-card {
@@ -207,7 +207,6 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transform: scaleX(-1);
   pointer-events: none;
 }
 
@@ -377,6 +376,63 @@
   transform: scale(0.98);
 }
 
+.bio-btn-capture:disabled,
+.bio-btn-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.bio-upload-error {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bio-upload-error-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bio-btn-retry,
+.bio-btn-retake {
+  border: none;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.bio-btn-retry {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+  color: #ffffff;
+}
+
+.bio-btn-retry:hover {
+  background: linear-gradient(135deg, #16a34a, #15803d);
+}
+
+.bio-btn-retake {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.bio-btn-retake:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 .bio-btn-action {
   flex: 0.85;
   background: rgba(15, 23, 42, 0.85);
@@ -488,4 +544,14 @@
 .bio-btn-secondary:hover {
   background: rgba(255, 255, 255, 0.06);
   color: #f1f5f9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bio-overlay,
+  .bio-card,
+  .bio-btn-primary,
+  .bio-btn-secondary {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

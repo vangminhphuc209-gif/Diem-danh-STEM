@@ -63,7 +63,7 @@ async def create_leave(school_id: int, req: CreateLeave, current: dict = Depends
                 """, (req.student_id, school_id, current["user_id"])).fetchone()
                 if not stu:
                     raise HTTPException(403, "Bạn chỉ có thể tạo đơn xin phép cho con mình.")
-        elif current["role"] in ("TEACHER", "HEADMASTER", "ADMIN"):
+        elif current["role"] in ("TEACHER", "HEADMASTER", "VICE_PRINCIPAL", "ADMIN"):
             parent_user_id = current["user_id"]
 
         conn.execute("""

@@ -1,0 +1,15 @@
+{
+  "tong_mau": 120,
+  "tong_anh_vi_pham_dong_phuc": 556,
+  "dem": {
+    "D": 16,
+    "K1": 59,
+    "K2": 31,
+    "O": 12,
+    "K3": 2
+  },
+  "precision_tren_anh_cham_duoc_pct": 57.1,
+  "bao_oan_tren_anh_cham_duoc_pct": 42.9,
+  "ty_le_canh_bao_co_can_cu_pct": 13.3,
+  "ty_le_khong_co_nguoi_pct": 49.2
+}

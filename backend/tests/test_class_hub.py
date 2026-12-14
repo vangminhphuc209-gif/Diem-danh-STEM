@@ -36,6 +36,8 @@ def student_auth(client):
     finally:
         conn.close()
 
+    from tests.conftest import approve_student_login
+    approve_student_login(username)
     res = client.post("/api/v1/auth/login", json={
         "username_or_phone": username,
         "password": "StudentPass@123"

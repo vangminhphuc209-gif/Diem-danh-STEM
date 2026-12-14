@@ -3,31 +3,33 @@
 @tailwind utilities;
 
 :root {
-  --color-canvas: #F8FAFC;
+  --color-canvas: #F4F7FB;
   --color-surface: #FFFFFF;
-  --color-surface-elevated: #F1F5F9;
-  --color-glass-card: rgba(255, 255, 255, 0.85);
-  --color-glass-border: rgba(226, 232, 240, 0.9);
+  --color-surface-elevated: #EAF0F8;
+  --color-glass-card: rgba(255, 255, 255, 0.92);
+  --color-glass-border: rgba(203, 213, 225, 0.85);
   --color-text-primary: #0F172A;
-  --color-text-secondary: #475569;
+  --color-text-secondary: #334155;
   --color-text-muted: #64748B;
   --color-divider: #E2E8F0;
-  --color-primary: #1D4ED8;
+  --color-primary: #1E40AF;
+  --color-signal: #0284C7;
   --color-accent: #EA580C;
   color-scheme: light;
 }
 
 html.dark {
-  --color-canvas: #0B0F19;
-  --color-surface: #111827;
-  --color-surface-elevated: #1E293B;
-  --color-glass-card: rgba(17, 24, 39, 0.75);
-  --color-glass-border: rgba(255, 255, 255, 0.08);
+  --color-canvas: #080D1A;
+  --color-surface: #0F172A;
+  --color-surface-elevated: #182338;
+  --color-glass-card: rgba(15, 23, 42, 0.84);
+  --color-glass-border: rgba(148, 163, 184, 0.16);
   --color-text-primary: #F8FAFC;
-  --color-text-secondary: #94A3B8;
-  --color-text-muted: #64748B;
-  --color-divider: rgba(255, 255, 255, 0.06);
+  --color-text-secondary: #CBD5E1;
+  --color-text-muted: #94A3B8;
+  --color-divider: rgba(255, 255, 255, 0.08);
   --color-primary: #38BDF8;
+  --color-signal: #22D3EE;
   --color-accent: #F59E0B;
   color-scheme: dark;
 }
@@ -35,60 +37,110 @@ html.dark {
 body {
   background-color: var(--color-canvas);
   color: var(--color-text-primary);
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   min-height: 100vh;
   margin: 0;
+  line-height: 1.55;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 200ms ease, color 200ms ease;
 }
 
 h1, h2, h3, h4, .font-heading {
-  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.02em;
 }
 
-/* ── Glassmorphism & Bento Grid Utilities ──────────────────────────────── */
+/* ── Academic Campus Grid & Glassmorphism Utilities ─────────────────────── */
 @layer components {
+  .campus-grid-bg {
+    background-image:
+      linear-gradient(to right, rgba(30, 64, 175, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(30, 64, 175, 0.045) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  html.dark .campus-grid-bg {
+    background-image:
+      linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+  }
+
   .edusams-glass {
     background: var(--color-glass-card);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border: 1px solid var(--color-glass-border);
-    box-shadow: 0 8px 30px rgba(15, 23, 42, 0.06);
+    box-shadow: 0 10px 30px -10px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
   }
 
   html.dark .edusams-glass {
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.42);
+    box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.55);
   }
 
   .bento-card {
-    @apply rounded-2xl transition-all duration-200;
+    @apply rounded-2xl transition-colors duration-200;
     background: var(--color-glass-card);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border: 1px solid var(--color-glass-border);
-    box-shadow: 0 8px 30px rgba(15, 23, 42, 0.05);
+    box-shadow: 0 8px 26px -10px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.03);
   }
 
   html.dark .bento-card {
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.5);
+  }
+
+  .bento-card-hover {
+    transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
   }
 
   .bento-card-hover:hover {
-    transform: translateY(-2px);
-    border-color: rgba(56, 189, 248, 0.35);
-    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.1);
+    border-color: rgba(30, 64, 175, 0.28);
+    box-shadow: 0 16px 34px -12px rgba(30, 64, 175, 0.12), 0 2px 6px rgba(15, 23, 42, 0.04);
   }
 
   html.dark .bento-card-hover:hover {
-    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+    border-color: rgba(56, 189, 248, 0.34);
+    box-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.62);
   }
 
   .edusams-input {
     @apply w-full rounded-xl px-3.5 py-2.5 text-sm transition-all duration-150 outline-none;
-    @apply bg-slate-100/80 dark:bg-slate-900/70;
-    @apply border border-slate-200 dark:border-white/10;
+    @apply bg-white dark:bg-slate-900/80;
+    @apply border border-slate-300/90 dark:border-white/15;
     @apply text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500;
-    @apply focus:border-blue-600 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-600/15 dark:focus:ring-sky-400/20;
+    @apply focus:border-blue-700 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-700/15 dark:focus:ring-sky-400/20;
+  }
+
+  /* Optical AI Viewfinder Corner Brackets */
+  .optical-corners {
+    position: relative;
+  }
+  .optical-corners::before,
+  .optical-corners::after {
+    content: '';
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+  }
+  .optical-corners::before {
+    top: 10px;
+    left: 10px;
+    border-top: 2px solid #0284C7;
+    border-left: 2px solid #0284C7;
+    border-top-left-radius: 4px;
+  }
+  .optical-corners::after {
+    bottom: 10px;
+    right: 10px;
+    border-bottom: 2px solid #0284C7;
+    border-right: 2px solid #0284C7;
+    border-bottom-right-radius: 4px;
+  }
+  html.dark .optical-corners::before,
+  html.dark .optical-corners::after {
+    border-color: #38BDF8;
   }
 }
 
@@ -126,4 +178,12 @@ a {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+@keyframes wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-12deg); }
+  40% { transform: rotate(10deg); }
+  60% { transform: rotate(-8deg); }
+  80% { transform: rotate(6deg); }
 }

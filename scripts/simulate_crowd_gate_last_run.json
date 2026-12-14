@@ -1,0 +1,387 @@
+{
+  "school_id": 12,
+  "students": 20,
+  "wall_seconds": 0.5962581999992835,
+  "results": [
+    {
+      "tag": "check-in",
+      "code": "MP-006",
+      "http": 200,
+      "ms": 516.4003999998386,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Vàng Hải Khoa"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-010",
+      "http": 200,
+      "ms": 515.8339999998134,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-011",
+      "http": 200,
+      "ms": 516.0462999992887,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Hà Thảo Long"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-007",
+      "http": 200,
+      "ms": 517.1494000005623,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Phạm Minh Hiếu"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-005",
+      "http": 200,
+      "ms": 518.5261999995419,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đỗ Bảo Nhi"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-012",
+      "http": 200,
+      "ms": 517.1671999996761,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đặng Đức Vy"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-001",
+      "http": 200,
+      "ms": 520.0035000016214,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Trần Thảo Dũng"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-002",
+      "http": 200,
+      "ms": 519.7635999993508,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đỗ Khánh Trang"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-003",
+      "http": 200,
+      "ms": 519.6730999996362,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Phạm Hải Hiếu"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-008",
+      "http": 200,
+      "ms": 518.6549999998533,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Trần Thu Lan"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-004",
+      "http": 200,
+      "ms": 519.819400000415,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đỗ Văn Tâm"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-009",
+      "http": 200,
+      "ms": 518.7950000017736,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Lường Thu Khoa"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-015",
+      "http": 200,
+      "ms": 534.1783000003488,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-016",
+      "http": 200,
+      "ms": 534.7132999995665,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đỗ Quốc Lan"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-019",
+      "http": 200,
+      "ms": 534.822699999495,
+      "resp": "success",
+      "check": "LATE",
+      "detail": "Đi trễ buổi sáng (07:17 > 07:15)"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-017",
+      "http": 200,
+      "ms": 535.6026000008569,
+      "resp": "success",
+      "check": "LATE",
+      "detail": "Đi trễ buổi sáng (07:17 > 07:15)"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-013",
+      "http": 200,
+      "ms": 537.2704000001249,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    },
+    {
+      "tag": "người lạ",
+      "code": "STRANGER",
+      "http": 200,
+      "ms": 536.7231000000174,
+      "resp": "security_alert",
+      "check": null,
+      "detail": "Đã ghi nhận cảnh báo người lạ tại Cổng chính (Mô phỏng)"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-020",
+      "http": 200,
+      "ms": 538.3094000007986,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Lường Bảo Vy"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-014",
+      "http": 200,
+      "ms": 540.3510000014649,
+      "resp": "success",
+      "check": "ON_TIME",
+      "detail": "Ghi nhận vào trường: Đỗ Khánh Linh"
+    },
+    {
+      "tag": "check-in",
+      "code": "MP-018",
+      "http": 200,
+      "ms": 540.8922000005987,
+      "resp": "success",
+      "check": "LATE",
+      "detail": "Đi trễ buổi sáng (07:21 > 07:15)"
+    },
+    {
+      "tag": "trùng lặp",
+      "code": "MP-015",
+      "http": 200,
+      "ms": 75.48280000082741,
+      "resp": "already_checked_in",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    },
+    {
+      "tag": "trùng lặp",
+      "code": "MP-013",
+      "http": 200,
+      "ms": 76.5136000009079,
+      "resp": "already_checked_in",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    },
+    {
+      "tag": "trùng lặp",
+      "code": "MP-010",
+      "http": 200,
+      "ms": 78.12769999873126,
+      "resp": "already_checked_in",
+      "check": "ON_TIME",
+      "detail": "Không mặc đồng phục / thiếu phù hiệu"
+    }
+  ],
+  "db_logs": [
+    {
+      "student_code": "MP-006",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:06:55",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-010",
+      "status": "ON_TIME",
+      "uniform_status": "VIOLATION",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:04:12",
+      "points_deducted": 3
+    },
+    {
+      "student_code": "MP-011",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:03:58",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-007",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:08:06",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-005",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:12:47",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-012",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:11:19",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-001",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:11:47",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-002",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:12:05",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-003",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:12:02",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-008",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "QR_SCAN",
+      "timestamp": "2026-12-14T07:05:06",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-004",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:10:32",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-009",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:04:41",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-015",
+      "status": "ON_TIME",
+      "uniform_status": "VIOLATION",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:09:51",
+      "points_deducted": 3
+    },
+    {
+      "student_code": "MP-016",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:05:58",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-019",
+      "status": "LATE",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:17:00",
+      "points_deducted": 2
+    },
+    {
+      "student_code": "MP-017",
+      "status": "LATE",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:17:59",
+      "points_deducted": 2
+    },
+    {
+      "student_code": "MP-013",
+      "status": "ON_TIME",
+      "uniform_status": "VIOLATION",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:02:17",
+      "points_deducted": 3
+    },
+    {
+      "student_code": "MP-020",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "QR_SCAN",
+      "timestamp": "2026-12-14T07:13:13",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-014",
+      "status": "ON_TIME",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:13:18",
+      "points_deducted": 0
+    },
+    {
+      "student_code": "MP-018",
+      "status": "LATE",
+      "uniform_status": "OK",
+      "check_type": "FACE_AI",
+      "timestamp": "2026-12-14T07:21:45",
+      "points_deducted": 2
+    }
+  ],
+  "alerts": 1,
+  "passed": true
+}

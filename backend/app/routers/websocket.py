@@ -60,23 +60,36 @@ async def websocket_live(
             except Exception:
                 pass
     except WebSocketDisconnect:
-        try:
-            _connections[school_id].remove(websocket)
-        except (ValueError, KeyError):
-            pass
         log.info(f"[WS] Client disconnected from school {school_id}.")
+    except Exception as e:
+        log.info(f"[WS] WebSocket error for school {school_id}: {type(e).__name__}")
+    finally:
+        conns = _connections.get(school_id)
+        if conns is not None:
+            try:
+                conns.remove(websocket)
+            except ValueError:
+                pass
+            if not conns:
+                _connections.pop(school_id, None)
 
 
 async def broadcast_to_school(school_id: int, payload: dict):
     """Call this from other routers to push real-time alerts."""
+    conns = _connections.get(school_id)
+    if not conns:
+        return
     dead = []
-    for ws in _connections.get(school_id, []):
+    for ws in list(conns):
         try:
             await ws.send_json(payload)
         except Exception:
             dead.append(ws)
-    for ws in dead:
-        try:
-            _connections[school_id].remove(ws)
-        except (ValueError, KeyError):
-            pass
+    if dead:
+        for ws in dead:
+            try:
+                conns.remove(ws)
+            except ValueError:
+                pass
+        if not conns:
+            _connections.pop(school_id, None)

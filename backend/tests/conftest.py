@@ -15,6 +15,9 @@ os.environ["JWT_SECRET"] = "test_secret_key_for_pytest_only_must_be_32_bytes!"
 os.environ["DEBUG"] = "false"
 os.environ["OTP_DEV_MODE"] = "true"
 os.environ["DISABLE_RATE_LIMIT"] = "true"
+# KHONG ghi vao edge/data that (cameras.json, camera.conf, faces/) cua tram dang chay
+os.environ["EDGE_DATA_DIR"] = str(Path(__file__).parent / "_edge_data_tmp")
+os.environ["ASSISTANT_DOCS_DIR"] = str(Path(__file__).parent / "_assistant_docs_tmp")  # tài liệu thật không ảnh hưởng bài kiểm tra
 
 from app.main import app
 from app.database import init_db, get_db
@@ -95,3 +98,14 @@ def admin_token(client):
 @pytest.fixture
 def auth_header(admin_token):
     return {"Authorization": f"Bearer {admin_token}"}
+
+
+def approve_student_login(username):
+    """Học sinh lần đầu đăng nhập cần GVCN/BGH duyệt — test dùng hàm này để duyệt sẵn."""
+    from app.database import get_db
+    conn = get_db()
+    try:
+        conn.execute("UPDATE users SET login_approved=1 WHERE username=?", (username,))
+        conn.commit()
+    finally:
+        conn.close()

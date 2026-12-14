@@ -5,10 +5,13 @@ Standard cryptographic implementations with timing attack defense and claim type
 import base64
 import hashlib
 import hmac
+import io
 import secrets
 import time
 import os
 import jwt
+from fastapi import HTTPException, UploadFile
+from PIL import Image, ImageFile, ImageOps
 
 from app.config import (
     JWT_SECRET,
@@ -20,6 +23,11 @@ from app.config import (
     JWT_REFRESH_EXPIRE_DAYS,
     MAX_UPLOAD_MB,
 )
+
+# Chặn tấn công Decompression Bomb / Pixel Flood làm tràn RAM VPS (tối đa 25 Megapixels)
+MAX_IMAGE_PIXELS = 25_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 
 # ─────────────────────────────────────────────────
@@ -78,15 +86,62 @@ def validate_password_strength(password: str) -> None:
         raise ValueError("Mật khẩu phải chứa ít nhất 1 chữ cái và 1 chữ số.")
 
 
-def decode_and_validate_image_b64(data_b64: str, max_mb: int = MAX_UPLOAD_MB) -> tuple[bytes, str]:
+def sanitize_image_bytes(raw_bytes: bytes, ext: str) -> tuple[bytes, str]:
     """
-    Decode base64 image payload, enforce size limit, and validate JPEG/PNG/WEBP magic bytes.
-    Returns (raw_bytes, extension). Raises ValueError on invalid input or size overflow.
+    Xác thực cấu trúc ảnh thực sự bằng Pillow, chặn Decompression Bomb (>25MP),
+    xoay đúng chiều ảnh điện thoại (exif_transpose) và tái mã hóa sạch 100% siêu dữ liệu
+    nhạy cảm (tọa độ GPS nhà riêng EXIF, số sê-ri thiết bị, XMP, ICC, dữ liệu nối đuôi polyglot).
+    """
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            fmt = (img.format or "").upper()
+            if fmt not in ("JPEG", "PNG", "WEBP"):
+                raise ValueError("Định dạng ảnh không hợp lệ (chỉ nhận JPEG, PNG, WEBP).")
+            w, h = img.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError("Kích thước điểm ảnh không hợp lệ hoặc vượt ngưỡng an toàn (25MP).")
+
+            # Giữ đúng chiều ảnh chụp từ điện thoại trước khi xóa sạch EXIF
+            transposed = ImageOps.exif_transpose(img)
+            clean_buf = io.BytesIO()
+
+            if fmt == "JPEG":
+                rgb = transposed.convert("RGB") if transposed.mode not in ("RGB", "L") else transposed
+                rgb.save(clean_buf, format="JPEG", quality=92, optimize=True)
+                return clean_buf.getvalue(), "jpg"
+            if fmt == "PNG":
+                clean_img = Image.new(transposed.mode, transposed.size)
+                clean_img.putdata(list(transposed.getdata()))
+                if transposed.mode == "P" and transposed.getpalette():
+                    clean_img.putpalette(transposed.getpalette())
+                clean_img.save(clean_buf, format="PNG", optimize=True)
+                return clean_buf.getvalue(), "png"
+            # WEBP
+            clean_webp = transposed.convert("RGBA" if "A" in transposed.mode else "RGB")
+            clean_webp.save(clean_buf, format="WEBP", quality=90)
+            return clean_buf.getvalue(), "webp"
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Ảnh có độ phân giải quá lớn (nghi vấn Decompression Bomb).") from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Tệp tải lên không phải là ảnh hợp lệ hoặc đã bị hỏng.") from exc
+
+
+def decode_and_validate_image_b64(
+    data_b64: str,
+    max_mb: float = MAX_UPLOAD_MB,
+    strip_metadata: bool = True,
+) -> tuple[bytes, str]:
+    """
+    Decode base64 image payload, enforce size limit, validate JPEG/PNG/WEBP magic bytes,
+    and strip EXIF GPS/device metadata + polyglot payloads by re-encoding clean pixels.
+    Returns (clean_bytes, extension). Raises ValueError on invalid input or size overflow.
     """
     if not data_b64 or not isinstance(data_b64, str):
         raise ValueError("Thiếu dữ liệu ảnh.")
     raw_b64 = data_b64.split(",", 1)[1] if "," in data_b64 else data_b64
-    max_bytes = max_mb * 1024 * 1024
+    max_bytes = int(max_mb * 1024 * 1024)
     # Quick pre-check before decoding huge base64 strings
     if len(raw_b64) > (max_bytes * 4 // 3) + 1024:
         raise ValueError(f"Ảnh vượt quá kích thước cho phép ({max_mb}MB).")
@@ -100,13 +155,45 @@ def decode_and_validate_image_b64(data_b64: str, max_mb: int = MAX_UPLOAD_MB) ->
             raise ValueError("Dữ liệu ảnh base64 không hợp lệ.") from exc
     if len(raw_bytes) > max_bytes:
         raise ValueError(f"Ảnh vượt quá kích thước cho phép ({max_mb}MB).")
+
+    ext = None
     if raw_bytes.startswith(b"\xff\xd8\xff"):
-        return raw_bytes, "jpg"
-    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        return raw_bytes, "png"
-    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
-        return raw_bytes, "webp"
-    raise ValueError("Định dạng ảnh không được hỗ trợ (chỉ nhận JPEG, PNG, WEBP).")
+        ext = "jpg"
+    elif raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif len(raw_bytes) >= 12 and raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        ext = "webp"
+    if not ext:
+        raise ValueError("Định dạng ảnh không được hỗ trợ (chỉ nhận JPEG, PNG, WEBP).")
+
+    if strip_metadata:
+        return sanitize_image_bytes(raw_bytes, ext)
+    return raw_bytes, ext
+
+
+async def read_upload_file_limited(
+    upload_file: UploadFile,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """
+    Đọc luồng UploadFile theo từng khối nhỏ (64KB) và ngắt ngay lập tức với HTTP 413
+    nếu vượt quá max_bytes, bảo vệ VPS không bị tràn RAM (OOM) khi nhận tệp khổng lồ.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload_file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Dung lượng tệp vượt quá giới hạn an toàn ({max_bytes // (1024 * 1024)}MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 # ─────────────────────────────────────────────────

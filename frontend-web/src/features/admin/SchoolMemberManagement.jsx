@@ -1,22 +1,25 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  Users, Search, Filter, RefreshCw, Edit3, Key, Lock, Unlock,
-  Phone, Mail, Calendar, CheckCircle2, AlertCircle, X, Shield,
-  UserCheck, UserX, ChevronRight, Loader2, Trash2, UserMinus, Clock
+  Users, Search, RefreshCw, Edit3, Key, Lock, Unlock,
+  Phone, Mail, CheckCircle2, AlertCircle,
+  UserCheck, ChevronLeft, ChevronRight, Loader2, Trash2, UserMinus, Clock
 } from 'lucide-react';
 import { userService } from '../../services/userService';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 
+const PAGE_LIMIT = 50;
+
 const ROLE_BADGES = {
-  HEADMASTER: { label: 'Hiệu Trưởng', color: 'bg-rose-500/15 border-rose-500/30 text-rose-400' },
-  SCHOOL_ADMIN: { label: 'Quản Lý', color: 'bg-rose-500/15 border-rose-500/30 text-rose-400' },
-  TEACHER: { label: 'Giáo Viên', color: 'bg-violet-500/15 border-violet-500/30 text-violet-400' },
-  INSPECTOR: { label: 'Giám Thị', color: 'bg-orange-500/15 border-orange-500/30 text-orange-400' },
-  PARENT: { label: 'Phụ Huynh', color: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' },
-  STUDENT: { label: 'Học Sinh', color: 'bg-sky-500/15 border-sky-500/30 text-sky-400' },
-  ADMIN: { label: 'Super Admin', color: 'bg-red-500/15 border-red-500/30 text-red-400' },
-  PLATFORM_ADMIN: { label: 'Super Admin', color: 'bg-red-500/15 border-red-500/30 text-red-400' },
+  HEADMASTER: { label: 'Hiệu Trưởng', color: 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-500/15 dark:border-rose-500/30 dark:text-rose-400' },
+  VICE_PRINCIPAL: { label: 'Phó Hiệu Trưởng', color: 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-500/15 dark:border-rose-500/30 dark:text-rose-400' },
+  SCHOOL_ADMIN: { label: 'Quản Lý', color: 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-500/15 dark:border-rose-500/30 dark:text-rose-400' },
+  TEACHER: { label: 'Giáo Viên', color: 'bg-violet-50 border-violet-200 text-violet-700 dark:bg-violet-500/15 dark:border-violet-500/30 dark:text-violet-400' },
+  INSPECTOR: { label: 'Giám Thị', color: 'bg-orange-50 border-orange-200 text-orange-700 dark:bg-orange-500/15 dark:border-orange-500/30 dark:text-orange-400' },
+  PARENT: { label: 'Phụ Huynh', color: 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-400' },
+  STUDENT: { label: 'Học Sinh', color: 'bg-sky-50 border-sky-200 text-sky-700 dark:bg-sky-500/15 dark:border-sky-500/30 dark:text-sky-400' },
+  ADMIN: { label: 'Super Admin', color: 'bg-red-50 border-red-200 text-red-700 dark:bg-red-500/15 dark:border-red-500/30 dark:text-red-400' },
+  PLATFORM_ADMIN: { label: 'Super Admin', color: 'bg-red-50 border-red-200 text-red-700 dark:bg-red-500/15 dark:border-red-500/30 dark:text-red-400' },
 };
 
 export function SchoolMemberManagement({ schoolId, currentUser }) {
@@ -25,6 +28,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
 
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRole, setSelectedRole] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
@@ -78,12 +82,16 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
   const [unusedFeedback, setUnusedFeedback] = useState({ type: '', text: '' });
 
   const fetchUsers = async () => {
-    if (!schoolId) return;
+    if (!schoolId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setFetchError('');
     try {
       const params = {
         page,
-        limit: 50,
+        limit: PAGE_LIMIT,
       };
       if (selectedRole !== 'ALL') params.role = selectedRole;
       if (selectedStatus !== 'ALL') params.status = selectedStatus;
@@ -93,9 +101,12 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
       if (res?.status === 'success') {
         setUsers(res.users || []);
         setTotal(res.total || 0);
+      } else {
+        setFetchError(res?.message || 'Không thể tải danh sách thành viên.');
       }
     } catch (err) {
       console.error('Lỗi khi tải danh sách thành viên:', err);
+      setFetchError(err?.message || 'Không thể kết nối máy chủ để tải danh sách thành viên.');
     } finally {
       setLoading(false);
     }
@@ -374,22 +385,26 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
     { id: 'PARENT', label: 'Phụ huynh' },
     { id: 'STUDENT', label: 'Học sinh' },
     { id: 'HEADMASTER', label: 'BGH / Hiệu trưởng' },
+    { id: 'VICE_PRINCIPAL', label: 'Phó Hiệu trưởng' },
   ];
 
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+  const fieldCls = 'w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-gray-500 focus:outline-none focus:border-purple-600 dark:focus:border-purple-500';
+
   return (
-    <div className="bg-[#1a1d27] border border-white/10 rounded-2xl p-4 sm:p-6 shadow-xl space-y-5">
+    <div className="bento-card rounded-2xl p-4 sm:p-6 shadow-xl space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 dark:border-white/10 pb-5">
         <div>
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400">
+            <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-500/30 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0">
               <Users className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-white text-lg leading-tight">
-                Quản Lý Nhân Sự & Thành Viên Trường Học
+              <h3 className="font-bold text-slate-900 dark:text-white text-lg leading-tight">
+                Quản Lý Nhân Sự &amp; Thành Viên Trường Học
               </h3>
-              <p className="text-xs text-gray-400 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
                 Hiệu trưởng chủ động cập nhật số điện thoại, email và hồ sơ các vai trò cấp dưới (Giáo viên, Giám thị, Phụ huynh, Học sinh)
               </p>
             </div>
@@ -398,14 +413,14 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
 
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin && (
-            <div className="inline-flex rounded-xl bg-[#0f1117] p-1 border border-white/10">
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-[#0f1117] p-1 border border-slate-200 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setActiveView('MEMBERS')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 min-h-0 ${
                   activeView === 'MEMBERS'
                     ? 'bg-purple-600 text-white shadow'
-                    : 'text-gray-400 hover:text-white'
+                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
@@ -414,10 +429,10 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               <button
                 type="button"
                 onClick={() => setActiveView('UNUSED')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 min-h-0 ${
                   activeView === 'UNUSED'
                     ? 'bg-rose-600 text-white shadow'
-                    : 'text-gray-400 hover:text-white'
+                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <UserMinus className="w-3.5 h-3.5" />
@@ -433,7 +448,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                 size="sm"
                 onClick={() => handleGenerateGrade10Accounts(false)}
                 disabled={gradeLoading}
-                className="gap-1.5 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                className="gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>Tạo Bảng TK Lớp 10</span>
@@ -443,7 +458,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                 size="sm"
                 onClick={handleDeleteAllAccounts}
                 disabled={deleteAllLoading}
-                className="gap-1.5 border-rose-500/50 text-rose-300 hover:bg-rose-500/15"
+                className="gap-1.5 border-rose-500/50 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/15"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{deleteAllLoading ? 'Đang xóa...' : 'Xóa Toàn Bộ TK'}</span>
@@ -461,7 +476,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
             <RefreshCw className={`w-3.5 h-3.5 ${(activeView === 'UNUSED' ? unusedLoading : loading) ? 'animate-spin' : ''}`} />
             <span>Tải Lại</span>
           </Button>
-          <span className="text-xs bg-purple-500/20 text-purple-300 font-bold px-3 py-1.5 rounded-full border border-purple-500/30">
+          <span className="text-xs bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold px-3 py-1.5 rounded-full border border-purple-200 dark:border-purple-500/30">
             {activeView === 'UNUSED' ? `${unusedUsers.length} TK không dùng` : `${total} thành viên`}
           </span>
         </div>
@@ -470,12 +485,12 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
       {isAdmin && activeView === 'UNUSED' ? (
         <div className="space-y-4">
           {/* Unused Filters */}
-          <div className="p-4 rounded-xl bg-[#12141d] border border-white/10 space-y-3">
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#12141d] border border-slate-200 dark:border-white/10 space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-rose-400" />
-                  <label className="text-xs font-semibold text-gray-300">Không đăng nhập quá:</label>
+                  <Clock className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                  <label className="text-xs font-semibold text-slate-700 dark:text-gray-300">Không đăng nhập quá:</label>
                   <select
                     value={unusedFilters.never_logged_in_only ? 'NEVER' : String(unusedFilters.inactive_days)}
                     onChange={(e) => {
@@ -493,7 +508,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                         }));
                       }
                     }}
-                    className="bg-[#0f1117] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500"
+                    className="bg-white dark:bg-[#0f1117] border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-rose-500"
                   >
                     <option value="30">30 ngày</option>
                     <option value="60">60 ngày</option>
@@ -507,7 +522,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                 <select
                   value={unusedFilters.role}
                   onChange={(e) => setUnusedFilters((prev) => ({ ...prev, role: e.target.value }))}
-                  className="bg-[#0f1117] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-rose-500"
+                  className="bg-white dark:bg-[#0f1117] border border-slate-200 dark:border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 dark:text-gray-300 focus:outline-none focus:border-rose-500"
                 >
                   <option value="ALL">Tất cả vai trò cấp dưới</option>
                   <option value="TEACHER">Giáo viên</option>
@@ -518,7 +533,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               </div>
 
               {!unusedFilters.never_logged_in_only && (
-                <div className="flex flex-wrap items-center gap-4 text-xs text-gray-300">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-gray-300">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -526,7 +541,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                       onChange={(e) =>
                         setUnusedFilters((prev) => ({ ...prev, include_never_logged_in: e.target.checked }))
                       }
-                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500"
+                      className="rounded border-slate-300 dark:border-white/20 text-rose-600 focus:ring-rose-500"
                     />
                     <span>Chưa từng đăng nhập</span>
                   </label>
@@ -537,7 +552,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                       onChange={(e) =>
                         setUnusedFilters((prev) => ({ ...prev, include_suspended: e.target.checked }))
                       }
-                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500"
+                      className="rounded border-slate-300 dark:border-white/20 text-rose-600 focus:ring-rose-500"
                     />
                     <span>Đang tạm khóa</span>
                   </label>
@@ -546,9 +561,9 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
             </div>
 
             {/* Bulk Action Bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/10">
-              <div className="text-xs text-gray-400">
-                Đã chọn <span className="font-bold text-white">{selectedUnusedIds.length}</span> / {unusedUsers.length} tài khoản không sử dụng
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-white/10">
+              <div className="text-xs text-slate-600 dark:text-gray-400">
+                Đã chọn <span className="font-bold text-slate-900 dark:text-white">{selectedUnusedIds.length}</span> / {unusedUsers.length} tài khoản không sử dụng
               </div>
               <Button
                 type="button"
@@ -568,31 +583,31 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
             <div
               className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
                 unusedFeedback.type === 'success'
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                  : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
               }`}
             >
               {unusedFeedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : (
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               )}
               <span>{unusedFeedback.text}</span>
             </div>
           )}
 
           {/* Unused Users Table */}
-          <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#12141d]">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#12141d]">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-white/10 bg-white/[0.02] text-gray-400 uppercase tracking-wider text-[10px]">
+                <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] text-slate-500 dark:text-gray-400 uppercase tracking-wider text-[10px]">
                   <th className="p-3.5 w-10">
                     <input
                       type="checkbox"
                       checked={unusedUsers.length > 0 && selectedUnusedIds.length === unusedUsers.length}
                       onChange={toggleSelectAllUnused}
                       aria-label="Chọn tất cả tài khoản không sử dụng"
-                      className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500 cursor-pointer"
+                      className="rounded border-slate-300 dark:border-white/20 text-rose-600 focus:ring-rose-500 cursor-pointer"
                     />
                   </th>
                   <th className="p-3.5">Tài Khoản</th>
@@ -602,18 +617,18 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                   <th className="p-3.5 text-right">Xóa</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5">
+              <tbody className="divide-y divide-slate-200/70 dark:divide-white/5">
                 {unusedLoading ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-gray-400">
-                      <Loader2 className="w-6 h-6 animate-spin mx-auto text-rose-400 mb-2" />
+                    <td colSpan={6} className="py-12 text-center text-slate-500 dark:text-gray-400">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto text-rose-500 dark:text-rose-400 mb-2" />
                       <span>Đang quét các tài khoản không sử dụng...</span>
                     </td>
                   </tr>
                 ) : unusedUsers.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-gray-400">
-                      <UserCheck className="w-8 h-8 mx-auto text-emerald-500/70 mb-2" />
+                    <td colSpan={6} className="py-12 text-center text-slate-500 dark:text-gray-400">
+                      <UserCheck className="w-8 h-8 mx-auto text-emerald-600 dark:text-emerald-500/70 mb-2" />
                       <span>Không có tài khoản không sử dụng nào khớp với bộ lọc hiện tại.</span>
                     </td>
                   </tr>
@@ -622,20 +637,20 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                     const roleBadge = ROLE_BADGES[u.role] || ROLE_BADGES.STUDENT;
                     const isChecked = selectedUnusedIds.includes(u.id);
                     return (
-                      <tr key={u.id} className={`hover:bg-white/[0.02] transition ${isChecked ? 'bg-rose-500/[0.04]' : ''}`}>
+                      <tr key={u.id} className={`hover:bg-slate-50 dark:hover:bg-white/[0.02] transition ${isChecked ? 'bg-rose-50 dark:bg-rose-500/[0.04]' : ''}`}>
                         <td className="p-3.5">
                           <input
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => toggleSelectUnused(u.id)}
-                            className="rounded border-white/20 bg-[#0f1117] text-rose-500 focus:ring-rose-500 cursor-pointer"
+                            className="rounded border-slate-300 dark:border-white/20 text-rose-600 focus:ring-rose-500 cursor-pointer"
                           />
                         </td>
                         <td className="p-3.5">
-                          <div className="font-semibold text-white">{u.full_name}</div>
+                          <div className="font-semibold text-slate-900 dark:text-white">{u.full_name}</div>
                           <div className="flex items-center gap-2 mt-0.5">
-                            <span className="text-[11px] font-mono text-gray-400">@{u.username}</span>
-                            <span className="text-[10px] text-purple-300/80 font-mono bg-purple-500/10 px-1.5 rounded border border-purple-500/20">
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-gray-400">@{u.username}</span>
+                            <span className="text-[10px] text-purple-700 dark:text-purple-300/80 font-mono bg-purple-50 dark:bg-purple-500/10 px-1.5 rounded border border-purple-200 dark:border-purple-500/20">
                               #{u.member_code}
                             </span>
                           </div>
@@ -645,11 +660,11 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                             {roleBadge.label}
                           </span>
                         </td>
-                        <td className="p-3.5 whitespace-nowrap text-gray-300 font-mono text-[11px]">
-                          {u.last_login_at ? u.last_login_at : <span className="text-amber-400 italic">Chưa đăng nhập</span>}
+                        <td className="p-3.5 whitespace-nowrap text-slate-600 dark:text-gray-300 font-mono text-[11px]">
+                          {u.last_login_at ? u.last_login_at : <span className="text-amber-600 dark:text-amber-400 italic">Chưa đăng nhập</span>}
                         </td>
                         <td className="p-3.5 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
                             {u.unused_reason}
                           </span>
                         </td>
@@ -658,7 +673,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                             type="button"
                             onClick={() => handleDeleteSingleUser(u, true)}
                             title="Xóa vĩnh viễn tài khoản này"
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer"
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition cursor-pointer min-h-0"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -684,10 +699,10 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               setSelectedRole(tab.id);
               setPage(1);
             }}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer min-h-0 ${
               selectedRole === tab.id
                 ? 'bg-purple-600 text-white shadow-md shadow-purple-600/20'
-                : 'bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white'
+                : 'bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             {tab.label}
@@ -698,7 +713,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
       {/* Search & Status Filter */}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4 pointer-events-none" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
@@ -707,7 +722,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               setPage(1);
             }}
             placeholder="Tìm theo họ tên, số điện thoại, email, mã định danh..."
-            className="w-full bg-[#0f1117] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition"
+            className="w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-gray-500 focus:outline-none focus:border-purple-600 dark:focus:border-purple-500 transition"
           />
         </div>
 
@@ -717,7 +732,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
             setSelectedStatus(e.target.value);
             setPage(1);
           }}
-          className="bg-[#0f1117] border border-white/10 rounded-xl px-3 py-2.5 text-xs text-gray-300 focus:outline-none focus:border-purple-500"
+          className="bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-xs text-slate-700 dark:text-gray-300 focus:outline-none focus:border-purple-600 dark:focus:border-purple-500"
         >
           <option value="ALL">Tất cả trạng thái</option>
           <option value="ACTIVE">Đang hoạt động</option>
@@ -726,11 +741,27 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
         </select>
       </div>
 
+      {fetchError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{fetchError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={fetchUsers}
+            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 min-h-0"
+          >
+            Thử lại
+          </button>
+        </div>
+      )}
+
       {/* Members Table */}
-      <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#12141d]">
+      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#12141d]">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
-            <tr className="border-b border-white/10 bg-white/[0.02] text-gray-400 uppercase tracking-wider text-[10px]">
+            <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] text-slate-500 dark:text-gray-400 uppercase tracking-wider text-[10px]">
               <th className="p-3.5">Thành Viên</th>
               <th className="p-3.5">Vai Trò</th>
               <th className="p-3.5">Số Điện Thoại</th>
@@ -739,18 +770,18 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               <th className="p-3.5 text-right">Thao Tác</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-white/5">
+          <tbody className="divide-y divide-slate-200/70 dark:divide-white/5">
             {loading ? (
               <tr>
-                <td colSpan={6} className="py-12 text-center text-gray-400">
-                  <Loader2 className="w-6 h-6 animate-spin mx-auto text-purple-400 mb-2" />
+                <td colSpan={6} className="py-12 text-center text-slate-500 dark:text-gray-400">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto text-purple-600 dark:text-purple-400 mb-2" />
                   <span>Đang tải danh sách thành viên...</span>
                 </td>
               </tr>
             ) : users.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-12 text-center text-gray-400">
-                  <Users className="w-8 h-8 mx-auto text-gray-600 mb-2" />
+                <td colSpan={6} className="py-12 text-center text-slate-500 dark:text-gray-400">
+                  <Users className="w-8 h-8 mx-auto text-slate-400 dark:text-gray-600 mb-2" />
                   <span>Không tìm thấy thành viên nào phù hợp.</span>
                 </td>
               </tr>
@@ -758,25 +789,25 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               users.map((u) => {
                 const roleBadge = ROLE_BADGES[u.role] || ROLE_BADGES.STUDENT;
                 return (
-                  <tr key={u.id} className="hover:bg-white/[0.02] transition">
+                  <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
                     {/* User Info */}
                     <td className="p-3.5">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-purple-500/20 text-purple-300 font-bold flex items-center justify-center shrink-0">
+                        <div className="w-9 h-9 rounded-xl bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold flex items-center justify-center shrink-0">
                           {u.full_name ? u.full_name[0].toUpperCase() : 'U'}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
                             <span>{u.full_name}</span>
                             {u.verified_status === 'VERIFIED' && (
-                              <span className="text-[10px] text-blue-400 bg-blue-500/15 px-1 rounded border border-blue-500/30">
+                              <span className="text-[10px] text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15 px-1 rounded border border-blue-200 dark:border-blue-500/30">
                                 ✓
                               </span>
                             )}
                           </div>
                           <div className="flex items-center gap-2 mt-0.5">
-                            <span className="text-[11px] font-mono text-gray-400">@{u.username}</span>
-                            <span className="text-[10px] text-purple-300/80 font-mono bg-purple-500/10 px-1.5 py-0.2 rounded border border-purple-500/20">
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-gray-400">@{u.username}</span>
+                            <span className="text-[10px] text-purple-700 dark:text-purple-300/80 font-mono bg-purple-50 dark:bg-purple-500/10 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-500/20">
                               #{u.member_code}
                             </span>
                           </div>
@@ -794,37 +825,37 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                     {/* Phone */}
                     <td className="p-3.5 whitespace-nowrap">
                       {u.phone ? (
-                        <span className="font-mono text-gray-200 flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="font-mono text-slate-700 dark:text-gray-200 flex items-center gap-1.5">
+                          <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <span>{u.phone}</span>
                         </span>
                       ) : (
-                        <span className="text-gray-500 italic text-[11px]">Chưa cập nhật</span>
+                        <span className="text-slate-400 dark:text-gray-500 italic text-[11px]">Chưa cập nhật</span>
                       )}
                     </td>
 
                     {/* Email */}
                     <td className="p-3.5">
                       {u.email ? (
-                        <span className="text-gray-300 truncate max-w-[160px] inline-flex items-center gap-1.5" title={u.email}>
-                          <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span className="text-slate-700 dark:text-gray-300 truncate max-w-[160px] inline-flex items-center gap-1.5" title={u.email}>
+                          <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                           <span className="truncate">{u.email}</span>
                         </span>
                       ) : (
-                        <span className="text-gray-500 italic text-[11px]">Chưa cập nhật</span>
+                        <span className="text-slate-400 dark:text-gray-500 italic text-[11px]">Chưa cập nhật</span>
                       )}
                     </td>
 
                     {/* Status */}
                     <td className="p-3.5 whitespace-nowrap">
                       {u.status === 'ACTIVE' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
                           Hoạt động
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/15 text-red-400 border border-red-500/30">
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 dark:bg-red-500/15 text-rose-700 dark:text-red-400 border border-rose-200 dark:border-red-500/30">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-red-400" />
                           Tạm khóa
                         </span>
                       )}
@@ -839,7 +870,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                               type="button"
                               onClick={() => handleOpenEdit(u)}
                               title="Chỉnh sửa thông tin thành viên"
-                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white transition cursor-pointer"
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-slate-600 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white transition cursor-pointer min-h-0"
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
@@ -853,7 +884,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                                 setPwSuccess('');
                               }}
                               title="Đặt lại mật khẩu"
-                              className="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 transition cursor-pointer"
+                              className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 dark:hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 transition cursor-pointer min-h-0"
                             >
                               <Key className="w-4 h-4" />
                             </button>
@@ -862,10 +893,10 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                               type="button"
                               onClick={() => handleToggleStatus(u)}
                               title={u.status === 'ACTIVE' ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
-                              className={`p-1.5 rounded-lg transition cursor-pointer ${
+                              className={`p-1.5 rounded-lg transition cursor-pointer min-h-0 ${
                                 u.status === 'ACTIVE'
-                                  ? 'bg-red-500/10 hover:bg-red-500/20 text-red-400'
-                                  : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400'
+                                  ? 'bg-rose-50 hover:bg-rose-100 dark:bg-red-500/10 dark:hover:bg-red-500/20 text-rose-600 dark:text-red-400'
+                                  : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                               }`}
                             >
                               {u.status === 'ACTIVE' ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
@@ -876,14 +907,14 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                                 type="button"
                                 onClick={() => handleDeleteSingleUser(u, false)}
                                 title="Xóa tài khoản"
-                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition cursor-pointer"
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition cursor-pointer min-h-0"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             )}
                           </>
                         ) : (
-                          <span className="text-[11px] text-gray-500 italic px-2 py-1 rounded bg-white/[0.02]">
+                          <span className="text-[11px] text-slate-500 dark:text-gray-500 italic px-2 py-1 rounded bg-slate-100 dark:bg-white/[0.02]">
                             Tài khoản BGH
                           </span>
                         )}
@@ -896,6 +927,43 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Bar */}
+      {total > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 text-xs text-slate-600 dark:text-gray-400">
+          <span>
+            Hiển thị{' '}
+            <strong className="text-slate-900 dark:text-white">
+              {(page - 1) * PAGE_LIMIT + 1}–{Math.min(page * PAGE_LIMIT, total)}
+            </strong>{' '}
+            / <strong className="text-slate-900 dark:text-white">{total}</strong> thành viên (Trang {page}/{totalPages})
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="gap-1"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Trước</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={page >= totalPages || loading}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="gap-1"
+            >
+              <span>Sau</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
       </>
       )}
 
@@ -910,36 +978,36 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
         >
           <form onSubmit={handleSaveEdit} className="space-y-4">
             {editSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{editSuccess}</span>
               </div>
             )}
 
             {editError && (
-              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                 <span>{editError}</span>
               </div>
             )}
 
             <div className="space-y-1">
-              <label className="block text-xs font-semibold text-gray-200">
-                Họ và Tên đầy đủ <span className="text-rose-400">*</span>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">
+                Họ và Tên đầy đủ <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
                 required
                 value={editFormData.full_name}
                 onChange={(e) => setEditFormData({ ...editFormData, full_name: e.target.value })}
-                className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500"
+                className={fieldCls}
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200 flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200 flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>Số điện thoại liên hệ</span>
                 </label>
                 <input
@@ -947,13 +1015,13 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                   placeholder="0912345678"
                   value={editFormData.phone}
                   onChange={(e) => setEditFormData({ ...editFormData, phone: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono"
+                  className={`${fieldCls} font-mono`}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200 flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-sky-400" />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   <span>Email liên hệ</span>
                 </label>
                 <input
@@ -961,28 +1029,28 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                   placeholder="name@school.edu.vn"
                   value={editFormData.email}
                   onChange={(e) => setEditFormData({ ...editFormData, email: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500"
+                  className={fieldCls}
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200">Ngày sinh</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">Ngày sinh</label>
                 <input
                   type="date"
                   value={editFormData.dob}
                   onChange={(e) => setEditFormData({ ...editFormData, dob: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-purple-500"
+                  className={fieldCls}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200">Giới tính</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">Giới tính</label>
                 <select
                   value={editFormData.gender}
                   onChange={(e) => setEditFormData({ ...editFormData, gender: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-purple-500"
+                  className={fieldCls}
                 >
                   <option value="Nam">Nam</option>
                   <option value="Nữ">Nữ</option>
@@ -993,11 +1061,11 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200">Vai trò cấp dưới</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">Vai trò cấp dưới</label>
                 <select
                   value={editFormData.role}
                   onChange={(e) => setEditFormData({ ...editFormData, role: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-purple-500"
+                  className={fieldCls}
                 >
                   <option value="TEACHER">Giáo Viên (TEACHER)</option>
                   <option value="INSPECTOR">Giám Thị / Sao Đỏ (INSPECTOR)</option>
@@ -1007,11 +1075,11 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-gray-200">Trạng thái tài khoản</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">Trạng thái tài khoản</label>
                 <select
                   value={editFormData.status}
                   onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
-                  className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-purple-500"
+                  className={fieldCls}
                 >
                   <option value="ACTIVE">Hoạt động bình thường</option>
                   <option value="SUSPENDED">Tạm khóa tài khoản</option>
@@ -1020,7 +1088,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
               </div>
             </div>
 
-            <div className="pt-3 flex justify-end gap-3 border-t border-white/10">
+            <div className="pt-3 flex justify-end gap-3 border-t border-slate-200/80 dark:border-white/10">
               <Button type="button" variant="ghost" onClick={() => setEditingUser(null)} disabled={editLoading}>
                 Hủy
               </Button>
@@ -1043,21 +1111,21 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
         >
           <form onSubmit={handleResetPassword} className="space-y-4">
             {pwSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{pwSuccess}</span>
               </div>
             )}
 
             {pwError && (
-              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                 <span>{pwError}</span>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-gray-200">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-gray-200">
                 Mật khẩu mới (tối thiểu 6 ký tự)
               </label>
               <div className="flex gap-2">
@@ -1066,7 +1134,7 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                   required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="flex-1 bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-purple-500"
+                  className={`flex-1 ${fieldCls} font-mono`}
                 />
                 <Button
                   type="button"
@@ -1078,12 +1146,12 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                   123456
                 </Button>
               </div>
-              <p className="text-[11px] text-gray-400">
+              <p className="text-[11px] text-slate-500 dark:text-gray-400">
                 Tất cả các phiên đăng nhập cũ của tài khoản này sẽ tự động bị thu hồi.
               </p>
             </div>
 
-            <div className="pt-3 flex justify-end gap-3 border-t border-white/10">
+            <div className="pt-3 flex justify-end gap-3 border-t border-slate-200/80 dark:border-white/10">
               <Button type="button" variant="ghost" onClick={() => setResetPwUser(null)} disabled={pwLoading}>
                 Hủy
               </Button>
@@ -1104,8 +1172,8 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
           maxWidth="max-w-4xl"
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#0f1117] border border-white/10">
-              <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-[#0f1117] border border-slate-200 dark:border-white/10">
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-gray-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={resetExistingGradePw}
@@ -1136,19 +1204,19 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
             </div>
 
             {gradeSummary && (
-              <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
+              <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-xl px-3 py-2">
                 {gradeSummary.message}
               </div>
             )}
             {gradeError && (
-              <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+              <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-xl px-3 py-2">
                 {gradeError}
               </div>
             )}
 
-            <div className="max-h-[420px] overflow-auto rounded-xl border border-white/10">
+            <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-200 dark:border-white/10">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#0f1117] text-gray-400 sticky top-0">
+                <thead className="bg-slate-50 dark:bg-[#0f1117] text-slate-600 dark:text-gray-400 sticky top-0">
                   <tr>
                     <th className="px-3 py-2.5">STT</th>
                     <th className="px-3 py-2.5">Mã HS</th>
@@ -1159,21 +1227,21 @@ export function SchoolMemberManagement({ schoolId, currentUser }) {
                     <th className="px-3 py-2.5">Trạng Thái</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10">
+                <tbody className="divide-y divide-slate-200/70 dark:divide-white/10">
                   {gradeLoading ? (
-                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">Đang xử lý danh sách học sinh lớp 10...</td></tr>
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500 dark:text-gray-400">Đang xử lý danh sách học sinh lớp 10...</td></tr>
                   ) : gradeAccounts.length === 0 ? (
-                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">Chưa có học sinh khối 10 nào.</td></tr>
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500 dark:text-gray-400">Chưa có học sinh khối 10 nào.</td></tr>
                   ) : (
                     gradeAccounts.map((a) => (
-                      <tr key={a.student_id} className="hover:bg-white/5">
-                        <td className="px-3 py-2 text-gray-400">{a.stt}</td>
-                        <td className="px-3 py-2 font-mono text-sky-300">{a.student_code}</td>
-                        <td className="px-3 py-2 font-semibold text-white">{a.full_name}</td>
-                        <td className="px-3 py-2 text-gray-300">{a.class_name}</td>
-                        <td className="px-3 py-2 font-mono text-emerald-300">{a.username}</td>
-                        <td className="px-3 py-2 font-mono text-amber-300">{a.password}</td>
-                        <td className="px-3 py-2">{a.status}</td>
+                      <tr key={a.student_id} className="hover:bg-slate-50 dark:hover:bg-white/5">
+                        <td className="px-3 py-2 text-slate-500 dark:text-gray-400">{a.stt}</td>
+                        <td className="px-3 py-2 font-mono text-sky-700 dark:text-sky-300">{a.student_code}</td>
+                        <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">{a.full_name}</td>
+                        <td className="px-3 py-2 text-slate-600 dark:text-gray-300">{a.class_name}</td>
+                        <td className="px-3 py-2 font-mono text-emerald-700 dark:text-emerald-300">{a.username}</td>
+                        <td className="px-3 py-2 font-mono text-amber-700 dark:text-amber-300">{a.password}</td>
+                        <td className="px-3 py-2 text-slate-700 dark:text-gray-200">{a.status}</td>
                       </tr>
                     ))
                   )}

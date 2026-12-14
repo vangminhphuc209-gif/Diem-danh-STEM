@@ -10,6 +10,10 @@ log = logging.getLogger("stem.config")
 
 # ── Root Paths ──────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parent.parent
+# Thu muc du lieu tram Edge (cameras.json, camera.conf, faces/). Bo kiem thu dat bien EDGE_DATA_DIR
+# sang thu muc tam de KHONG ghi de cau hinh/anh that cua tram dang chay.
+EDGE_DATA_DIR = Path(os.getenv("EDGE_DATA_DIR") or (BASE_DIR.parent / "edge" / "data"))
+EDGE_DATA_DIR_OVERRIDDEN = bool(os.getenv("EDGE_DATA_DIR"))
 
 # ── Load .env if present ─────────────────────────────────────────
 _env_file = BASE_DIR / ".env"
@@ -75,11 +79,23 @@ _cors_env = os.getenv("CORS_ORIGINS", _default_cors)
 CORS_ORIGINS = [orig.strip() for orig in _cors_env.split(",") if orig.strip()]
 
 
-# ── Uploads & Retention ──────────────────────────────────────────
+# ── Uploads, Encryption & Request Body Limits ───────────────────
 UPLOAD_DIR             = BASE_DIR / "uploads"
-MAX_UPLOAD_MB          = 10
+MAX_UPLOAD_MB          = int(os.getenv("MAX_UPLOAD_MB", "10"))
+MAX_REQUEST_BODY_MB    = int(os.getenv("MAX_REQUEST_BODY_MB", "25"))
+MAX_RULES_FILE_MB      = int(os.getenv("MAX_RULES_FILE_MB", "50"))
 RETENTION_DAYS         = int(os.getenv("RETENTION_DAYS", "8"))
 CLEANUP_DELETE_RECORDS = os.getenv("CLEANUP_DELETE_RECORDS", "false").lower() == "true"
+
+# Khóa mã hóa dữ liệu nhạy cảm trên đĩa VPS (AES-256-GCM cho CCCD, bản sao lưu DB).
+# Nếu để trống, hệ thống dẫn xuất khóa riêng qua HKDF từ JWT_SECRET.
+DATA_ENCRYPTION_KEY    = os.getenv("DATA_ENCRYPTION_KEY", "").strip()
+ENCRYPT_BACKUPS        = os.getenv("ENCRYPT_BACKUPS", "true").lower() == "true"
+if not DATA_ENCRYPTION_KEY and not APP_DEBUG:
+    log.warning(
+        "⚠️  [SECURITY] DATA_ENCRYPTION_KEY chưa được đặt riêng — đang dẫn xuất khóa mã hóa tệp từ JWT_SECRET. "
+        "Khuyến nghị đặt DATA_ENCRYPTION_KEY độc lập trong .env trên VPS (openssl rand -hex 32)."
+    )
 
 # ── OTP ─────────────────────────────────────────────────────────
 OTP_EXPIRE_MINUTES = 5
@@ -92,7 +108,7 @@ FCM_SERVER_KEY = os.getenv("FCM_SERVER_KEY", "")
 
 # ── AI & Gemini ──────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL   = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+GEMINI_MODEL   = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 # ── Platform Admin ───────────────────────────────────────────────
 # SECURITY: PLATFORM_ADMIN_PASSWORD chỉ dùng để seed lần đầu, KHÔNG dùng cho bypass login.

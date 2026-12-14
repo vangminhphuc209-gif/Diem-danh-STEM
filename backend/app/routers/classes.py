@@ -65,7 +65,7 @@ def _check_teacher_class_access(conn, school_id: int, class_id: int, current: di
     - TEACHER: bắt buộc phải là GVCN của class_id này.
     """
     _check_scope(school_id, current)
-    if current.get("role") in ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR"):
+    if current.get("role") in ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "VICE_PRINCIPAL", "INSPECTOR"):
         return
     if current.get("role") == "TEACHER":
         user_id = current.get("user_id") or current.get("id")
@@ -137,7 +137,7 @@ async def get_my_homeroom(
                   AND (c.homeroom_teacher_id=? OR c.homeroom_teacher_id=(SELECT id FROM users WHERE school_id=? AND username=?))
                 LIMIT 1
             """, (school_id, user_id, school_id, username)).fetchone()
-        elif role in ("HEADMASTER", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR"):
+        elif role in ("HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR"):
             cls = conn.execute("""
                 SELECT c.*, u.full_name as teacher_name
                 FROM classes c
@@ -529,6 +529,9 @@ async def class_scores(school_id: int, class_id: int,
     try:
         sql    = "SELECT * FROM discipline_scores WHERE school_id=? AND class_id=?"
         params = [school_id, class_id]
+        # Chỉ Giám thị / BGH thấy điểm chưa ký duyệt; người khác chỉ thấy điểm Hiệu trưởng đã duyệt
+        if current.get("role") not in ("INSPECTOR", "HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN"):
+            sql += " AND headmaster_approval='APPROVED'"
         if week:
             sql += " AND week_number=?"
             params.append(week)

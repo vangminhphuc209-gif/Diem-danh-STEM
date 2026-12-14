@@ -9,7 +9,7 @@ POST /api/v1/auth/verify/submit-id-card
 GET  /api/v1/auth/verify/pending-list
 POST /api/v1/auth/verify/approve
 """
-import json, secrets, logging, base64, shutil, re
+import json, secrets, logging, base64, shutil, re, hashlib
 from pathlib import Path
 from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException, Depends, Header, Request, Response
@@ -28,10 +28,10 @@ from app.core.deps import get_current_user, get_current_user_optional, require_r
 from app.config import (
     APP_DEBUG, JWT_EXPIRE_HOURS,
     OTP_EXPIRE_MINUTES, OTP_LENGTH, OTP_DEV_MODE,
-    UPLOAD_DIR, BASE_DIR, MAX_UPLOAD_MB,
+    UPLOAD_DIR, MAX_UPLOAD_MB, EDGE_DATA_DIR,
 )
 from app.core.rate_limit import (
-    check_rate_limit, get_client_ip,
+    check_rate_limit, get_client_ip, is_https_request,
     check_account_lockout, record_auth_failure, clear_auth_failures,
 )
 from app.core.code_generator import generate_role_code, get_role_prefix
@@ -297,6 +297,11 @@ async def register(req: RegisterRequest, request: Request):
                     VALUES (?, ?, ?, 'Phụ huynh', 'VERIFIED', datetime('now','localtime'))
                 """, (user_id, sid, req.school_id))
 
+        rt, rt_jti = create_refresh_token(user_id)
+        conn.execute("""
+            INSERT INTO user_refresh_tokens (user_id, jti, expires_at)
+            VALUES (?, ?, datetime('now', '+14 days'))
+        """, (user_id, rt_jti))
         conn.commit()
 
         user_row = dict(conn.execute(
@@ -310,6 +315,7 @@ async def register(req: RegisterRequest, request: Request):
             "PARENT": "Phụ Huynh",
             "INSPECTOR": "Giám Thị",
             "HEADMASTER": "Ban Giám Hiệu",
+            "VICE_PRINCIPAL": "Phó Hiệu Trưởng",
             "ADMIN": "Quản Trị Viên"
         }.get(req_role, req_role)
 
@@ -325,6 +331,7 @@ async def register(req: RegisterRequest, request: Request):
             "user_code": user_code,
             "student_code": student_code or user_code,
             "access_token": token,
+            "refresh_token": rt,
             "user": _user_to_profile(user_row)
         }
     finally:
@@ -426,7 +433,7 @@ async def login(req: LoginRequest, request: Request, response: Response):
                 value=token,
                 max_age=JWT_EXPIRE_HOURS * 3600,
                 httponly=True,
-                secure=not APP_DEBUG,
+                secure=(not APP_DEBUG) or is_https_request(request),
                 samesite="lax",
                 path="/",
             )
@@ -469,6 +476,22 @@ async def login(req: LoginRequest, request: Request, response: Response):
             raise HTTPException(422, "Tài khoản của bạn tồn tại ở nhiều trường. Vui lòng chọn trường học cụ thể.")
 
         user_row = dict(user_match)
+
+        # Học sinh thuộc trường đăng nhập LẦN ĐẦU phải được GVCN / BGH / Admin duyệt
+        if (user_row.get("role") == "STUDENT" and user_row.get("school_id")
+                and not user_row.get("login_approved")):
+            conn.execute(
+                "UPDATE users SET login_requested_at=datetime('now','localtime') WHERE id=?",
+                (user_row["id"],),
+            )
+            conn.commit()
+            log.info(f"[AUTH] Học sinh #{user_row['id']} ({user_row.get('username')}) đăng nhập lần đầu — chờ duyệt.")
+            raise HTTPException(403, detail={
+                "code": "PENDING_LOGIN_APPROVAL",
+                "message": "Tài khoản của bạn đang chờ Giáo viên chủ nhiệm hoặc Ban Giám Hiệu duyệt. "
+                           "Vui lòng báo thầy cô duyệt rồi đăng nhập lại.",
+            })
+
         conn.execute("UPDATE users SET last_login_at=datetime('now','localtime') WHERE id=?", (user_row["id"],))
         rt, rt_jti = create_refresh_token(user_row["id"])
         conn.execute("""
@@ -483,7 +506,7 @@ async def login(req: LoginRequest, request: Request, response: Response):
             value=token,
             max_age=JWT_EXPIRE_HOURS * 3600,
             httponly=True,
-            secure=not APP_DEBUG,
+            secure=(not APP_DEBUG) or is_https_request(request),
             samesite="lax",
             path="/",
         )
@@ -494,6 +517,115 @@ async def login(req: LoginRequest, request: Request, response: Response):
             "refresh_token": rt,
             "token_type":    "bearer",
             "user":          _user_to_profile(user_row)
+        }
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
+# QR LOGIN — quét mã QR in sẵn để vào thẳng tài khoản (Ban giám khảo / trình diễn)
+# ─────────────────────────────────────────────────
+class QrLoginRequest(BaseModel):
+    code: str
+    device_id: Optional[str] = None  # mã ngẫu nhiên lưu trên điện thoại, để nhận lại đúng suất
+
+
+def hash_quick_login_code(code: str) -> str:
+    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+
+
+def _claim_pool_slot(conn, link_id: int, device_id: Optional[str]):
+    """
+    Mã QR chung có nhiều suất: trả về user_id của suất dành cho thiết bị này.
+      1. Thiết bị đã nhận suất trước đó  → trả lại đúng suất đó.
+      2. Còn suất trống                    → nhận suất trống có số nhỏ nhất.
+      3. Hết suất trống                    → lấy lại suất đã nhận lâu nhất mà CHƯA quét mặt.
+    Trả về None nếu mã không dùng suất; ném 409 nếu mọi suất đều đã có khuôn mặt.
+    """
+    if not conn.execute("SELECT 1 FROM quick_login_pool WHERE link_id=? LIMIT 1", (link_id,)).fetchone():
+        return None
+    dev = hash_quick_login_code(device_id) if device_id and 16 <= len(device_id.strip()) <= 128 else None
+    if dev:
+        mine = conn.execute("SELECT user_id FROM quick_login_pool WHERE link_id=? AND device_hash=?", (link_id, dev)).fetchone()
+        if mine:
+            return mine["user_id"]
+    for _ in range(5):  # chống 2 điện thoại cùng giành một suất
+        free = conn.execute("""
+            SELECT p.id, p.user_id, p.device_hash FROM quick_login_pool p
+            LEFT JOIN students s ON s.user_id = p.user_id AND s.is_deleted = 0
+            WHERE p.link_id = ? AND (p.device_hash IS NULL OR s.face_photo_url IS NULL OR s.face_photo_url = '')
+            ORDER BY (p.device_hash IS NOT NULL), p.claimed_at, p.slot LIMIT 1
+        """, (link_id,)).fetchone()
+        if not free:
+            raise HTTPException(409, detail={
+                "code": "QR_POOL_FULL",
+                "message": "Tất cả các suất của mã QR này đã được sử dụng. Vui lòng liên hệ Ban tổ chức.",
+            })
+        cur = conn.execute("""
+            UPDATE quick_login_pool SET device_hash=?, claimed_at=datetime('now','localtime')
+            WHERE id=? AND device_hash IS ?
+        """, (dev, free["id"], free["device_hash"]))
+        if cur.rowcount == 1:
+            return free["user_id"]
+    raise HTTPException(503, "Hệ thống đang bận, vui lòng quét lại.")
+
+
+@router.post("/qr-login")
+async def qr_login(req: QrLoginRequest, request: Request, response: Response):
+    check_rate_limit(f"qr_login:{get_client_ip(request)}", max_calls=10, window_seconds=60)
+    code = (req.code or "").strip()
+    if not (20 <= len(code) <= 128):
+        raise HTTPException(401, "Mã QR không hợp lệ hoặc đã hết hạn.")
+    conn = get_db()
+    try:
+        row = conn.execute("""
+            SELECT q.id AS link_id, u.*
+            FROM quick_login_links q JOIN users u ON u.id = q.user_id
+            WHERE q.code_hash = ? AND q.revoked_at IS NULL
+              AND q.expires_at > datetime('now','localtime') AND u.status = 'ACTIVE'
+        """, (hash_quick_login_code(code),)).fetchone()
+        if not row:
+            log.warning(f"[SECURITY_AUDIT] QR login thất bại từ {get_client_ip(request)}")
+            raise HTTPException(401, "Mã QR không hợp lệ hoặc đã hết hạn.")
+        user_row = dict(row)
+        link_id = user_row.pop("link_id")
+        slot_uid = _claim_pool_slot(conn, link_id, req.device_id)
+        if slot_uid is not None and slot_uid != user_row["id"]:
+            slot_row = conn.execute("SELECT * FROM users WHERE id=? AND status='ACTIVE'", (slot_uid,)).fetchone()
+            if not slot_row:
+                raise HTTPException(401, "Mã QR không hợp lệ hoặc đã hết hạn.")
+            user_row = dict(slot_row)
+        if user_row.get("role") not in ("STUDENT", "PARENT"):
+            # Không cho QR mở tài khoản có quyền quản trị
+            raise HTTPException(403, "Mã QR này không được phép dùng cho tài khoản quản trị.")
+        if user_row.get("role") == "STUDENT" and user_row.get("school_id") and not user_row.get("login_approved"):
+            raise HTTPException(403, detail={
+                "code": "PENDING_LOGIN_APPROVAL",
+                "message": "Tài khoản của mã QR này chưa được duyệt đăng nhập.",
+            })
+
+        conn.execute("UPDATE quick_login_links SET use_count = use_count + 1, last_used_at = datetime('now','localtime') WHERE id=?", (link_id,))
+        conn.execute("UPDATE users SET last_login_at=datetime('now','localtime') WHERE id=?", (user_row["id"],))
+        rt, rt_jti = create_refresh_token(user_row["id"])
+        conn.execute("""
+            INSERT INTO user_refresh_tokens (user_id, jti, expires_at, device_info)
+            VALUES (?, ?, datetime('now', '+14 days'), 'QR_LOGIN')
+        """, (user_row["id"], rt_jti))
+        conn.commit()
+        log.info(f"[AUTH] QR login: user #{user_row['id']} ({user_row.get('username')}) từ {get_client_ip(request)}")
+
+        token = _make_token(user_row)
+        response.set_cookie(
+            key="access_token", value=token, max_age=JWT_EXPIRE_HOURS * 3600,
+            httponly=True, secure=(not APP_DEBUG) or is_https_request(request), samesite="lax", path="/",
+        )
+        return {
+            "status": "success",
+            "message": "Đăng nhập bằng mã QR thành công.",
+            "access_token": token,
+            "refresh_token": rt,
+            "token_type": "bearer",
+            "user": _user_to_profile(user_row),
         }
     finally:
         conn.close()
@@ -610,31 +742,21 @@ async def update_my_avatar(req: AvatarUploadRequest, current: dict = Depends(get
     if not req.image_b64:
         raise HTTPException(422, "Thiếu dữ liệu ảnh đại diện.")
 
-    raw_b64 = req.image_b64
-    if "," in raw_b64:
-        raw_b64 = raw_b64.split(",", 1)[1]
     try:
-        data = base64.b64decode(raw_b64)
-    except Exception:
-        raise HTTPException(422, "Dữ liệu ảnh base64 không hợp lệ.")
-
-    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(413, f"Ảnh vượt quá kích thước cho phép ({MAX_UPLOAD_MB}MB).")
-
-    # Magic byte check: JPEG, PNG, WEBP
-    if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"RIFF")):
-        raise HTTPException(422, "Định dạng ảnh không được hỗ trợ (chỉ nhận JPEG, PNG, WEBP).")
+        data, _ext = decode_and_validate_image_b64(req.image_b64, max_mb=MAX_UPLOAD_MB)
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(413 if "kích thước cho phép" in msg else 422, msg)
 
     uid = current.get("user_id") or current.get("id")
     sch_id = current.get("school_id") or 10
     role = current.get("role")
 
-    # 1. Lưu ảnh vào uploads/avatars/user_{uid}.jpg
+    # 1. Lưu ảnh đã xóa sạch EXIF GPS vào uploads/avatars/user_{uid}.jpg với quyền 0600
+    from app.core.crypto import write_private_file
     avatar_dir = UPLOAD_DIR / "avatars"
-    avatar_dir.mkdir(parents=True, exist_ok=True)
     avatar_path = avatar_dir / f"user_{uid}.jpg"
-    with open(avatar_path, "wb") as f:
-        f.write(data)
+    write_private_file(avatar_path, data, encrypt=False)
 
     avatar_rel_url = f"/uploads/avatars/user_{uid}.jpg"
 
@@ -685,7 +807,7 @@ async def update_my_avatar(req: AvatarUploadRequest, current: dict = Depends(get
             """, (avatar_rel_url, uid))
 
             # Đồng bộ sang edge/data/faces nếu có
-            edge_face_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+            edge_face_dir = EDGE_DATA_DIR / "faces"
             if edge_face_dir.parent.exists():
                 edge_face_dir.mkdir(parents=True, exist_ok=True)
                 try:
@@ -804,11 +926,11 @@ async def submit_id_card(req: IDCardSubmit, current: dict = Depends(get_current_
 
     conn = get_db()
     try:
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        from app.core.crypto import write_private_file
         fname = f"idcard_{current['user_id']}_{int(datetime.now().timestamp())}.{ext}"
         fpath = UPLOAD_DIR / fname
-        with open(fpath, "wb") as f:
-            f.write(img_bytes)
+        # Mã hóa AES-256-GCM giấy tờ tùy thân (CCCD/Thẻ HS) khi lưu trên ổ cứng VPS
+        write_private_file(fpath, img_bytes, encrypt=True)
 
         doc_url = f"/uploads/{fname}"
 
@@ -873,6 +995,8 @@ async def approve_verification(req: ApproveVerification, current: dict = Depends
                 UPDATE users SET
                     verified_status='VERIFIED',
                     status='ACTIVE',
+                    login_approved=1,  -- đã được BGH duyệt gia nhập => không phải duyệt đăng nhập lần nữa
+                    login_approved_at=datetime('now','localtime'),
                     verification_note=?,
                     verified_at=datetime('now','localtime'),
                     updated_at=datetime('now','localtime')
@@ -981,15 +1105,7 @@ async def refresh_access_token(req: RefreshRequest):
         conn.commit()
 
         user_dict = dict(user)
-        new_token, new_jti = create_access_token_with_jti({
-            "sub":            str(user_dict["id"]),
-            "user_id":        user_dict["id"],
-            "school_id":      user_dict["school_id"],
-            "username":       user_dict["username"],
-            "role":           user_dict["role"],
-            "full_name":      user_dict["full_name"],
-            "verified_status": user_dict.get("verified_status", "UNVERIFIED"),
-        })
+        new_token = _make_token(user_dict)
         return {"access_token": new_token, "refresh_token": new_rt, "token_type": "bearer"}
     finally:
         conn.close()

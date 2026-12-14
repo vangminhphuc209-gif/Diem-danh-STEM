@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/v1/s/{school_id}/users", tags=["School Users"])
 log = logging.getLogger("stem.users")
 
 SUBORDINATE_ROLES = {"TEACHER", "INSPECTOR", "PARENT", "STUDENT"}
-MANAGEMENT_ROLES = {"HEADMASTER", "ADMIN", "PLATFORM_ADMIN"}
+MANAGEMENT_ROLES = {"HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN"}
 
 
 class UpdateSchoolUserRequest(BaseModel):
@@ -66,6 +66,9 @@ def _delete_user_safely(conn, user_id: int):
     """Xóa sạch dữ liệu liên kết và tài khoản người dùng khỏi database an toàn."""
     # Xóa các bản ghi phụ thuộc trực tiếp
     conn.execute("DELETE FROM user_refresh_tokens WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM quick_login_pool WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM quick_login_pool WHERE link_id IN (SELECT id FROM quick_login_links WHERE user_id=?)", (user_id,))
+    conn.execute("DELETE FROM quick_login_links WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM verification_otps WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM parent_student_links WHERE parent_user_id=?", (user_id,))
     conn.execute("DELETE FROM post_likes WHERE user_id=?", (user_id,))
@@ -86,6 +89,32 @@ def _delete_user_safely(conn, user_id: int):
     conn.execute("DELETE FROM users WHERE id=?", (user_id,))
 
 
+def _delete_user_with_student_profile(conn, school_id: int, target: dict) -> int:
+    """Xóa tài khoản; nếu là HỌC SINH thì xóa mềm luôn hồ sơ học sinh đi kèm (kể cả ảnh khuôn mặt).
+    Nếu chỉ gỡ user_id, hồ sơ + khuôn mặt vẫn còn, trạm camera vẫn nhận diện người đó và nếu người đó
+    đăng ký lại bằng tài khoản khác thì trạm có 2 mặt trùng -> không điểm danh được.
+    Trả về số hồ sơ học sinh đã gỡ."""
+    user_id = target["id"]
+    removed = 0
+    if (target.get("role") or "").upper() == "STUDENT":
+        codes = {str(c).strip().upper() for c in (
+            target.get("student_code"), target.get("user_code"), target.get("username")
+        ) if c and str(c).strip()}
+        params = [school_id, user_id]
+        code_sql = ""
+        if codes:
+            code_sql = " OR UPPER(student_code) IN (" + ",".join("?" * len(codes)) + ")"
+            params += sorted(codes)
+        removed = conn.execute(
+            "UPDATE students SET is_deleted=1, is_active=0, deleted_at=datetime('now','localtime'), "
+            "updated_at=datetime('now','localtime') "
+            f"WHERE school_id=? AND is_deleted=0 AND (user_id=?{code_sql})",
+            params,
+        ).rowcount
+    _delete_user_safely(conn, user_id)
+    return removed
+
+
 def _get_caller_id(current: dict) -> Optional[int]:
     uid = current.get("user_id") or current.get("id") or current.get("sub")
     try:
@@ -102,35 +131,61 @@ def _check_school_scope(school_id: int, current: dict):
         raise HTTPException(403, "Bạn không có quyền truy cập dữ liệu của trường này.")
 
 
+def _manageable_roles(caller_role: Optional[str]) -> set:
+    """Vai trò cấp dưới mà caller được quản lý.
+    - Hiệu trưởng: GV, Giám thị, PH, HS và Phó Hiệu trưởng.
+    - Phó Hiệu trưởng: GV, Giám thị, PH, HS (không quản lý BGH khác).
+    """
+    if caller_role == "HEADMASTER":
+        return SUBORDINATE_ROLES | {"VICE_PRINCIPAL"}
+    if caller_role == "VICE_PRINCIPAL":
+        return set(SUBORDINATE_ROLES)
+    return set()
+
+
+def _can_edit_user(caller_role: Optional[str], target_role: Optional[str]) -> bool:
+    if caller_role in ("ADMIN", "PLATFORM_ADMIN"):
+        return True
+    return target_role in _manageable_roles(caller_role)
+
+
 def _verify_subordinate_access(current: dict, target_user: dict, requested_new_role: Optional[str] = None):
     """
     Ràng buộc phân quyền:
-    Hiệu trưởng (HEADMASTER) chỉ được thao tác trên các role cấp dưới: TEACHER, INSPECTOR, PARENT, STUDENT.
-    Không được sửa tài khoản Hiệu trưởng khác hoặc Super Admin.
-    Không được nâng quyền tài khoản cấp dưới lên Hiệu trưởng hay Admin.
+    Hiệu trưởng (HEADMASTER) chỉ được thao tác trên các role cấp dưới: TEACHER, INSPECTOR, PARENT, STUDENT
+    và Phó Hiệu trưởng (VICE_PRINCIPAL); được bổ nhiệm/miễn nhiệm Phó Hiệu trưởng.
+    Phó Hiệu trưởng chỉ thao tác trên TEACHER, INSPECTOR, PARENT, STUDENT và KHÔNG được đổi vai trò
+    của bất kỳ tài khoản nào (phân quyền là việc của Hiệu trưởng).
+    Không ai được nâng quyền lên Hiệu trưởng hay Admin.
     """
     caller_role = current.get("role")
     if caller_role in ("ADMIN", "PLATFORM_ADMIN"):
         return  # Super Admin có toàn quyền
 
+    allowed = _manageable_roles(caller_role)
     target_role = target_user.get("role")
-    if target_role not in SUBORDINATE_ROLES:
+    if target_role not in allowed:
         raise HTTPException(
             status_code=403,
             detail=(
-                f"Hiệu trưởng chỉ có quyền quản lý và chỉnh sửa thông tin các tài khoản thuộc vai trò cấp dưới "
-                f"(Giáo viên, Giám thị, Phụ huynh, Học sinh). Tài khoản này có vai trò '{target_role}' vượt thẩm quyền."
+                f"Bạn chỉ có quyền quản lý và chỉnh sửa thông tin các tài khoản thuộc vai trò cấp dưới "
+                f"({', '.join(sorted(allowed)) or 'không có'}). Tài khoản này có vai trò '{target_role}' vượt thẩm quyền."
             )
         )
 
     if requested_new_role:
         norm_new_role = requested_new_role.strip().upper()
-        if norm_new_role not in SUBORDINATE_ROLES:
+        if caller_role == "VICE_PRINCIPAL" and norm_new_role != target_role:
+            raise HTTPException(
+                status_code=403,
+                detail="Phó Hiệu trưởng không được phân quyền (đổi vai trò tài khoản). Thao tác này chỉ Hiệu trưởng được thực hiện.",
+            )
+        if norm_new_role not in allowed:
             raise HTTPException(
                 status_code=403,
                 detail=(
                     f"Hiệu trưởng chỉ có thể phân vai trò thuộc cấp dưới: "
-                    f"{', '.join(sorted(SUBORDINATE_ROLES))}. Không thể phân vai trò '{norm_new_role}'."
+                    f"{', '.join(sorted(allowed))}. Không thể phân vai trò '{norm_new_role}'."
                 )
             )
 
@@ -204,7 +259,7 @@ async def list_school_users(
             u_role = u.get("role")
             is_sub = u_role in SUBORDINATE_ROLES
             # Kiểm tra quyền sửa của caller hiện tại
-            can_edit = (caller_role in ("ADMIN", "PLATFORM_ADMIN")) or (caller_role == "HEADMASTER" and is_sub)
+            can_edit = _can_edit_user(caller_role, u_role)
 
             users_list.append({
                 **u,
@@ -330,24 +385,224 @@ async def list_unused_school_users(
         conn.close()
 
 
-@router.post("/unused/delete")
-async def bulk_delete_unused_users(
+# ── Duyệt học sinh đăng nhập lần đầu (GVCN: lớp mình; BGH / Admin: toàn trường) ──
+class ApproveLoginRequest(BaseModel):
+    user_ids: List[int]
+
+
+class ApproveClassLoginRequest(BaseModel):
+    class_id: int
+
+
+def _homeroom_class_ids(conn, school_id: int, current: dict) -> Optional[List[int]]:
+    """None = được duyệt toàn trường (BGH / Admin). Danh sách = các lớp GVCN đang chủ nhiệm."""
+    if current.get("role") in ("HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN"):
+        return None
+    uid = _get_caller_id(current)
+    rows = conn.execute(
+        "SELECT id FROM classes WHERE school_id=? AND is_active=1 AND homeroom_teacher_id=?",
+        (school_id, uid),
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+_PENDING_LOGIN_SQL = """
+    SELECT u.id AS user_id, u.username, u.full_name, u.login_requested_at, u.created_at,
+           s.id AS student_id, s.student_code, c.id AS class_id, c.name AS class_name
+    FROM users u
+    LEFT JOIN students s ON s.user_id = u.id AND s.school_id = u.school_id AND s.is_deleted = 0 AND s.is_active = 1
+    LEFT JOIN classes c ON c.id = s.class_id
+    WHERE u.school_id=? AND u.role='STUDENT' AND u.status='ACTIVE'
+      AND (s.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM students d WHERE d.user_id = u.id))
+      AND COALESCE(u.login_approved, 0) = 0
+      AND COALESCE(u.verified_status, '') <> 'PENDING_REVIEW'
+"""
+
+
+@router.get("/login-approvals")
+async def list_pending_login_approvals(
     school_id: int,
-    req: BulkDeleteUsersRequest,
-    current: dict = Depends(require_role("ADMIN"))
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
 ):
-    """Xóa hàng loạt các tài khoản không sử dụng được chọn."""
+    """Danh sách học sinh chưa được duyệt đăng nhập (em nào đã thử đăng nhập xếp lên đầu)."""
+    _check_school_scope(school_id, current)
+    conn = get_db()
+    try:
+        class_ids = _homeroom_class_ids(conn, school_id, current)
+        sql, params = _PENDING_LOGIN_SQL, [school_id]
+        if class_ids is not None:
+            if not class_ids:
+                return {"status": "success", "scope": "HOMEROOM", "classes": [], "pending": [], "total": 0}
+            sql += f" AND s.class_id IN ({','.join('?' * len(class_ids))})"
+            params += class_ids
+        sql += " ORDER BY (u.login_requested_at IS NULL), u.login_requested_at DESC, c.name, s.id"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        classes = {}
+        for r in rows:
+            key = r["class_id"] or 0
+            cl = classes.setdefault(key, {"class_id": r["class_id"], "class_name": r["class_name"] or "Chưa xếp lớp",
+                                          "pending": 0, "requested": 0})
+            cl["pending"] += 1
+            cl["requested"] += 1 if r["login_requested_at"] else 0
+        return {
+            "status": "success",
+            "scope": "SCHOOL" if class_ids is None else "HOMEROOM",
+            "classes": sorted(classes.values(), key=lambda x: x["class_name"]),
+            "pending": rows,
+            "total": len(rows),
+        }
+    finally:
+        conn.close()
+
+
+def _approve_logins(conn, school_id: int, current: dict, user_ids: List[int]) -> int:
+    approver = _get_caller_id(current)
+    conn.execute(
+        f"""UPDATE users SET login_approved=1, login_approved_by=?, login_approved_at=datetime('now','localtime')
+            WHERE school_id=? AND role='STUDENT' AND id IN ({','.join('?' * len(user_ids))})""",
+        [approver, school_id, *user_ids],
+    )
+    conn.commit()
+    return len(user_ids)
+
+
+@router.post("/login-approvals/approve")
+async def approve_student_logins(
+    school_id: int,
+    req: ApproveLoginRequest,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """Duyệt đăng nhập cho các học sinh được chọn. GVCN chỉ duyệt được học sinh lớp mình."""
+    _check_school_scope(school_id, current)
+    ids = list(dict.fromkeys(req.user_ids))
+    if not ids:
+        raise HTTPException(400, "Vui lòng chọn ít nhất một học sinh.")
+    conn = get_db()
+    try:
+        class_ids = _homeroom_class_ids(conn, school_id, current)
+        sql = _PENDING_LOGIN_SQL + f" AND u.id IN ({','.join('?' * len(ids))})"
+        rows = conn.execute(sql, [school_id, *ids]).fetchall()
+        allowed = [r["user_id"] for r in rows if class_ids is None or r["class_id"] in class_ids]
+        if not allowed:
+            raise HTTPException(403, "Không có học sinh nào thuộc quyền duyệt của bạn trong danh sách đã chọn.")
+        n = _approve_logins(conn, school_id, current, allowed)
+        log.info(f"[USERS] #{_get_caller_id(current)} ({current.get('role')}) đã duyệt đăng nhập {n} học sinh tại trường #{school_id}.")
+        return {"status": "success", "approved_count": n, "approved_ids": allowed,
+                "skipped_ids": [i for i in ids if i not in allowed],
+                "message": f"Đã duyệt đăng nhập cho {n} học sinh."}
+    finally:
+        conn.close()
+
+
+@router.post("/login-approvals/approve-class")
+async def approve_class_logins(
+    school_id: int,
+    req: ApproveClassLoginRequest,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """Duyệt đăng nhập cho toàn bộ học sinh đang chờ của một lớp."""
+    _check_school_scope(school_id, current)
+    conn = get_db()
+    try:
+        cls = conn.execute("SELECT id, name FROM classes WHERE id=? AND school_id=? AND is_active=1",
+                           (req.class_id, school_id)).fetchone()
+        if not cls:
+            raise HTTPException(404, "Không tìm thấy lớp học.")
+        class_ids = _homeroom_class_ids(conn, school_id, current)
+        if class_ids is not None and req.class_id not in class_ids:
+            raise HTTPException(403, "Bạn chỉ được duyệt học sinh của lớp mình chủ nhiệm.")
+        rows = conn.execute(_PENDING_LOGIN_SQL + " AND s.class_id=?", (school_id, req.class_id)).fetchall()
+        ids = [r["user_id"] for r in rows]
+        n = _approve_logins(conn, school_id, current, ids) if ids else 0
+        log.info(f"[USERS] #{_get_caller_id(current)} ({current.get('role')}) đã duyệt đăng nhập cả lớp {cls['name']} ({n} HS).")
+        return {"status": "success", "approved_count": n,
+                "message": f"Đã duyệt đăng nhập cho {n} học sinh lớp {cls['name']}."}
+    finally:
+        conn.close()
+
+
+@router.get("/login-approvals/approved")
+async def list_approved_logins(
+    school_id: int,
+    class_id: Optional[int] = None,
+    current: dict = Depends(require_role("TEACHER", "HEADMASTER", "ADMIN"))
+):
+    """Danh sách học sinh đã được duyệt đăng nhập + thống kê theo lớp (GVCN: lớp mình; BGH/Admin: toàn trường)."""
+    _check_school_scope(school_id, current)
+    conn = get_db()
+    try:
+        class_ids = _homeroom_class_ids(conn, school_id, current)
+        if class_ids is not None and not class_ids:
+            return {"status": "success", "scope": "HOMEROOM", "stats": [], "summary": {}, "approved": [], "total": 0}
+        if class_id is not None:
+            if class_ids is not None and class_id not in class_ids:
+                raise HTTPException(403, "Bạn chỉ xem được lớp mình chủ nhiệm.")
+            class_ids = [class_id]
+
+        cls_filter, cls_params = "", []
+        if class_ids is not None:
+            cls_filter = f" AND c.id IN ({','.join('?' * len(class_ids))})"
+            cls_params = list(class_ids)
+
+        approved = [dict(r) for r in conn.execute(f"""
+            SELECT u.id AS user_id, u.username, u.full_name, s.student_code,
+                   c.id AS class_id, c.name AS class_name,
+                   u.login_approved_at, u.last_login_at,
+                   a.full_name AS approved_by_name, a.role AS approved_by_role
+            FROM users u
+            JOIN students s ON s.user_id = u.id AND s.school_id = u.school_id AND s.is_deleted = 0 AND s.is_active = 1
+            JOIN classes c ON c.id = s.class_id
+            LEFT JOIN users a ON a.id = u.login_approved_by
+            WHERE u.school_id=? AND u.role='STUDENT' AND u.login_approved = 1 {cls_filter}
+            ORDER BY c.name, s.full_name COLLATE NOCASE, s.id
+        """, [school_id, *cls_params]).fetchall()]
+        for r in approved:
+            if r["approved_by_name"]:
+                r["approved_via"] = "MANUAL"
+            elif r["login_approved_at"]:
+                r["approved_via"] = "JOIN_REQUEST"
+            else:
+                r["approved_via"] = "BEFORE_FEATURE"
+
+        stats = [dict(r) for r in conn.execute(f"""
+            SELECT c.id AS class_id, c.name AS class_name, t.full_name AS homeroom_teacher,
+                   COUNT(s.id) AS students,
+                   SUM(CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END) AS accounts,
+                   SUM(CASE WHEN u.login_approved = 1 THEN 1 ELSE 0 END) AS approved,
+                   SUM(CASE WHEN u.id IS NOT NULL AND COALESCE(u.login_approved,0) = 0 THEN 1 ELSE 0 END) AS pending,
+                   SUM(CASE WHEN u.last_login_at IS NOT NULL THEN 1 ELSE 0 END) AS logged_in
+            FROM classes c
+            LEFT JOIN users t ON t.id = c.homeroom_teacher_id
+            LEFT JOIN students s ON s.class_id = c.id AND s.school_id = c.school_id AND s.is_deleted = 0 AND s.is_active = 1
+            LEFT JOIN users u ON u.id = s.user_id AND u.role = 'STUDENT' AND u.status = 'ACTIVE'
+            WHERE c.school_id=? AND c.is_active=1 {cls_filter}
+            GROUP BY c.id ORDER BY c.name
+        """, [school_id, *cls_params]).fetchall()]
+        summary = {k: sum((x[k] or 0) for x in stats) for k in ("students", "accounts", "approved", "pending", "logged_in")}
+        return {"status": "success", "scope": "SCHOOL" if class_ids is None and class_id is None else "CLASS",
+                "stats": stats, "summary": summary, "approved": approved, "total": len(approved)}
+    finally:
+        conn.close()
+
+
+def _bulk_delete_users(school_id: int, user_ids: List[int], current: dict, label: str) -> dict:
+    """Xóa nhiều tài khoản một lúc, cùng quy tắc với xóa từng tài khoản (gỡ cả hồ sơ học sinh đi kèm).
+    Tài khoản đang đăng nhập, không thuộc trường hoặc không đủ quyền sẽ được bỏ qua kèm lý do."""
     _check_school_scope(school_id, current)
 
-    unique_ids = list(dict.fromkeys(req.user_ids))
+    unique_ids = list(dict.fromkeys(user_ids))
     if not unique_ids:
         raise HTTPException(400, "Vui lòng chọn ít nhất một tài khoản để xóa.")
+    if len(unique_ids) > 500:
+        raise HTTPException(400, "Mỗi lần chỉ xóa tối đa 500 tài khoản.")
 
     conn = get_db()
     try:
         caller_id = _get_caller_id(current)
         deleted_ids = []
         skipped = []
+        removed_profiles = 0
 
         for uid in unique_ids:
             if caller_id is not None and uid == caller_id:
@@ -366,23 +621,50 @@ async def bulk_delete_unused_users(
                 skipped.append({"id": uid, "reason": exc.detail})
                 continue
 
-            _delete_user_safely(conn, uid)
+            removed_profiles += _delete_user_with_student_profile(conn, school_id, target_dict)
             deleted_ids.append(uid)
 
         conn.commit()
         log.info(
-            f"[USERS] User #{current.get('id')} đã xóa hàng loạt {len(deleted_ids)} tài khoản không sử dụng tại trường #{school_id}."
+            f"[USERS] User #{current.get('id')} đã xóa hàng loạt {len(deleted_ids)} tài khoản{label} tại trường #{school_id} "
+            f"(gỡ {removed_profiles} hồ sơ học sinh, bỏ qua {len(skipped)})."
         )
 
+        msg = f"Đã xóa {len(deleted_ids)} tài khoản{label}."
+        if removed_profiles:
+            msg += f" Đã gỡ {removed_profiles} hồ sơ học sinh và khuôn mặt đi kèm khỏi trạm camera."
+        if skipped:
+            msg += f" Bỏ qua {len(skipped)} tài khoản."
         return {
             "status": "success",
             "deleted_count": len(deleted_ids),
             "deleted_ids": deleted_ids,
+            "removed_student_profiles": removed_profiles,
             "skipped": skipped,
-            "message": f"Đã xóa {len(deleted_ids)} tài khoản không sử dụng thành công.",
+            "message": msg,
         }
     finally:
         conn.close()
+
+
+@router.post("/unused/delete")
+async def bulk_delete_unused_users(
+    school_id: int,
+    req: BulkDeleteUsersRequest,
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """Xóa hàng loạt các tài khoản không sử dụng được chọn."""
+    return _bulk_delete_users(school_id, req.user_ids, current, " không sử dụng")
+
+
+@router.post("/bulk-delete")
+async def bulk_delete_selected_users(
+    school_id: int,
+    req: BulkDeleteUsersRequest,
+    current: dict = Depends(require_role("ADMIN"))
+):
+    """Admin chọn nhiều tài khoản trong danh sách thành viên để xóa một lúc."""
+    return _bulk_delete_users(school_id, req.user_ids, current, "")
 
 
 def _generate_compliant_password() -> str:
@@ -633,7 +915,7 @@ async def delete_school_user(
         target_dict = dict(target)
         _verify_subordinate_access(current, target_dict)
 
-        _delete_user_safely(conn, user_id)
+        removed_students = _delete_user_with_student_profile(conn, school_id, target_dict)
         conn.commit()
 
         log.info(
@@ -643,7 +925,9 @@ async def delete_school_user(
         return {
             "status": "success",
             "deleted_id": user_id,
-            "message": f"Đã xóa tài khoản '{target_dict.get('full_name')}' thành công.",
+            "removed_student_profiles": removed_students,
+            "message": f"Đã xóa tài khoản '{target_dict.get('full_name')}' thành công."
+                       + (" Hồ sơ học sinh và khuôn mặt đi kèm cũng đã được gỡ khỏi trạm camera." if removed_students else ""),
         }
     finally:
         conn.close()
@@ -675,7 +959,7 @@ async def get_school_user_detail(
 
         u = dict(row)
         is_sub = u.get("role") in SUBORDINATE_ROLES
-        can_edit = (caller_role in ("ADMIN", "PLATFORM_ADMIN")) or (caller_role == "HEADMASTER" and is_sub)
+        can_edit = _can_edit_user(caller_role, u.get("role"))
 
         # Lấy thông tin bổ sung tùy theo role
         extra = {}

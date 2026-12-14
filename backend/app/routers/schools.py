@@ -8,7 +8,7 @@ PUT  /api/v1/schools/{id}/config/form    — Update join form requirements
 PUT  /api/v1/schools/{id}/config/codes   — Rotate invite codes
 GET  /api/v1/schools/{id}/stats          — School-level stats dashboard
 """
-import json, secrets, logging
+import os, json, secrets, logging
 from fastapi import APIRouter, HTTPException, Depends, Query, UploadFile, File
 from pydantic import BaseModel
 from typing import Optional
@@ -337,10 +337,34 @@ async def update_form_config(school_id: int, cfg: UpdateFormConfig, current: dic
 
 
 # ─────────────────────────────────────────────────
+# VIEW INVITE CODES  (HEADMASTER only) — chỉ đọc, không đổi mã
+# ─────────────────────────────────────────────────
+@router.get("/{school_id}/config/codes")
+async def get_invite_codes(school_id: int, current: dict = Depends(require_role("HEADMASTER", allow_vice=False))):
+    if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
+        raise HTTPException(403, "Không thuộc trường này.")
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT teacher_invite_code, inspector_invite_code, bgh_invite_code FROM schools WHERE id=?",
+            (school_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy trường học.")
+        return {"invite_codes": {
+            "teacher": row["teacher_invite_code"],
+            "inspector": row["inspector_invite_code"],
+            "bgh": row["bgh_invite_code"],
+        }}
+    finally:
+        conn.close()
+
+
+# ─────────────────────────────────────────────────
 # ROTATE INVITE CODES  (HEADMASTER only)
 # ─────────────────────────────────────────────────
 @router.put("/{school_id}/config/codes")
-async def rotate_invite_codes(school_id: int, current: dict = Depends(require_role("HEADMASTER"))):
+async def rotate_invite_codes(school_id: int, current: dict = Depends(require_role("HEADMASTER", allow_vice=False))):
     if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     conn = get_db()
@@ -441,18 +465,20 @@ async def upload_school_rules_file(
     if current.get("role") not in ("ADMIN", "PLATFORM_ADMIN") and current.get("school_id") != school_id:
         raise HTTPException(403, "Không thuộc trường này.")
     
-    # Read file content (up to 50MB)
-    content = await file.read()
-    if len(content) > 50 * 1024 * 1024:
-        raise HTTPException(413, "Dung lượng file vượt quá giới hạn 50MB.")
-    
+    # Stream file content in bounded 64KB chunks (aborts immediately on > MAX_RULES_FILE_MB to protect VPS RAM)
+    from app.config import MAX_RULES_FILE_MB
+    from app.core.security import read_upload_file_limited
+    content = await read_upload_file_limited(file, max_bytes=MAX_RULES_FILE_MB * 1024 * 1024)
+
+    safe_filename = os.path.basename(file.filename or "rules.txt")
     from app.services.rule_parser_service import extract_text_from_file_bytes, parse_rules_with_gemini
     try:
-        extracted_text = extract_text_from_file_bytes(content, file.filename or "rules.txt")
+        extracted_text = extract_text_from_file_bytes(content, safe_filename)
     except ValueError as ve:
         raise HTTPException(422, str(ve))
-    except Exception as e:
-        raise HTTPException(500, f"Lỗi đọc file: {e}")
+    except Exception:
+        log.exception("[RULES_UPLOAD] Unexpected document parse error")
+        raise HTTPException(422, "Tệp tài liệu không hợp lệ hoặc không thể đọc được.")
 
     parsed_rules = parse_rules_with_gemini(extracted_text)
     
@@ -642,6 +668,8 @@ async def handle_join_request_action(
                 UPDATE users SET
                     verified_status=?,
                     status='ACTIVE',
+                    login_approved=1,  -- đã được BGH duyệt gia nhập => không phải duyệt đăng nhập lần nữa
+                    login_approved_at=datetime('now','localtime'),
                     verification_note=?,
                     verified_at=datetime('now','localtime'),
                     updated_at=datetime('now','localtime')

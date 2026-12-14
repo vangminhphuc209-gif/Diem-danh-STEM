@@ -93,7 +93,7 @@ def init_db():
         dob             TEXT,
         gender          TEXT,
         avatar_url      TEXT,
-        role            TEXT NOT NULL,   -- HEADMASTER|TEACHER|INSPECTOR|STUDENT|PARENT
+        role            TEXT NOT NULL,   -- HEADMASTER|VICE_PRINCIPAL|TEACHER|INSPECTOR|STUDENT|PARENT
         status          TEXT DEFAULT 'ACTIVE',  -- ACTIVE|SUSPENDED|PENDING_APPROVAL
         -- Verified badge
         verified_status       TEXT DEFAULT 'UNVERIFIED',
@@ -271,7 +271,7 @@ def init_db():
         total_points        REAL DEFAULT 0,
         inspector_id        INTEGER REFERENCES users(id),
         inspector_notes     TEXT,
-        headmaster_approval TEXT DEFAULT 'PENDING',   -- PENDING|APPROVED
+        headmaster_approval TEXT DEFAULT 'PENDING',   -- PENDING|APPROVED|RETURNED
         approved_at         TEXT,
         created_at          TEXT DEFAULT (datetime('now','localtime'))
     );
@@ -285,6 +285,32 @@ def init_db():
         revoked_at  TEXT,
         device_info TEXT,
         created_at  TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- ─── QUÉT QR ĐĂNG NHẬP NHANH (tài khoản Ban giám khảo / trình diễn) ──
+    -- Chỉ lưu SHA-256 của mã; mã gốc chỉ nằm trên thẻ QR in ra.
+    CREATE TABLE IF NOT EXISTS quick_login_links (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id      INTEGER NOT NULL REFERENCES users(id),
+        code_hash    TEXT UNIQUE NOT NULL,
+        label        TEXT,
+        expires_at   TEXT NOT NULL,
+        revoked_at   TEXT,
+        created_by   TEXT,
+        use_count    INTEGER DEFAULT 0,
+        last_used_at TEXT,
+        created_at   TEXT DEFAULT (datetime('now','localtime'))
+    );
+
+    -- Một mã QR chung chia nhiều "suất": mỗi điện thoại quét lần đầu nhận một tài khoản riêng
+    CREATE TABLE IF NOT EXISTS quick_login_pool (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        link_id     INTEGER NOT NULL REFERENCES quick_login_links(id),
+        slot        INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL UNIQUE REFERENCES users(id),
+        device_hash TEXT,
+        claimed_at  TEXT,
+        UNIQUE (link_id, slot)
     );
 
     CREATE TABLE IF NOT EXISTS token_blacklist (
@@ -372,6 +398,30 @@ def init_db():
         status              TEXT DEFAULT 'UNRESOLVED',
         created_at          TEXT DEFAULT (datetime('now','localtime'))
     );
+
+    -- ─── TRỢ LÝ AI ────────────────────────────────────────────────────────
+    -- Nội dung BGH nhập để trợ lý AI trả lời (giới thiệu trường, nội quy, hỏi đáp)
+    CREATE TABLE IF NOT EXISTS school_knowledge (
+        school_id   INTEGER PRIMARY KEY REFERENCES schools(id),
+        intro_text  TEXT DEFAULT '',
+        rules_text  TEXT DEFAULT '',
+        faq_text    TEXT DEFAULT '',
+        updated_by  INTEGER REFERENCES users(id),
+        updated_at  TEXT DEFAULT (datetime('now','localtime'))
+    );
+
+    -- Nhật ký hỏi đáp với trợ lý AI (phục vụ kiểm tra, NĐ 13/2023)
+    CREATE TABLE IF NOT EXISTS assistant_logs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id   INTEGER NOT NULL REFERENCES schools(id),
+        user_id     INTEGER,
+        role        TEXT,
+        question    TEXT NOT NULL,
+        answer      TEXT,
+        source      TEXT,              -- gemini | rule_based
+        flagged     INTEGER DEFAULT 0, -- 1 = có dấu hiệu cần hỗ trợ (bắt nạt, tự hại...)
+        created_at  TEXT DEFAULT (datetime('now','localtime'))
+    );
     """)
 
     # ── Performance Indexes (safe to run multiple times) ─────────────────────
@@ -430,12 +480,37 @@ def init_db():
         "ALTER TABLE camera_stations ADD COLUMN occlusion_check INTEGER DEFAULT 1",
         "ALTER TABLE camera_stations ADD COLUMN public_stream_url TEXT",
         "ALTER TABLE camera_stations ADD COLUMN tailscale_enabled INTEGER DEFAULT 1",
+        # Điểm thi đua: Giám thị chấm → Hiệu trưởng ký duyệt
+        "ALTER TABLE discipline_scores ADD COLUMN approved_by INTEGER REFERENCES users(id)",
+        "ALTER TABLE discipline_scores ADD COLUMN headmaster_note TEXT",
+        "ALTER TABLE discipline_scores ADD COLUMN updated_at TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_discipline_week ON discipline_scores (school_id, class_id, year, week_number)",
     ]:
         try:
             conn.execute(col_sql)
             conn.commit()
         except Exception:
             pass  # column already exists
+
+    # Duyệt đăng nhập lần đầu cho học sinh (GVCN / BGH / Admin duyệt).
+    # Chỉ khi cột vừa được thêm mới: coi mọi tài khoản không phải học sinh và học sinh
+    # ĐÃ TỪNG đăng nhập là "đã duyệt" để không chặn người đang dùng hệ thống.
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN login_approved INTEGER")
+        conn.execute("UPDATE users SET login_approved=1 WHERE role<>'STUDENT' OR last_login_at IS NOT NULL")
+        conn.commit()
+    except Exception:
+        pass  # column already exists
+    for col_sql in [
+        "ALTER TABLE users ADD COLUMN login_approved_by INTEGER",
+        "ALTER TABLE users ADD COLUMN login_approved_at TEXT",
+        "ALTER TABLE users ADD COLUMN login_requested_at TEXT",
+    ]:
+        try:
+            conn.execute(col_sql)
+            conn.commit()
+        except Exception:
+            pass
 
     try:
         conn.execute("UPDATE users SET user_code = student_code WHERE (user_code IS NULL OR user_code='') AND student_code IS NOT NULL")
@@ -540,7 +615,7 @@ def _seed_data(conn: sqlite3.Connection):
     # ── Demo Users ──────────────────────────────────────────────
     demo_users = [
         ("hieutruong",  "hieutruong@nguyen-hue.edu.vn", "0901000001", "HEADMASTER",  "Thầy Nguyễn Văn Hiệu (Hiệu Trưởng)"),
-        ("phohieutruong","pho.hieu@nguyen-hue.edu.vn",  "0901000002", "HEADMASTER",  "Cô Trần Thị Phương (Phó Hiệu Trưởng)"),
+        ("phohieutruong","pho.hieu@nguyen-hue.edu.vn",  "0901000002", "VICE_PRINCIPAL",  "Cô Trần Thị Phương (Phó Hiệu Trưởng)"),
         ("giamthi01",   "giamthi01@nguyen-hue.edu.vn",  "0901000003", "INSPECTOR",   "Thầy Lê Văn Giám (Giám Thị)"),
         ("gvcn10a1",    "gvcn10a1@nguyen-hue.edu.vn",   "0901000004", "TEACHER",     "Cô Nguyễn Mai Hương (GVCN 10A1)"),
         ("gvcn10a2",    "gvcn10a2@nguyen-hue.edu.vn",   "0901000005", "TEACHER",     "Thầy Phạm Văn Dũng (GVCN 10A2)"),
@@ -566,6 +641,11 @@ def _seed_data(conn: sqlite3.Connection):
                 "ACTIVE", "VERIFIED", "SEED_DATA",
                 "Tài khoản demo — đã được xác minh sẵn"
             ))
+    # Tài khoản demo Phó HT cũ từng được tạo với quyền HEADMASTER → chuyển sang VICE_PRINCIPAL
+    c.execute(
+        "UPDATE users SET role='VICE_PRINCIPAL' WHERE school_id=? AND username='phohieutruong' "
+        "AND role='HEADMASTER' AND verification_method='SEED_DATA'", (school_id,)
+    )
 
     # ── Demo Classes ────────────────────────────────────────────
     c.execute("SELECT id FROM users WHERE school_id=? AND username='gvcn10a1'", (school_id,))

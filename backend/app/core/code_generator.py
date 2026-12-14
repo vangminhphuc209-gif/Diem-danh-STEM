@@ -7,6 +7,7 @@ Standardizes code generation across all roles:
 - PARENT:     PH{school_id:02d}-{seq:04d}   (Phụ Huynh)
 - INSPECTOR:  GT{school_id:02d}-{seq:04d}   (Giám Thị)
 - HEADMASTER: HT{school_id:02d}-{seq:04d}   (Hiệu Trưởng / Ban Giám Hiệu)
+- VICE_PRINCIPAL: PT{school_id:02d}-{seq:04d} (Phó Hiệu Trưởng)
 - ADMIN:      QT{school_id:02d}-{seq:04d}   (Quản Trị Viên)
 """
 
@@ -21,6 +22,7 @@ ROLE_PREFIXES = {
     "PARENT": "PH",
     "INSPECTOR": "GT",
     "HEADMASTER": "HT",
+    "VICE_PRINCIPAL": "PT",
     "ADMIN": "QT",
 }
 

@@ -105,12 +105,14 @@ class TrackState:
         "qr_scanned", "face_matched",
         "uniform_status", "uniform_message", "uniform_label", "uniform_conf",
         "uniform_history",
+        "_switch_sid", "_switch_cnt",
         "is_stranger",
         "is_spoof", "spoof_status", "last_uniform_check_frame",
         "captured_violations",
         "status_time", "last_seen", "hits",
         "face_location", "attendance_done",
         "_last_uniform_body_area",
+        "face_seen", "face_ts",
     )
 
     def __init__(self, track_id: int, body_box: BoxType):
@@ -128,6 +130,8 @@ class TrackState:
         self.uniform_label: str = ""
         self.uniform_conf: float = 0.0
         self.uniform_history: list = []
+        self._switch_sid = None
+        self._switch_cnt = 0
         self.is_stranger: bool = False
         self.is_spoof: bool = False
         self.spoof_status: Optional[str] = None
@@ -140,6 +144,8 @@ class TrackState:
         self.last_seen: float = time.time()
         self.hits: int = 1
         self.face_location = None   # (top, right, bottom, left)
+        self.face_seen: bool = False  # da tung thay khuon mat that trong track nay
+        self.face_ts: float = 0.0     # lan cuoi thay khuon mat (time.time())
         self.attendance_done: bool = False  # da diem danh (tranh commit lap)
 
     # -------------------------------------------------------------------
@@ -358,6 +364,8 @@ class MultiObjectTracker:
             trk = self.find_track_for_face(loc)
             if trk is not None:
                 trk.face_location = loc
+                trk.face_seen = True
+                trk.face_ts = now
                 trk.body_box = body_box
                 trk.centroid = _centroid(body_box)
                 trk.last_seen = now
@@ -368,6 +376,8 @@ class MultiObjectTracker:
                     tid = self._register(body_box)
                     t = self.tracks[tid]
                     t.face_location = loc
+                    t.face_seen = True
+                    t.face_ts = now
 
         return self.tracks
 
@@ -429,12 +439,35 @@ class MultiObjectTracker:
     # -------------------------------------------------------------------
     # CAP NHAT TRANG THAI DOC LAP CUA 1 TRACK
     # -------------------------------------------------------------------
+    SWITCH_CONFIRM = 3   # Track da co danh tinh: can 3 lan lien tiep nhan ra NGUOI KHAC moi doi ten
+    FIRST_CONFIRM = 3    # Track chua co danh tinh: can 3 lan lien tiep nhan ra CUNG 1 nguoi moi gan ten
+
     @staticmethod
     def link_face(track: TrackState, student_id: Optional[str],
-                  name: Optional[str], location) -> None:
+                  name: Optional[str], location, status: Optional[str] = None) -> None:
         """Gan ket qua nhan dien khuon mat vao track (theo toa do bbox)."""
         track.face_location = location
+        track.face_seen = True
+        track.face_ts = time.time()
+        if status == "uncertain":
+            # Chua du chac: giu nguyen danh tinh hien co, khong gan "nguoi la"
+            track.status_time = time.time()
+            return
         if student_id:
+            cur = track.student_id if track.face_matched else None
+            if cur != student_id:
+                # Chong nhay ten / gan nham: 1 khung hinh nhan nham (mat nho o xa) KHONG duoc gan ten cho track.
+                # [fix] Truoc day track CHUA co ten duoc gan ngay tu 1 khung -> khung nguoi la mang ten
+                # "Dong Ngoc Quy" va vi pham dong phuc bi gui len web duoi ten do. Nay ca lan gan dau tien
+                # cung can FIRST_CONFIRM lan lien tiep cung 1 nguoi.
+                need = MultiObjectTracker.SWITCH_CONFIRM if cur else MultiObjectTracker.FIRST_CONFIRM
+                pend = getattr(track, "_switch_sid", None)
+                cnt = getattr(track, "_switch_cnt", 0) + 1 if pend == student_id else 1
+                track._switch_sid, track._switch_cnt = student_id, cnt
+                if cnt < need:
+                    track.status_time = time.time()
+                    return
+            track._switch_sid, track._switch_cnt = None, 0
             track.student_id = student_id
             track.name = name
             track.face_matched = True

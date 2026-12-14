@@ -3,6 +3,14 @@
  */
 import { api } from './api';
 
+const API_BASE = import.meta.env.VITE_API_URL || '';
+
+function clearSessionTokens() {
+  localStorage.removeItem('stem_auth_token');
+  localStorage.removeItem('stem_refresh_token');
+  localStorage.removeItem('stem_school_id');
+}
+
 export const authService = {
   login: (school_id, username_or_phone, password) =>
     api.post('/api/v1/auth/login', { school_id, username_or_phone, password }),
@@ -35,11 +43,27 @@ export const authService = {
       school_id,
     }),
 
-  logout: () => {
-    localStorage.removeItem('stem_auth_token');
-    localStorage.removeItem('stem_refresh_token');
-    localStorage.removeItem('stem_school_id');
-    window.location.href = '/';
+  clearSession: clearSessionTokens,
+
+  logout: async ({ redirect = true } = {}) => {
+    const token = localStorage.getItem('stem_auth_token');
+    try {
+      await fetch(`${API_BASE}/api/v1/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        keepalive: true,
+      });
+    } catch {
+      // Best-effort revoke; always clear local session
+    } finally {
+      clearSessionTokens();
+      if (redirect && window.location.pathname !== '/') {
+        window.location.href = '/';
+      }
+    }
   },
 };
 

@@ -52,6 +52,7 @@ Cach chay:
     python main.py
 """
 
+import re
 import cv2
 cv2.setNumThreads(2)
 from pyzbar import pyzbar
@@ -102,13 +103,27 @@ from config import (
     ATTENDANCE_MODE, ANTI_SPOOF_ENABLE, STRANGER_ALERT_ENABLE,
     FACE_CONFIRM_FRAMES,
 )
+try:
+    from config import REQUIRE_LIVENESS_FOR_ATTENDANCE
+except ImportError:
+    REQUIRE_LIVENESS_FOR_ATTENDANCE = False
+try:
+    from config import REPEAT_SAME_DIRECTION_S, MIN_TOGGLE_DIRECTION_S
+except ImportError:
+    REPEAT_SAME_DIRECTION_S, MIN_TOGGLE_DIRECTION_S = 600, 60
+try:
+    from config import FRAME_MAX_WIDTH, SKIP_RECOG_FOR_DONE_TRACKS
+except ImportError:
+    FRAME_MAX_WIDTH, SKIP_RECOG_FOR_DONE_TRACKS = 1920, True
 from utils import (
     load_students, find_student,
     beep_success, beep_error,
     draw_overlay, draw_banner, draw_clock, draw_stats,
     print_log, NetworkChecker, FPSCounter
 )
-from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker
+from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker, open_video_capture
+from stranger_filter import StrangerGate
+from face_voter import FaceVoter
 
 FACE_LIB_OK = True  # v5.0 su dung OpenCV DNN YuNet + SFace tich hop san trong OpenCV
 
@@ -178,6 +193,55 @@ _stream_frame_bytes: bytes = b""
 _stream_interval    = 1.0 / max(STREAM_FPS, 1)
 
 
+class _BgJob:
+    """[nhieu khuon mat] Chay 1 viec nang (do than nguoi HOG, kiem tra dong phuc + YOLO-Pose) o LUONG NEN.
+    Truoc day cac viec nay chay ngay trong vong lap chinh (0.4s + 0.6s/nguoi) -> khong gui duoc khung moi
+    cho bo nhan dien khuon mat -> 2 nguoi trong khung thi nguoi thu 2 khong du phieu.
+    Moi luc chi 1 viec; viec moi bi bo qua neu viec truoc chua xong (khong don hang doi)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._lock = threading.Lock()
+        self._busy = False
+        self._result = None
+        self._has_result = False
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def submit(self, fn, *args) -> bool:
+        with self._lock:
+            if self._busy:
+                return False
+            self._busy = True
+
+        def _run():
+            try:
+                out = fn(*args)
+            except Exception as ex:   # khong de luong nen chet im lang
+                out = None
+                print(f"[{self.name}] Loi luong nen: {ex}")
+            with self._lock:
+                self._result, self._has_result, self._busy = out, out is not None, False
+
+        threading.Thread(target=_run, daemon=True, name=self.name).start()
+        return True
+
+    def take(self):
+        with self._lock:
+            if not self._has_result:
+                return None
+            out, self._result, self._has_result = self._result, None, False
+            return out
+
+
+def _mask_src(src) -> str:
+    """An mat khau trong link RTSP truoc khi ve len hinh (hinh nay duoc phat len Dashboard / Internet)."""
+    import re as _re
+    return _re.sub(r"(://[^:/@]+:)[^@]+@", r"\1***@", str(src))
+
+
 def create_standby_frame(title: str, subtitle: str, detail: str = "", status: str = "CONNECTING") -> np.ndarray:
     """Tao frame anh 1280x720 de phat live stream ngay ca khi camera dang khoi dong hoac mat tin hieu."""
     h, w = 720, 1280
@@ -229,13 +293,19 @@ def create_standby_frame(title: str, subtitle: str, detail: str = "", status: st
 
 
 _stream_frame_seq   = 0
+_stream_last_push   = 0.0
 
 
 def _push_stream_frame(frame_bgr):
-    """Goi sau khi ve xong overlay — encode JPEG va luu vao buffer chia se."""
-    global _stream_frame_bytes, _stream_frame_seq
+    """Goi sau khi ve xong overlay — encode JPEG va luu vao buffer chia se (throttle theo STREAM_FPS)."""
+    global _stream_frame_bytes, _stream_frame_seq, _stream_last_push
     if not STREAM_ENABLE or frame_bgr is None:
         return
+    now_push = time.time()
+    min_interval = 1.0 / max(1, int(STREAM_FPS))
+    if _stream_frame_seq > 0 and (now_push - _stream_last_push) < min_interval:
+        return
+    _stream_last_push = now_push
     # Thu nho ve toi da 480px chieu ngang (480x270 16:9 hoac 480x360 4:3), giam 65% bang thong ma van rat ro net tren web
     h, w = frame_bgr.shape[:2]
     target_w = 480
@@ -367,6 +437,123 @@ class _MJPEGHandler(BaseHTTPRequestHandler):
                 last_sent_seq = seq
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+
+
+def _safe_print(msg: str):
+    """In log khong bao gio lam chet luong (console Windows cp1252 khong in duoc ky tu dac biet)."""
+    try:
+        print(msg)
+    except Exception:
+        try:
+            print(msg.encode("ascii", "replace").decode("ascii"))
+        except Exception:
+            pass
+
+
+class _RemoteFramePusher(threading.Thread):
+    """
+    Tram o truong (che do remote): chu dong POST khung JPEG moi nhat len may chu
+    (/api/v1/s/{school}/cameras/{cam}/frame) qua ket noi ra ngoai -> di duoc Cloudflare Tunnel.
+    May chu tra ve want_fps: ~8 FPS khi co nguoi xem, 1 FPS khi khong ai xem.
+    Secret gui qua header X-Camera-Secret, khong bao gio in ra log.
+    """
+
+    MIN_FPS, MAX_FPS = 0.5, 15.0
+
+    def __init__(self, server_url: str, school_id: int, camera_id: int, secret_key: str):
+        super().__init__(daemon=True, name="RemoteFramePusher")
+        import urllib.parse
+        parts = urllib.parse.urlsplit(server_url.rstrip("/"))
+        self._https = parts.scheme == "https"
+        self._host = parts.hostname or "localhost"
+        self._port = parts.port
+        self._path = f"{parts.path}/api/v1/s/{int(school_id)}/cameras/{int(camera_id)}/frame"
+        self._display = f"{parts.scheme}://{self._host}{(":" + str(self._port)) if self._port else ""}{self._path}"
+        self._secret = secret_key
+        self._conn = None
+
+    def _connect(self):
+        import http.client
+        cls = http.client.HTTPSConnection if self._https else http.client.HTTPConnection
+        self._conn = cls(self._host, self._port, timeout=8)
+
+    def _close(self):
+        try:
+            if self._conn is not None:
+                self._conn.close()
+        except Exception:
+            pass
+        self._conn = None
+
+    def _post(self, data: bytes):
+        if self._conn is None:
+            self._connect()
+        self._conn.request("POST", self._path, body=data, headers={
+            "Content-Type": "image/jpeg",
+            "X-Camera-Secret": self._secret,
+            "User-Agent": "EdusamsEdge/1.0",
+            "Connection": "keep-alive",
+        })
+        resp = self._conn.getresponse()
+        raw = resp.read()
+        return resp.status, raw
+
+    def run(self):
+        _safe_print(f"[REMOTE VIEW] Day hinh truc tiep len may chu: {self._display}")
+        fps = 1.0
+        last_seq = -1
+        backoff = 2.0
+        online = None
+        while True:
+            with _stream_condition:
+                _stream_condition.wait_for(lambda: _stream_frame_seq != last_seq, timeout=5)
+                seq, data = _stream_frame_seq, _stream_frame_bytes
+            if seq == last_seq or not data:
+                continue
+            last_seq = seq
+            t0 = time.time()
+            try:
+                status, raw = self._post(data)
+                if status == 200:
+                    try:
+                        fps = float(json.loads(raw or b"{}").get("want_fps", fps))
+                    except Exception:
+                        pass
+                    fps = max(self.MIN_FPS, min(self.MAX_FPS, fps))
+                    backoff = 2.0
+                    if online is not True:
+                        _safe_print("[REMOTE VIEW] OK - May chu da nhan hinh truc tiep.")
+                        online = True
+                elif status in (401, 403, 404):
+                    _safe_print(f"[REMOTE VIEW] LOI - May chu tu choi (HTTP {status}) - kiem tra ma tram/secret. Thu lai sau 60s.")
+                    online = False
+                    self._close()
+                    time.sleep(60)
+                    continue
+                else:
+                    raise RuntimeError(f"HTTP {status}")
+            except Exception as e:
+                self._close()
+                if online is not False:
+                    _safe_print(f"[REMOTE VIEW] CANH BAO - Khong day duoc hinh ({type(e).__name__}: {e}). Thu lai sau {int(backoff)}s...")
+                    online = False
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
+                continue
+            delay = (1.0 / fps) - (time.time() - t0)
+            if delay > 0:
+                time.sleep(delay)
+
+
+def _start_remote_frame_pusher(server_url, school_id, camera_id, secret_key):
+    if not STREAM_ENABLE:
+        return None
+    if not (server_url and school_id and camera_id and secret_key):
+        _safe_print("[REMOTE VIEW] CANH BAO - Thieu server/school/cam-id/secret -> khong the day hinh len may chu.")
+        return None
+    pusher = _RemoteFramePusher(server_url, school_id, camera_id, secret_key)
+    pusher.start()
+    return pusher
 
 
 def _start_stream_server(port=None):
@@ -526,10 +713,32 @@ def load_today_log(sheet_log) -> dict:
     return count_map
 
 
+CAMERA_DIRECTION = None   # "IN" | "OUT" | "BIDIRECTIONAL" (None = cu: dao VAO/RA theo so lan)
+
+
+def set_camera_direction(value) -> None:
+    global CAMERA_DIRECTION
+    v = str(value or "").strip().upper()
+    CAMERA_DIRECTION = v if v in ("IN", "OUT", "BIDIRECTIONAL") else None
+
+
 def get_status_cache(count_map: dict, student_id: str) -> str:
+    # Camera 1 chieu: luon dung huong cua camera (cong vao khong bao gio ghi "RA")
+    if CAMERA_DIRECTION == "IN":
+        return "Vao"
+    if CAMERA_DIRECTION == "OUT":
+        return "Ra"
     if not student_id:
         return "Vao"
     return "Ra" if count_map.get(str(student_id).strip(), 0) % 2 == 1 else "Vao"
+
+
+def face_attendance_gap_ok(last_ts: float, now: float) -> bool:
+    """Du thoi gian de ghi diem danh khuon mat lan nua cho cung 1 HS chua."""
+    if not last_ts:
+        return True
+    gap = REPEAT_SAME_DIRECTION_S if CAMERA_DIRECTION in ("IN", "OUT") else MIN_TOGGLE_DIRECTION_S
+    return (now - last_ts) >= max(gap, COOLDOWN_SECONDS)
 
 get_status = get_status_cache
 
@@ -685,6 +894,10 @@ def capture_attendance_frame(frame, student_id: str, student_name: str, directio
         print(f"[CAM SNAPSHOT] Lỗi chụp ảnh camera điểm danh: {e}")
     return None
 
+# Diem nhan dien + loai diem danh cua luot diem danh chinh thuc gan nhat (de vi pham gui sau KHONG ghi de bang so gia)
+_LAST_ATT_INFO = {}
+
+
 def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None) -> bool:
     if not batch:
         return True
@@ -707,9 +920,19 @@ def flush_qr_batch(sheet_log, conn, batch: list, proof_image_base64: str = None)
                             uni_status = u_raw
                     if len(r) >= 7 and r[6]:
                         vio_reason = str(r[6]).strip()
+                    # [fix] Gui DIEM NHAN DIEN THAT (truoc day luon 0.95 -> web hien "99% Match" cho moi luot)
+                    # va dung loai diem danh: dong khuon mat co cot 5 dang "FACE_AI (72%)", dong QR khong co.
+                    check_type, conf_score = "QR_SCAN", 1.0
+                    if len(r) >= 5 and r[4]:
+                        m_conf = re.search(r"(FACE_AI\w*)\s*\((\d+)%\)", str(r[4]))
+                        if m_conf:
+                            check_type, conf_score = "FACE_AI", int(m_conf.group(2)) / 100.0
+                    _LAST_ATT_INFO[student_code] = (check_type, conf_score)
                     bridge.sync_attendance(
                         student_code=student_code,
                         status="ON_TIME",
+                        check_type=check_type,
+                        confidence_score=conf_score,
                         uniform_status=uni_status,
                         direction=direction_str,
                         proof_image_base64=proof_image_base64,
@@ -737,7 +960,11 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
     ts       = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
     filename = os.path.basename(photo_path) if photo_path else f"vio_{int(time.time()*1000)}.jpg"
     row = [ts, student_id, student_name, reason, filename, photo_path or ""]
-    if SERVER_BRIDGE_OK:
+    # [fix] Vi pham cua nguoi CHUA XAC DINH (TRACKn / UNKNOWN) khong gui len web: may chu se coi
+    # la mot luot "diem danh"/canh bao nguoi la. Van luu cuc bo de giam thi xem lai.
+    sid_up = str(student_id or "").strip().upper()
+    sync_to_server = not (sid_up.startswith("TRACK") or sid_up in ("", "UNKNOWN"))
+    if SERVER_BRIDGE_OK and sync_to_server:
         try:
             bridge = get_server_bridge()
             is_spoof = any(k in reason.lower() for k in ("gia mao", "spoof", "moiré", "screen", "bóng kính", "2d", "phang"))
@@ -751,8 +978,11 @@ def log_violation(sheet_vio, conn, student_id, student_name, photo_path, reason=
                         b64_img = base64.b64encode(f.read()).decode('utf-8')
                 except Exception:
                     pass
+            _ct, _cf = _LAST_ATT_INFO.get(str(student_id).strip(), ("FACE_AI", 0.0))
             bridge.sync_attendance(
                 student_code=str(student_id).strip(),
+                check_type=_ct,
+                confidence_score=_cf,
                 status=v_status,
                 uniform_status=v_stat,
                 spoof_status=v_spoof,
@@ -893,13 +1123,20 @@ def run(args=None):
         parser.add_argument("--secret", "--secret_key", "--secret-key", dest="secret", type=str, default=None, help="Camera Station Secret Key")
         parser.add_argument("--server", "--api_url", "--api-url", dest="server", type=str, default=None, help="Backend Server URL (e.g. http://localhost:8000)")
         parser.add_argument("--port", "--stream-port", dest="port", type=int, default=None, help="HTTP MJPEG Preview stream port")
+        parser.add_argument("--push-frames", dest="push_frames", action="store_true", default=False,
+                            help="Tram o xa: day khung hinh truc tiep len may chu de xem tren Dashboard")
         parser.add_argument("--auto-reconnect", action="store_true", default=True, help="Auto reconnect when camera connection drops")
         parser.add_argument("--headless", action="store_true", help="Run in headless mode without GUI window")
         parser.add_argument("--uniform", dest="uniform", action="store_true", default=None, help="Force enable uniform checking")
         parser.add_argument("--no-uniform", dest="uniform", action="store_false", help="Force disable uniform checking")
         parser.add_argument("--occlusion-check", dest="occlusion_check", action="store_true", default=None, help="Force enable camera occlusion/tamper checking")
         parser.add_argument("--no-occlusion-check", dest="occlusion_check", action="store_false", help="Force disable camera occlusion/tamper checking")
+        parser.add_argument("--direction", type=str, default=None, help="Huong camera: IN (cong vao), OUT (cong ra), BIDIRECTIONAL")
         args, _ = parser.parse_known_args(sanitized_argv)
+
+    set_camera_direction(getattr(args, "direction", None))
+    if CAMERA_DIRECTION:
+        print(f"[EDGE CAMERA] Huong camera: {CAMERA_DIRECTION}")
 
     # Tự động nạp hoặc bổ sung secret_key / cam_id từ DB cục bộ nếu thiếu
     _db_stem_cand = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "data", "stem_platform.db")
@@ -1079,11 +1316,13 @@ def run(args=None):
     fps_counter = FPSCounter()
     active_stream_port = getattr(args, "port", None) or STREAM_PORT
     _start_stream_server(active_stream_port)
+    if getattr(args, "push_frames", False):
+        _start_remote_frame_pusher(getattr(args, "server", None), args.school, args.cam_id, args.secret)
 
     # Day ngay frame cho ban dau de trinh duyet va backend nhan ngay luong
     init_cam_label = f"Tram #{args.cam_id}" if getattr(args, "cam_id", None) else "Tram Camera AI"
     init_frame = create_standby_frame(
-        title=f"{init_cam_label}: {cam_source}",
+        title=f"{init_cam_label}: {_mask_src(cam_source)}",
         subtitle="Dang khoi tao ket noi camera va engine AI YuNet + SFace...",
         detail=f"Port stream: {active_stream_port} | Server: {getattr(args, 'server', 'http://localhost:8000')}",
         status="CONNECTING"
@@ -1091,27 +1330,51 @@ def run(args=None):
     _push_stream_frame(init_frame)
 
     # Mo camera (Webcam hoac luong RTSP IP)
-    if isinstance(cam_source, str) and not str(cam_source).isdigit():
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-            "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|"
-            "probesize;32768|analyzeduration;100000|stimeout;4000000"
-        )
+    def _on_camera_ip_changed(new_url):
+        """Camera doi IP (router cap lai) -> luu URL moi vao CSDL de Dashboard / go2rtc dung theo."""
+        nonlocal cam_source
+        old_url = cam_source
+        cam_source = new_url
+        if not getattr(args, "cam_id", None):
+            return
+        _conf_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "cameras.json")
+        try:
+            with open(_conf_json, "r", encoding="utf-8") as _f:
+                _conf = json.load(_f)
+        except Exception:
+            _conf = {}
+        if _conf.get("mode") == "remote" or not os.path.isfile(_db_stem_cand):
+            # Tram o truong: khong co CSDL may chu -> luu IP moi vao cameras.json
+            for _cam in _conf.get("cameras", []):
+                if int(_cam.get("id", -1)) == int(args.cam_id):
+                    _cam["stream_url"] = new_url
+            if _conf.get("cameras"):
+                with open(_conf_json, "w", encoding="utf-8") as _f:
+                    json.dump(_conf, _f, ensure_ascii=False, indent=2)
+                print(f"[CAMERA] Da luu IP moi cua Tram #{args.cam_id} vao cameras.json.")
+            return
+        import sqlite3
+        _c = sqlite3.connect(_db_stem_cand, timeout=5)
+        try:
+            _c.execute(
+                "UPDATE camera_stations SET stream_url=? WHERE id=? AND stream_url=?",
+                (new_url, int(args.cam_id), old_url),
+            )
+            _c.commit()
+            print(f"[CAMERA] Da cap nhat IP moi cua Tram #{args.cam_id} vao CSDL.")
+        finally:
+            _c.close()
 
+    cam_w = max(1280, int(FRAME_MAX_WIDTH))
+    cam_h = max(720, int(round(cam_w * 9.0 / 16.0)))
     if ASYNC_CAMERA_ENABLE:
-        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source}")
-        cap = ThreadedCamera(cam_source, width=1280, height=720)
+        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source} (max {cam_w}x{cam_h})")
+        cap = ThreadedCamera(cam_source, width=cam_w, height=cam_h,
+                             on_source_changed=_on_camera_ip_changed)
     else:
-        if isinstance(cam_source, int) and sys.platform.startswith("win"):
-            cap = cv2.VideoCapture(cam_source, cv2.CAP_DSHOW)
-        else:
-            cap = cv2.VideoCapture(cam_source)
+        cap = open_video_capture(cam_source, cam_w, cam_h)
         if not cap.isOpened():
-            print(f"[!!] Khong mo duoc camera (source={cam_source}).")
-            sys.exit(1)
-        if isinstance(cam_source, int):
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
+            print(f"[!!] Khong mo duoc camera (source={cam_source}), se tu thu ket noi lai.")
 
     # Cau hinh cua so hien thi chiem 3/4 man hinh va can giua (neu khong chay headless)
     cam_label = f"#{args.cam_id}" if getattr(args, "cam_id", None) else ""
@@ -1162,7 +1425,12 @@ def run(args=None):
     last_results    = {}
     last_face_attendance = {}
     face_consec_counts   = {}
-    stranger_persist_frames = 0
+    _perf_t0, _perf_loops, _perf_ai, _perf_ok, _perf_unc = time.time(), 0, 0, 0, 0
+    live_wait_log: dict = {}   # Lan cuoi ghi log 'cho xac nhan mat that' theo ma HS
+    face_voter      = FaceVoter()   # Gom bang chung nhieu khung hinh truoc khi diem danh (cham ma chac)
+    mot_det_job     = _BgJob("MOT-HOG")      # [nhieu khuon mat] Do than nguoi o luong nen
+    uniform_job     = _BgJob("UNIFORM")      # [nhieu khuon mat] Cham trang phuc (YOLO-Pose) o luong nen
+    stranger_gate   = StrangerGate()  # Loc bao dong gia "nguoi la" (vat the nen, tai nghe, ghe...)
     fast_locations  = []
     face_results    = []
     cached_display_results = []
@@ -1234,7 +1502,7 @@ def run(args=None):
     if OCCLUSION_LIB_OK and is_occlusion_enabled:
         def _on_camera_occlusion(pct, proof_b64):
             cam_label = getattr(args, "cam_id", None) or 1
-            print(f"\n[CAMERA OCCLUSION] 🚨 PHÁT HIỆN CAMERA #{cam_label} BỊ CHE KHUẤT {pct}% (>= 60%)!")
+            print(f"\n[CAMERA OCCLUSION] 🚨 PHÁT HIỆN CAMERA #{cam_label} BỊ CHE KHUẤT {pct}% (>= 75%, liên tục >= 5s)!")
             print(f"                   Đang gửi thông báo khẩn cấp cho Giám Thị & Ban Giám Hiệu...")
             if bridge:
                 bridge.send_camera_occlusion_alert(
@@ -1242,15 +1510,18 @@ def run(args=None):
                     occlusion_percent=pct,
                     proof_image_base64=proof_b64
                 )
+        # Nguong 75%: tuong trang/tron it chi tiet da bi cham toi ~60%; che ong kinh that thuong >= 90%.
         occlusion_detector = CameraOcclusionDetector(
-            threshold_percent=60.0,
+            threshold_percent=75.0,
             min_consecutive_frames=10,
             cooldown_seconds=45.0,
-            on_alert_callback=_on_camera_occlusion
+            on_alert_callback=_on_camera_occlusion,
+            min_duration_s=5.0
         )
-        print(f"[EDGE CAMERA] 🛡️ Đã KÍCH HOẠT tính năng Tamper Detection (Phát hiện che khuất ống kính >= 60%).")
+        print(f"[EDGE CAMERA] 🛡️ Đã KÍCH HOẠT tính năng Tamper Detection (Phát hiện che khuất ống kính >= 75%, liên tục >= 5s).")
     else:
         print(f"[EDGE CAMERA] ⚠️ Tính năng phát hiện che khuất camera ĐANG TẮT cho trạm này.")
+    _occ_last_fid = None
 
     while True:
         ret, frame = cap.read()
@@ -1260,9 +1531,16 @@ def run(args=None):
             if cam_fail_count % 3 == 0:
                 err_cam_label = f"Tram #{args.cam_id}" if getattr(args, "cam_id", None) else "Tram Camera AI"
                 reconnect_attempt = (cam_fail_count // 25) + 1
+                _cam_err = getattr(cap, "last_error", "")
+                if _cam_err == "AUTH":
+                    _err_sub = "SAI MAT KHAU RTSP - sua mat khau camera tren Dashboard (ma xac minh tren nhan)"
+                elif _cam_err == "PATH":
+                    _err_sub = "SAI DUONG DAN LUONG RTSP - kiem tra lai link camera tren Dashboard"
+                else:
+                    _err_sub = "Dang cho ket noi luong RTSP hoac chua mo cong RTSP 554 tren camera"
                 err_frame = create_standby_frame(
-                    title=f"{err_cam_label}: {cam_source}",
-                    subtitle="Dang cho ket noi luong RTSP hoac chua mo cong RTSP 554 tren camera",
+                    title=f"{err_cam_label}: {_mask_src(cam_source)}",
+                    subtitle=_err_sub,
                     detail=f"Tu dong ket noi lai sau moi 3 giay... (Lan thu #{reconnect_attempt})",
                     status="OFFLINE"
                 )
@@ -1275,14 +1553,7 @@ def run(args=None):
                     except Exception:
                         pass
                     time.sleep(2.0)
-                    if isinstance(cam_source, int) and sys.platform.startswith("win"):
-                        cap = cv2.VideoCapture(cam_source, cv2.CAP_DSHOW)
-                    else:
-                        cap = cv2.VideoCapture(cam_source)
-                    if isinstance(cam_source, int):
-                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-                        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    cap = open_video_capture(cam_source, cam_w, cam_h)
                     cam_fail_count = 0
                     continue
                 else:
@@ -1295,14 +1566,29 @@ def run(args=None):
         now        = time.time()
         frame_count += 1
 
-        # Kiểm tra camera bị che khuất (>= 60%) định kỳ mỗi 3 frame
+        # Kiểm tra camera bị che khuất định kỳ mỗi 3 frame
+        # [fix] Chi dung khung MOI THAT (khong phai khung cu lap lai khi luong bi dung) va bo qua
+        # 10s ngay sau khi mat tin hieu (khung xam hong do loi giai ma) -> chong bao dong gia.
         if occlusion_detector is not None and frame_count % 3 == 0:
-            is_cam_occluded, occ_pct, occ_alert = occlusion_detector.update(frame)
-            if is_cam_occluded:
+            _fid = getattr(cap, "frame_id", None)
+            _fresh = _fid is None or _fid != _occ_last_fid
+            _after_loss = now - getattr(cap, "last_lost_ts", 0.0) < 10.0
+            if _fresh and not _after_loss:
+                _occ_last_fid = _fid
+                occlusion_detector.update(frame)
+            if occlusion_detector.is_occluded:
                 frame = occlusion_detector.draw_hud(frame)
 
         # [FIX #3] Fallback mac dinh: dung frame hien tai neu worker chua tra ket qua
         recognition_frame = frame
+
+        _perf_loops += 1
+        if now - _perf_t0 >= 30.0:
+            _dt = now - _perf_t0
+            if _perf_ok or _perf_unc:
+                print(f"  [PERF] 30s: vong lap {_perf_loops/_dt:.1f} fps | AI {_perf_ai/_dt:.1f} kq/s | "
+                      f"mat ok {_perf_ok}, mat chua chac (uncertain) {_perf_unc}")
+            _perf_t0, _perf_loops, _perf_ai, _perf_ok, _perf_unc = now, 0, 0, 0, 0
 
         if frame_count % 300 == 0:
             cutoff       = now - 600
@@ -1340,18 +1626,26 @@ def run(args=None):
         # cua tat ca nguoi trong khung hinh, roi cap nhat tracker de duy tri
         # track_id on dinh cho tung nguoi (phuc vu Spatial Fusion o Buoc 1/2/2C).
         mot_step = MOT_DETECT_INTERVAL if not (isinstance(cam_source, str) and not str(cam_source).isdigit()) else max(MOT_DETECT_INTERVAL, 12)
-        if mot_enabled and frame_count % mot_step == 0:
-            try:
-                mot_detections = mot_person_det.detect(frame)
-                mot_tracker.update([d["body_box"] for d in mot_detections])
-            except Exception as e:
-                print(f"[MOT] Loi cap nhat tracker: {e}")
+        if mot_enabled:
+            # [nhieu khuon mat] HOG (~0.4s) chay o luong nen; vong lap chinh chi lay ket qua khi xong.
+            if frame_count % mot_step == 0 and not mot_det_job.busy:
+                mot_det_job.submit(mot_person_det.detect, frame.copy())
+            mot_detections = mot_det_job.take()
+            if mot_detections is not None:
+                try:
+                    # [fix] "full_frame" = KHONG thay ai (detector tra ve ca khung hinh lam box gia).
+                    # Khong duoc tao track tu box nay, neu khong tuong trong se thanh "Nguoi #N"
+                    # va bi cham trang phuc sai.
+                    mot_tracker.update([d["body_box"] for d in mot_detections
+                                        if d.get("source") != "full_frame"])
+                except Exception as e:
+                    print(f"[MOT] Loi cap nhat tracker: {e}")
 
         # =====================================================================
         # BUOC 1: QUET QR CODE
         # =====================================================================
-        # Toi uu hoa: Quet tren anh xam thu nho moi 3 frame de tiet kiem CPU (nhanh gap 10x ma van rat nhay)
-        if frame_count % 3 == 0:
+        # Toi uu hoa: Bo qua hoan toan pyzbar khi chi dung FACE_ONLY; neu co QR thi quet moi 3 frame tren anh thu nho
+        if ATTENDANCE_MODE != "FACE_ONLY" and frame_count % 3 == 0:
             qr_small_gray = cv2.cvtColor(cv2.resize(frame, (640, 360)), cv2.COLOR_BGR2GRAY)
             if pyzbar.decode(qr_small_gray):
                 decoded = pyzbar.decode(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
@@ -1410,18 +1704,35 @@ def run(args=None):
         # =====================================================================
         # BUOC 2: PHAT HIEN & NHAN DIEN KHUON MAT (YuNet + SFace v5.0)
         # =====================================================================
+        done_skip_faces = None
+        if SKIP_RECOG_FOR_DONE_TRACKS and mot_enabled and mot_tracker is not None:
+            done_skip_faces = [
+                {
+                    "location": trk.face_location,
+                    "student_id": trk.student_id,
+                    "name": trk.name or trk.student_id,
+                }
+                for trk in mot_tracker.tracks.values()
+                if (trk.attendance_done and trk.student_id
+                    and trk.face_location is not None
+                    and (now - trk.last_seen) <= 0.8)
+            ] or None
+
         if face_paused:
             fast_locations = []
             face_results   = []
             cached_display_results = []
             cached_display_locs    = []
         elif face_worker is not None:
-            face_worker.submit_frame(frame)
+            face_worker.submit_frame(frame, skip_faces=done_skip_faces)
             raw_fast_locs, raw_face_results, ai_latency = face_worker.get_results()
 
             current_result_frame_id = face_worker.result_frame_id
             is_new_ai_result = (current_result_frame_id != last_consumed_frame_id)
             if is_new_ai_result:
+                _perf_ai += 1
+                _perf_ok += sum(1 for _r in raw_face_results if _r.get("status") == "ok")
+                _perf_unc += sum(1 for _r in raw_face_results if _r.get("status") == "uncertain")
                 last_consumed_frame_id = current_result_frame_id
                 last_ai_result_time    = now
                 rec_f = face_worker.get_recognition_frame()
@@ -1444,7 +1755,7 @@ def run(args=None):
         else:
             fast_locations = face_eng.detect_locations(frame)
             if frame_count % FACE_SKIP_FRAMES == 0:
-                face_results = face_eng.recognize(frame)
+                face_results = face_eng.recognize(frame, skip_faces=done_skip_faces)
                 cached_display_results = list(face_results)
                 cached_display_locs    = list(fast_locations)
                 last_ai_result_time    = now
@@ -1467,7 +1778,7 @@ def run(args=None):
                     if face_track is not None:
                         mot_tracker.link_face(
                             face_track, fr.get("student_id"),
-                            fr.get("name"), fr["location"]
+                            fr.get("name"), fr["location"], fr.get("status")
                         )
 
         if not face_paused and face_results:
@@ -1518,12 +1829,15 @@ def run(args=None):
                             return False
                 return True
 
-            has_valid_stranger = any(
-                f.get("status") == "stranger" and f.get("student_id") is None and _is_isolated_stranger(f, face_results)
-                for f in face_results
-            )
-            if not has_valid_stranger:
-                stranger_persist_frames = 0
+            # Chi bao dong khi ung vien nguoi la qua duoc bo loc chat luong + chuyen dong (xem stranger_filter.py)
+            stranger_alert_fr = None
+            if STRANGER_ALERT_ENABLE:
+                stranger_cands = [
+                    f for f in face_results
+                    if f.get("status") == "stranger" and f.get("student_id") is None
+                    and _is_isolated_stranger(f, face_results)
+                ]
+                stranger_alert_fr = stranger_gate.update(stranger_cands, recognition_frame.shape[1], now)
 
             # ----------------------------------------------------------------
             # [FIX #1] Reset face_consec_counts cho cac sid VANG MAT frame nay.
@@ -1539,7 +1853,25 @@ def run(args=None):
                 if sid_key not in detected_sids_this_frame:
                     face_consec_counts[sid_key] = 0
 
+            # Ghi phieu nhan dien cua tung nguoi (theo track MOT / vi tri) vao cua so thoi gian
+            face_voter.gc(now)
+            for fr in face_results:
+                if fr.get("skipped_done"):
+                    continue
+                v_trk = mot_tracker.find_track_for_face(fr["location"]) if (mot_enabled and mot_tracker) else None
+                fr["_vote_key"] = face_voter.key_for(v_trk, fr["location"], now)
+                face_voter.add(fr["_vote_key"],
+                               fr.get("student_id") if fr.get("status") == "ok" else None,
+                               fr.get("confidence", 0.0), now)
+
             ready_to_attend = []
+
+            def _liveness_ok(f_res) -> bool:
+                """Chi diem danh khi bo chong gia mao da xac nhan MAT THAT (khong chi 'chua thay gia')."""
+                if not (REQUIRE_LIVENESS_FOR_ATTENDANCE and ANTI_SPOOF_ENABLE and SPOOF_LIB_OK
+                        and anti_spoof_detector is not None):
+                    return True
+                return f_res.get("_live_state") == "LIVE"
 
             for fr in face_results:
                 sid    = fr["student_id"]
@@ -1549,15 +1881,26 @@ def run(args=None):
                 conf   = fr.get("confidence", 0.0)
                 raw_face = fr.get("raw_face")
 
+                # [crowd-20] Track da diem danh xong -> bo qua chay lai Liveness & Vote de danh CPU cho HS phia sau
+                if fr.get("skipped_done"):
+                    if sid:
+                        recently_scan[sid] = now
+                    continue
+
                 # -------------------------------------------------------------
                 # 0. KIỂM TRA LIVENESS (ANTI-SPOOFING)
                 # -------------------------------------------------------------
-                if SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None and ANTI_SPOOF_ENABLE:
+                # [fix] Mat "uncertain" (cat mep / mo / nho) khong du tin cay de ket luan gia mao,
+                # va cung khong bao gio duoc diem danh -> bo qua de tranh canh bao SPOOF sai.
+                if (SPOOF_LIB_OK and anti_spoof_detector is not None and loc is not None and ANTI_SPOOF_ENABLE
+                        and status != "uncertain"):
                     trk_current = mot_tracker.find_track_for_face(loc) if (mot_enabled and mot_tracker) else None
                     # [TỐI ƯU] Gán track_id theo MOT hoặc theo student_id đã nhận diện, giúp hàng đợi voting ổn định
                     track_id = trk_current.id if trk_current else (f"stu_{sid}" if sid else None)
                     lm_pts = raw_face[4:14] if (raw_face is not None and len(raw_face) >= 14) else None
                     liveness = anti_spoof_detector.check_liveness(recognition_frame, loc, track_id=track_id, landmarks=lm_pts)
+                    fr["_live_state"] = liveness.get("live_state", "LIVE" if liveness.get("is_real") else "SPOOF")
+                    fr["_live_info"] = liveness.get("details", {})
                     if not liveness["is_real"]:
                         trk_spoof = trk_current
                         if trk_spoof:
@@ -1617,7 +1960,12 @@ def run(args=None):
                                 matched_card = card_id
                                 break
 
-                        if matched_card:
+                        if matched_card and not _liveness_ok(fr):
+                            # The khop mat nhung chua xac nhan mat that -> giu the trong hang doi, cho them
+                            banner_msg   = f"{name}: Dang kiem tra mat that..."
+                            banner_color = (0, 165, 255)
+                            banner_end   = now + 0.8
+                        elif matched_card:
                             entry = pending_verify.pop(matched_card)
                             count_map[matched_card] = count_map.get(matched_card, 0) + 1
                             # [FIX #4] Dung recognition_frame voi day du all_faces
@@ -1672,9 +2020,24 @@ def run(args=None):
 
                     # B. Điểm danh sinh trắc học trực tiếp (FaceID Auto Mode) - Gom danh sách đa khuôn mặt
                     elif ATTENDANCE_MODE in ("AUTO", "FACE_ONLY"):
-                        face_consec_counts[sid] = face_consec_counts.get(sid, 0) + 1
-                        if face_consec_counts[sid] >= FACE_CONFIRM_FRAMES:
-                            if (now - last_face_attendance.get(sid, 0)) >= COOLDOWN_SECONDS:
+                        # Chi diem danh khi du bang chung trong FACE_VOTE_WINDOW_S giay (xem face_voter.py)
+                        vote = face_voter.decide(fr.get("_vote_key"), now)
+                        if vote is not None and vote[0] == sid and not _liveness_ok(fr):
+                            # Du phieu nhan dien nhung CHUA xac nhan mat that (chong anh in/anh the) -> cho them
+                            banner_msg   = f"{name}: Dang kiem tra mat that..."
+                            banner_color = (0, 165, 255)
+                            banner_end   = now + 0.8
+                            if now - live_wait_log.get(sid, 0) >= 5.0:
+                                live_wait_log[sid] = now
+                                _li = fr.get("_live_info", {})
+                                print(f"  [LIVENESS] {sid}: cho xac nhan mat that - diem TB {_li.get('live_mean')} "
+                                      f"qua {_li.get('live_frames')} khung, mep giay {_li.get('paper_ratio')}")
+                        elif vote is not None and vote[0] == sid:
+                            if face_attendance_gap_ok(last_face_attendance.get(sid, 0), now):
+                                fr["confidence"] = round(vote[1], 2)   # Diem trung binh nhieu khung hinh
+                                _fs = face_voter.first_seen.get(fr.get("_vote_key"), now)
+                                print(f"  [PERF] {sid}: du phieu sau {now - _fs:.1f}s ({vote[2]} lan nhan dung)")
+                                face_voter.reset(fr.get("_vote_key"))
                                 ready_to_attend.append(fr)
                             else:
                                 # Duy tri hien thi mau xanh da diem danh gan day
@@ -1702,12 +2065,7 @@ def run(args=None):
                 # -------------------------------------------------------------
                 elif status == "stranger" and STRANGER_ALERT_ENABLE:
                     # Kiểm tra khuôn mặt người lạ độc lập (không phải bóng/nhiễu sát học sinh)
-                    if not _is_isolated_stranger(fr, face_results):
-                        continue
-
-                    stranger_persist_frames += 1
-                    # [TỐI ƯU SIÊU TỐC] Giảm từ 8 frame xuống >= 3 frame (~0.25 - 0.35s) để bắt ngay người lạ khi đi qua cổng
-                    if stranger_persist_frames >= 8:
+                    if fr is stranger_alert_fr:
                         key_stranger = f"STRANGER_{int(now/VIOLATION_COOLDOWN)}"
                         if now - vio_cooldown.get(key_stranger, 0) >= VIOLATION_COOLDOWN:
                             vio_cooldown[key_stranger] = now
@@ -1776,7 +2134,7 @@ def run(args=None):
                         trk_u_stat = getattr(commit_track, "uniform_status", None)
                         if trk_u_stat is None:
                             try:
-                                uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box)
+                                uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box, face_box=fr.get("location"))
                                 trk_u_stat = uni_eval.get("status")
                                 if commit_track is not None:
                                     mot_tracker.link_uniform(
@@ -1843,7 +2201,7 @@ def run(args=None):
                             trk_u_stat = getattr(commit_track, "uniform_status", None)
                             if trk_u_stat is None:
                                 try:
-                                    uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box)
+                                    uni_eval = uniform_checker.predict(recognition_frame, body_box=b_box, face_box=fr.get("location"))
                                     trk_u_stat = uni_eval.get("status")
                                     if commit_track is not None:
                                         mot_tracker.link_uniform(
@@ -1969,45 +2327,78 @@ def run(args=None):
         # Tối ưu: Kiểm tra ngay lập tức khi có đối tượng mới xuất hiện chưa rõ trang phục
         has_untested_track = False
         if mot_enabled and mot_tracker is not None:
-            has_untested_track = any(getattr(t, "uniform_status", None) is None for t in mot_tracker.tracks.values())
+            has_untested_track = any(getattr(t, "uniform_status", None) is None
+                                     and now - getattr(t, "face_ts", 0.0) <= 3.0
+                                     for t in mot_tracker.tracks.values())
 
-        if (uniform_enabled and not uniform_paused
+        # [nhieu khuon mat] Lay ket qua cham trang phuc tu luong nen (neu vua xong)
+        _uni_out = uniform_job.take()
+        if _uni_out is not None:
+            track_results, _uni_recog_frame = _uni_out
+            try:
+                for trk_id, uni_result in track_results.items():
+                    last_uniform_result = uni_result
+                    trk = mot_tracker.get_track(trk_id)
+                    if trk:
+                        mot_tracker.link_uniform(
+                            trk, uni_result["status"],
+                            uni_result.get("message", ""),
+                            uni_result.get("label", ""),
+                            uni_result.get("confidence", 0.0)
+                        )
+                    sid_u  = trk.student_id if (trk and trk.student_id) else f"TRACK{trk_id}"
+                    name_u = trk.name if (trk and trk.name) else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
+                    # [fix] Chi gan ten (va gui vi pham len web) khi HS DA DIEM DANH CHINH THUC hom nay
+                    # (qua bo phieu khuon mat + mat that, hoac quet QR). Ten tren track co the chi la nhan
+                    # dien thoang qua -> vi pham bi gui len web nhu 1 luot "diem danh" sai nguoi.
+                    if not sid_u.startswith("TRACK") and count_map.get(sid_u, 0) <= 0:
+                        sid_u  = f"TRACK{trk_id}"
+                        name_u = f"Nguoi #{trk_id} (chua xac nhan danh tinh)"
+                    cooldown_key = sid_u
+
+                    _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk, recog_frame=_uni_recog_frame)
+            except Exception as e:
+                print(f"[UNIFORM] Loi xu ly ket qua: {e}")
+
+        # [fix] 10s dau sau khi mat tin hieu: camera dang tu chinh phoi sang (anh chay trang/toi) ->
+        # mau ao sai lech, khong cham trang phuc.
+        _cam_settling = now - getattr(cap, "last_lost_ts", 0.0) < 10.0
+        if (uniform_enabled and not uniform_paused and not _cam_settling
                 and (has_untested_track or frame_count % min(6, UNIFORM_CHECK_INTERVAL) == 0)):
             try:
                 if mot_enabled and mot_tracker is not None and mot_tracker.count() > 0:
                     # ── [v6] MOT: cham TUNG track dang active, doc lap ──
-                    track_results = uniform_checker.predict_tracks(frame, mot_tracker.tracks, frame_count, UNIFORM_CHECK_INTERVAL)
-                    for trk_id, uni_result in track_results.items():
-                        last_uniform_result = uni_result
-                        trk = mot_tracker.get_track(trk_id)
-                        if trk:
-                            mot_tracker.link_uniform(
-                                trk, uni_result["status"],
-                                uni_result.get("message", ""),
-                                uni_result.get("label", ""),
-                                uni_result.get("confidence", 0.0)
-                            )
-                        sid_u  = trk.student_id if (trk and trk.student_id) else f"TRACK{trk_id}"
-                        name_u = trk.name if (trk and trk.name) else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
-                        cooldown_key = sid_u
-
-                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk, recog_frame=recognition_frame)
-                else:
+                    # [fix] Chi cham trang phuc cho track VUA THAY KHUON MAT that (<= 3s) - nguoi that dang
+                    # dung truoc cam. Track chi co body_box tu HOG (poster/ghe/tuong) hoac track giu ten cu
+                    # sau khi nguoi da di -> bo qua (tranh vi pham + "diem danh" ao gui len web).
+                    face_tracks = {tid: t for tid, t in mot_tracker.tracks.items()
+                                   if now - getattr(t, "face_ts", 0.0) <= 3.0}
+                    # [nhieu khuon mat] Cham trang phuc (YOLO-Pose ~0.6s/nguoi) o LUONG NEN; ket qua xu ly ben duoi.
+                    if face_tracks and not uniform_job.busy:
+                        _uf, _rf = frame.copy(), recognition_frame.copy()
+                        uniform_job.submit(
+                            lambda f=_uf, r=_rf, ft=face_tracks, fc=frame_count:
+                                (uniform_checker.predict_tracks(f, ft, fc, UNIFORM_CHECK_INTERVAL), r))
+                elif not mot_enabled:
                     # ── Fallback: khong co MOT -> cham 1 nguoi dau tien ──
-                    detections = uniform_checker.get_body_boxes(frame)
+                    # [fix] Bo box gia "full_frame" (khong co ai) va chi cham khi co khuon mat that
+                    # nam trong khung nguoi -> tuong/ghe/poster khong bi cham thanh "sai ao".
+                    detections = [d for d in uniform_checker.get_body_boxes(frame)
+                                  if d.get("source") != "full_frame"]
                     body_box   = detections[0]["body_box"] if detections else None
-                    uni_result = uniform_checker.predict(frame, body_box=body_box)
-                    last_uniform_result = uni_result
-
                     recent_faces = [f for f in recent_faces if now - f["ts"] <= IDENTITY_TIMEOUT]
                     matched = next(
-                        (f for f in recent_faces if _face_center_in_box(f["location"], body_box)),
+                        (f for f in recent_faces if body_box and _face_center_in_box(f["location"], body_box)),
                         None
-                    )
-                    sid_u  = matched["sid"]  if matched else "UNKNOWN"
-                    name_u = matched["name"] if matched else "Chua xac dinh danh tinh"
-
-                    _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None, recog_frame=recognition_frame)
+                    ) if body_box else None
+                    if matched is not None:
+                        uni_result = uniform_checker.predict(frame, body_box=body_box, face_box=matched["location"])
+                        last_uniform_result = uni_result
+                        sid_u  = matched["sid"]
+                        name_u = matched["name"]
+                        if count_map.get(sid_u, 0) <= 0:   # [fix] chua diem danh chinh thuc -> khong gan ten
+                            sid_u, name_u = "TRACK0", "Nguoi chua xac nhan danh tinh"
+                        _handle_uniform_result(uni_result, sid_u, name_u, sid_u, track_obj=None, recog_frame=recognition_frame)
             except Exception as e:
                 print(f"[UNIFORM] Loi khi kiem tra: {e}")
 

@@ -66,19 +66,39 @@ async def get_posts(
     category: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    current: Optional[dict] = Depends(get_current_user_optional)
+    current: dict = Depends(get_current_user)
 ):
     """
-    Retrieve posts:
+    Retrieve posts (requires authentication and strict school/class tenant scope):
     - If class_id is given: returns discussions for that specific class.
     - If class_id is omitted: returns school-wide announcements.
     """
-    user_id = current.get("user_id") if current else None
-    user_school_id = current.get("school_id") if current else None
-    effective_school_id = school_id or user_school_id
+    user_id = current.get("user_id") or current.get("id")
+    role = current.get("role", "")
+    is_super = role in ("ADMIN", "PLATFORM_ADMIN")
+    user_school_id = current.get("school_id")
+
+    if school_id is not None and not is_super and school_id != user_school_id:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền xem bảng tin của trường khác.")
+
+    effective_school_id = school_id if (is_super and school_id is not None) else user_school_id
 
     conn = get_db()
     try:
+        if class_id is not None:
+            cls_row = conn.execute("SELECT id, school_id FROM classes WHERE id=?", (class_id,)).fetchone()
+            if not cls_row:
+                raise HTTPException(status_code=404, detail="Lớp học không tồn tại.")
+            if not is_super and cls_row["school_id"] != user_school_id:
+                raise HTTPException(status_code=403, detail="Lớp học này thuộc trường khác.")
+            if role == "STUDENT":
+                stu_in_cls = conn.execute(
+                    "SELECT id FROM students WHERE user_id=? AND class_id=? AND is_deleted=0",
+                    (user_id, class_id),
+                ).fetchone()
+                if not stu_in_cls:
+                    raise HTTPException(status_code=403, detail="Bạn chỉ được xem thảo luận của lớp mình.")
+
         where_clauses = []
         params = [user_id, user_id]
 
@@ -163,7 +183,10 @@ async def create_post(req: CreatePostRequest, current: dict = Depends(get_curren
         content = f"🚨 [KHẨN CẤP] {content}"
 
     role = current.get("role", "STUDENT")
-    school_id = req.school_id or current.get("school_id")
+    is_super = role in ("ADMIN", "PLATFORM_ADMIN")
+    if req.school_id is not None and not is_super and req.school_id != current.get("school_id"):
+        raise HTTPException(status_code=403, detail="Bạn không thuộc trường này để đăng bài.")
+    school_id = req.school_id if (is_super and req.school_id is not None) else current.get("school_id")
     user_id = current.get("user_id") or current.get("id")
     author_name = current.get("full_name") or current.get("username") or "Người dùng"
     author_role = role
@@ -189,7 +212,7 @@ async def create_post(req: CreatePostRequest, current: dict = Depends(get_curren
                     raise HTTPException(403, "Bạn không thuộc lớp này để đăng thảo luận.")
         else:
             # Thông báo toàn trường
-            allowed_roles = {"TEACHER", "SCHOOL_ADMIN", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR"}
+            allowed_roles = {"TEACHER", "SCHOOL_ADMIN", "HEADMASTER", "VICE_PRINCIPAL", "ADMIN", "PLATFORM_ADMIN", "INSPECTOR"}
             if role not in allowed_roles:
                 raise HTTPException(status_code=403, detail="Chỉ giáo viên hoặc ban quản trị mới có quyền đăng thông báo toàn trường.")
 
@@ -237,11 +260,15 @@ async def create_post(req: CreatePostRequest, current: dict = Depends(get_curren
 async def toggle_like(post_id: int, current: dict = Depends(get_current_user)):
     """Toggle like for the current user on a post."""
     user_id = current.get("user_id") or current.get("id")
+    role = current.get("role", "")
+    is_super = role in ("ADMIN", "PLATFORM_ADMIN")
     conn = get_db()
     try:
-        post = conn.execute("SELECT id FROM posts WHERE id=?", (post_id,)).fetchone()
+        post = conn.execute("SELECT id, school_id FROM posts WHERE id=?", (post_id,)).fetchone()
         if not post:
             raise HTTPException(status_code=404, detail="Bài viết không tồn tại.")
+        if not is_super and post["school_id"] is not None and post["school_id"] != current.get("school_id"):
+            raise HTTPException(status_code=403, detail="Bài viết thuộc trường khác.")
 
         existing = conn.execute(
             "SELECT id FROM post_likes WHERE post_id=? AND user_id=?",
@@ -282,7 +309,10 @@ async def delete_post(post_id: int, current: dict = Depends(get_current_user)):
         if not post:
             raise HTTPException(status_code=404, detail="Bài viết không tồn tại.")
 
-        is_admin = role in ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER")
+        is_super = role in ("ADMIN", "PLATFORM_ADMIN")
+        if not is_super and post["school_id"] is not None and post["school_id"] != current.get("school_id"):
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xóa bài viết của trường khác.")
+        is_admin = is_super or role in ("HEADMASTER", "VICE_PRINCIPAL")
         is_author = (post["author_id"] == user_id)
 
         if not (is_admin or is_author):
@@ -305,14 +335,18 @@ async def delete_post(post_id: int, current: dict = Depends(get_current_user)):
 async def get_comments(
     post_id: int,
     limit: int = Query(100, ge=1, le=200),
-    current: Optional[dict] = Depends(get_current_user_optional)
+    current: dict = Depends(get_current_user)
 ):
-    """Retrieve all comments for a post in chronological order."""
+    """Retrieve all comments for a post in chronological order (enforces school scope)."""
+    role = current.get("role", "")
+    is_super = role in ("ADMIN", "PLATFORM_ADMIN")
     conn = get_db()
     try:
-        post = conn.execute("SELECT id FROM posts WHERE id=?", (post_id,)).fetchone()
+        post = conn.execute("SELECT id, school_id, class_id FROM posts WHERE id=?", (post_id,)).fetchone()
         if not post:
             raise HTTPException(404, "Bài viết không tồn tại.")
+        if not is_super and post["school_id"] is not None and post["school_id"] != current.get("school_id"):
+            raise HTTPException(403, "Bạn không có quyền xem bình luận của trường khác.")
 
         rows = conn.execute("""
             SELECT pc.*, u.avatar_url
@@ -366,6 +400,8 @@ async def add_comment(
         post = conn.execute("SELECT id, school_id FROM posts WHERE id=?", (post_id,)).fetchone()
         if not post:
             raise HTTPException(404, "Bài viết không tồn tại.")
+        if author_role not in ("ADMIN", "PLATFORM_ADMIN") and post["school_id"] is not None and post["school_id"] != school_id:
+            raise HTTPException(403, "Bạn không có quyền bình luận vào bài viết của trường khác.")
 
         cursor = conn.execute("""
             INSERT INTO post_comments (post_id, school_id, user_id, author_name, author_role, content)
@@ -409,7 +445,11 @@ async def delete_comment(comment_id: int, current: dict = Depends(get_current_us
         if not comm:
             raise HTTPException(404, "Bình luận không tồn tại.")
 
-        is_admin = role in ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "TEACHER")
+        is_super = role in ("ADMIN", "PLATFORM_ADMIN")
+        if not is_super and comm["school_id"] is not None and comm["school_id"] != current.get("school_id"):
+            raise HTTPException(403, "Bạn không có quyền xóa bình luận của trường khác.")
+
+        is_admin = is_super or role in ("HEADMASTER", "VICE_PRINCIPAL", "TEACHER")
         is_author = (comm["user_id"] == user_id)
 
         if not (is_admin or is_author):

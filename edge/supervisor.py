@@ -23,6 +23,9 @@ import signal
 import argparse
 import threading
 import subprocess
+import urllib.request
+import urllib.parse
+import urllib.error
 from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,9 +48,15 @@ RESET_COLOR = "\033[0m"
 
 
 class MultiCameraSupervisor:
-    def __init__(self, school_id=None, server_url="http://localhost:8000", gui_mode=False):
+    REMOTE_REFRESH_S = 60.0   # Trạm ở trường: hỏi lại cấu hình trên máy chủ mỗi 60 giây
+
+    def __init__(self, school_id=None, server_url=None, gui_mode=False):
         self.school_id = school_id
-        self.server_url = server_url
+        # Chế độ "trạm ở trường": cameras.json có "mode": "remote" (tạo bởi tools/setup_school_station.py)
+        # -> không đọc CSDL máy chủ, cấu hình lấy từ máy chủ qua Internet bằng secret_key của từng trạm.
+        conf = self._read_conf_json()
+        self.remote = conf.get("mode") == "remote"
+        self.server_url = (server_url or conf.get("server_url") or "http://localhost:8000").rstrip("/")
         self.gui_mode = gui_mode
         self.workers = {}  # { cam_id: { "process": Popen, "config": dict, "last_restart": float, "color": str } }
         self.running = True
@@ -57,6 +66,55 @@ class MultiCameraSupervisor:
         # Register termination signals
         signal.signal(signal.SIGINT, self._handle_shutdown)
         signal.signal(signal.SIGTERM, self._handle_shutdown)
+
+    @staticmethod
+    def _read_conf_json():
+        try:
+            with open(CONF_JSON, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def refresh_remote_config(self):
+        """
+        Trạm ở trường: lấy cấu hình mới nhất của từng camera từ máy chủ (runtime-config).
+        Admin đổi luồng / bật tắt kiểm tra đồng phục trên Web -> trạm tự áp dụng.
+        stream_url chỉ bị ghi đè khi CHÍNH máy chủ đổi URL (server_stream_url), để giữ IP mới
+        mà trạm tự dò được khi camera bị router cấp lại IP.
+        """
+        data = self._read_conf_json()
+        cams = data.get("cameras", [])
+        changed = False
+        for cam in cams:
+            url = (f"{self.server_url}/api/v1/s/{cam.get('school_id', self.get_school_id())}/cameras/{cam['id']}/runtime-config?"
+                   + urllib.parse.urlencode({"secret_key": cam.get("secret_key", "")}))
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "StemEdgeSupervisor/1.0"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    cfg = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if e.code in (403, 404):
+                    print(f"[SUPERVISOR] ⚠️ Máy chủ từ chối Trạm #{cam['id']} (HTTP {e.code}): "
+                          f"có thể Secret Key đã đổi hoặc trạm bị xóa. Chạy lại tools/setup_school_station.py")
+                continue
+            except Exception:
+                continue   # Mất Internet: giữ cấu hình cũ, điểm danh vẫn lưu offline
+
+            srv_url = str(cfg.get("stream_url") or "").strip()
+            if srv_url and srv_url != cam.get("server_stream_url"):
+                cam["server_stream_url"] = srv_url
+                cam["stream_url"] = srv_url
+                changed = True
+            for key, val in (("name", cfg.get("camera_name")),
+                             ("stream_type", cfg.get("stream_type")),
+                             ("uniform_check", bool(cfg.get("uniform_check", True)))):
+                if val is not None and cam.get(key) != val:
+                    cam[key] = val
+                    changed = True
+        if changed:
+            data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(CONF_JSON, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
 
     def _handle_shutdown(self, signum, frame):
         print(f"\n{RESET_COLOR}[SUPERVISOR] 🛑 Nhận tín hiệu dừng (Signal {signum}). Đang tắt tất cả trạm camera an toàn...")
@@ -84,7 +142,7 @@ class MultiCameraSupervisor:
         if os.path.isfile(CONF_INI):
             try:
                 import configparser
-                cfg = configparser.ConfigParser()
+                cfg = configparser.ConfigParser(interpolation=None)  # mat khau RTSP co the chua %40
                 cfg.read(CONF_INI, encoding="utf-8")
                 if "camera" in cfg and "school_id" in cfg["camera"]:
                     self.school_id = int(cfg["camera"]["school_id"])
@@ -110,14 +168,14 @@ class MultiCameraSupervisor:
     def sync_from_database(self):
         """Đồng bộ danh sách camera từ SQLite vào cameras.json nếu file chưa có hoặc cần cập nhật."""
         sch_id = self.get_school_id()
-        if not os.path.isfile(DB_PATH):
+        if self.remote or not os.path.isfile(DB_PATH):
             return []
 
         try:
             conn = sqlite3.connect(DB_PATH)
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, status 
+                """SELECT id, school_id, camera_num, name, location, stream_type, stream_url, secret_key, uniform_check, occlusion_check, direction, status 
                    FROM camera_stations WHERE school_id=? AND (status != 'DISABLED' OR status IS NULL)
                    ORDER BY camera_num ASC, id ASC""",
                 (sch_id,)
@@ -130,6 +188,7 @@ class MultiCameraSupervisor:
                 c_dict = dict(r)
                 c_dict["stream_port"] = base_port + idx
                 c_dict["uniform_check"] = bool(c_dict.get("uniform_check", 1))
+                c_dict["occlusion_check"] = bool(c_dict.get("occlusion_check", 1))
                 cameras_list.append(c_dict)
 
             # Chỉ ghi file nếu danh sách camera thực sự thay đổi (tránh thay đổi mtime liên tục)
@@ -212,12 +271,19 @@ class MultiCameraSupervisor:
         ]
         if secret_key:
             cmd.append(f"--secret={secret_key}")
+        if self.remote:
+            # Trạm ở trường: máy chủ không đọc được cổng MJPEG cục bộ -> đẩy khung hình lên máy chủ
+            cmd.append("--push-frames")
         if not self.gui_mode:
             cmd.append("--headless")
         if bool(cam.get("uniform_check", True)):
             cmd.append("--uniform")
         else:
             cmd.append("--no-uniform")
+
+        direction = str(cam.get("direction") or "").strip().upper()
+        if direction in ("IN", "OUT", "BIDIRECTIONAL"):
+            cmd += ["--direction", direction]
 
         if bool(cam.get("occlusion_check", True)):
             cmd.append("--occlusion-check")
@@ -232,8 +298,12 @@ class MultiCameraSupervisor:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
-                cwd=BASE_DIR
+                cwd=BASE_DIR,
+                # Log tiếng Việt không bị lỗi font + hiện log ngay lập tức (không bị đệm)
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
             )
 
             # Khởi chạy thread đọc log
@@ -294,8 +364,11 @@ class MultiCameraSupervisor:
         print("=" * 65)
         print("  🎥 HỆ THỐNG QUẢN TRỊ ĐA CAMERA AI STEM (SUPERVISOR v1.0)")
         print(f"  Trường ID: #{sch_id} | Server Backend: {self.server_url}")
-        print("  Chế độ: Đa tiến trình song song | Tự động đồng bộ Zero-Touch")
+        print("  Chế độ: " + ("TRẠM Ở TRƯỜNG (đồng bộ máy chủ qua Internet)" if self.remote
+                              else "Đa tiến trình song song | Tự động đồng bộ Zero-Touch"))
         print("=" * 65)
+        if self.remote:
+            self.refresh_remote_config()
 
         # 1. Nạp danh sách ban đầu và khởi chạy
         initial_cams = self.load_active_cameras()
@@ -311,13 +384,18 @@ class MultiCameraSupervisor:
 
         # 2. Vòng lặp giám sát liên tục (Watchdog & Hot-Reload)
         last_db_check = time.time()
+        last_remote_check = time.time()
         while self.running:
             try:
                 time.sleep(2.0)
                 now = time.time()
 
                 # Kiểm tra định kỳ SQLite DB mỗi 5 giây để tự động đồng bộ ngay khi Admin bấm Lưu trên Web
-                if now - last_db_check >= 5.0:
+                if self.remote:
+                    if now - last_remote_check >= self.REMOTE_REFRESH_S:
+                        last_remote_check = now
+                        threading.Thread(target=self.refresh_remote_config, daemon=True).start()
+                elif now - last_db_check >= 5.0:
                     last_db_check = now
                     self.sync_from_database()
 
@@ -348,7 +426,11 @@ class MultiCameraSupervisor:
                             new_cfg = new_cam_map[common_id]
                             if (str(old_cfg.get("stream_url")) != str(new_cfg.get("stream_url")) or
                                 str(old_cfg.get("secret_key")) != str(new_cfg.get("secret_key")) or
-                                bool(old_cfg.get("uniform_check")) != bool(new_cfg.get("uniform_check"))):
+                                # Xóa/thêm camera làm đổi thứ tự -> đổi cổng stream; không restart thì Dashboard đọc nhầm cổng
+                                str(old_cfg.get("stream_port")) != str(new_cfg.get("stream_port")) or
+                                bool(old_cfg.get("uniform_check")) != bool(new_cfg.get("uniform_check")) or
+                                bool(old_cfg.get("occlusion_check", True)) != bool(new_cfg.get("occlusion_check", True)) or
+                                str(old_cfg.get("direction") or "") != str(new_cfg.get("direction") or "")):
                                 print(f"[SUPERVISOR] 🔄 Cấu hình Trạm #{common_id} thay đổi. Đang áp dụng luồng mới...")
                                 self.restart_worker(new_cfg)
 
@@ -382,7 +464,8 @@ class MultiCameraSupervisor:
 def main():
     parser = argparse.ArgumentParser(description="Multi-Camera AI Supervisor Engine for STEM Attendance")
     parser.add_argument("--school", "-s", type=int, default=None, help="School ID")
-    parser.add_argument("--server", type=str, default="http://localhost:8000", help="Backend Server URL")
+    parser.add_argument("--server", type=str, default=None,
+                        help="Backend Server URL (mặc định: server_url trong cameras.json, hoặc http://localhost:8000)")
     parser.add_argument("--gui", action="store_true", help="Hiển thị cửa sổ OpenCV cho từng camera (mặc định headless)")
     args = parser.parse_args()
 

@@ -28,6 +28,7 @@ from app.core.deps import require_role, is_token_blacklisted
 from app.core.security import decode_access_token, constant_time_equals, decode_and_validate_image_b64
 from app.services.camera_service import CameraService
 from app.services.camera_stream_service import CameraStreamService
+from app.services.remote_frame_store import RemoteFrameStore, MAX_FRAME_BYTES
 
 # Export lại các hàm tiện ích để tương thích ngược hoàn toàn
 sync_camera_to_edge_conf = CameraService.sync_camera_to_edge_conf
@@ -82,6 +83,16 @@ class TestConnectionRequest(BaseModel):
     stream_url: Optional[str] = None
 
 
+def _validate_camera_stream_target(stream_url: Optional[str]) -> None:
+    if not stream_url:
+        return
+    from edge.net_discovery import validate_safe_camera_url
+    try:
+        validate_safe_camera_url(stream_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _check_scope(school_id: int, current: dict):
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
         return
@@ -109,6 +120,7 @@ async def create_camera(
 ):
     """Thêm trạm camera mới và tự động sinh cấu hình."""
     _check_scope(school_id, current)
+    _validate_camera_stream_target(req.stream_url)
     return CameraService.create_camera(
         school_id=school_id,
         name=req.name,
@@ -130,14 +142,16 @@ async def update_camera(
 ):
     """Cập nhật thông tin cấu hình trạm camera."""
     _check_scope(school_id, current)
-    return CameraService.update_camera(school_id, camera_id, req.dict())
+    if req.stream_url is not None:
+        _validate_camera_stream_target(req.stream_url)
+    return CameraService.update_camera(school_id, camera_id, req.model_dump() if hasattr(req, "model_dump") else req.dict())
 
 
 @router.delete("/{camera_id}")
 async def delete_camera(
     school_id: int,
     camera_id: int,
-    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", allow_vice=False))
 ):
     """
     Xóa trạm camera an toàn:
@@ -289,6 +303,52 @@ async def camera_get_students(
     return CameraService.get_students_for_camera(school_id, camera_id, secret_key or "")
 
 
+@router.post("/{camera_id}/frame")
+async def camera_push_frame(
+    school_id: int,
+    camera_id: int,
+    request: Request,
+    x_camera_secret: str = Header(default=""),
+):
+    """
+    Trạm camera ở xa (đặt tại trường) đẩy khung JPEG mới nhất lên máy chủ để Dashboard xem trực tiếp.
+    - Body: ảnh JPEG thô (Content-Type: image/jpeg), tối đa ~1 MB.
+    - Xác thực: header X-Camera-Secret = secret_key của trạm (không đặt trên URL để không lọt vào log).
+    - Trả về want_fps: tốc độ trạm nên đẩy tiếp (cao khi có người đang xem, thấp khi không ai xem).
+    """
+    if not x_camera_secret:
+        raise HTTPException(401, "Thiếu X-Camera-Secret.")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_FRAME_BYTES:
+        raise HTTPException(413, "Khung hình quá lớn.")
+
+    conn = get_db()
+    try:
+        cam = conn.execute(
+            "SELECT secret_key FROM camera_stations WHERE id=? AND school_id=?",
+            (camera_id, school_id)
+        ).fetchone()
+    finally:
+        conn.close()
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy trạm camera.")
+    if not cam["secret_key"] or not constant_time_equals(cam["secret_key"].strip(), x_camera_secret.strip()):
+        raise HTTPException(403, "Secret key không hợp lệ.")
+
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_FRAME_BYTES:
+            raise HTTPException(413, "Khung hình quá lớn.")
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    if len(body) < 4 or not body.startswith(b"\xff\xd8"):
+        raise HTTPException(400, "Dữ liệu không phải ảnh JPEG.")
+
+    want_fps = RemoteFrameStore.put(school_id, camera_id, body)
+    return {"status": "ok", "want_fps": want_fps}
+
+
 # ─── 2.1. Tự Động Xuất Bản Tailscale HTTPS ──────────────────────────────────
 
 @router.get("/tailscale-status")
@@ -306,7 +366,7 @@ async def get_tailscale_status(
 async def publish_camera_tailscale(
     school_id: int,
     camera_id: int,
-    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", allow_vice=False))
 ):
     """Kích hoạt và xuất bản luồng camera sang link HTTPS Tailscale Funnel."""
     _check_scope(school_id, current)
@@ -320,7 +380,7 @@ async def publish_camera_tailscale(
 @router.post("/tailscale/enable-funnel")
 async def enable_tailscale_funnel(
     school_id: int,
-    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", allow_vice=False))
 ):
     """Kích hoạt Tailscale Funnel trên cổng 8000 để mở HTTPS toàn cầu."""
     _check_scope(school_id, current)
@@ -361,6 +421,8 @@ async def test_camera_connection(
     cam = CameraService.get_camera_by_id(school_id, camera_id)
     stream_type = cam["stream_type"] if cam else "WEBCAM"
     target_url = req.stream_url.strip() if (req and req.stream_url and req.stream_url.strip()) else (cam["stream_url"] if cam else "0")
+    if req and req.stream_url and req.stream_url.strip() and not req.stream_url.strip().isdigit():
+        _validate_camera_stream_target(target_url)
 
     # Xử lý trường hợp là Webcam (URL là "0", "1", "2" hoặc kiểu WEBCAM)
     is_webcam = (stream_type == "WEBCAM") or target_url in ("0", "1", "2") or target_url.isdigit()
@@ -571,6 +633,10 @@ async def auto_fix_camera_ip(
             "camera": cam,
             "test": curr_test
         }
+    # Camera vẫn trả lời ở IP cũ (chỉ sai mật khẩu / đường dẫn) -> đổi IP không giải quyết được gì
+    if curr_test.get("error_type") in ("AUTH_FAILED", "PATH_NOT_FOUND", "RTSP_NO_RESPONSE"):
+        raise HTTPException(400, f"Camera vẫn ở IP {old_ip}, không cần đổi IP. {curr_test.get('message', '')} "
+                                 f"{curr_test.get('suggestion', '')}".strip())
 
     discovered = discover_cameras(timeout_per_ip=0.8)
     if not discovered:
@@ -638,7 +704,7 @@ def _authorize_viewer(
         )
 
     role = claims.get("role", "")
-    allowed = ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "INSPECTOR", "TEACHER")
+    allowed = ("ADMIN", "PLATFORM_ADMIN", "HEADMASTER", "VICE_PRINCIPAL", "INSPECTOR", "TEACHER")
     if role not in allowed:
         raise HTTPException(403, "Không có quyền xem trực tiếp camera.")
     if role not in ("ADMIN", "PLATFORM_ADMIN") and claims.get("school_id") != school_id:
@@ -659,17 +725,22 @@ async def camera_live_stream(
     """Proxy an toàn luồng MJPEG sang giao thức HTTPS của Web / Tailscale."""
     eff_key = key or secret
     _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
-    target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
 
-    is_ready = await CameraStreamService.probe_camera_port(target_port)
-    if not is_ready:
-        raise HTTPException(
-            503,
-            f"Trạm camera AI #{camera_id} (Cổng {target_port}) đang khởi động hoặc chưa sẵn sàng."
-        )
+    if RemoteFrameStore.has_fresh(school_id, camera_id):
+        # Trạm ở xa đang đẩy khung lên máy chủ -> phát lại từ bộ nhớ
+        generator = RemoteFrameStore.mjpeg_generator(school_id, camera_id)
+    else:
+        target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
+        is_ready = await CameraStreamService.probe_camera_port(target_port)
+        if not is_ready:
+            raise HTTPException(
+                503,
+                f"Trạm camera AI #{camera_id} (Cổng {target_port}) đang khởi động hoặc chưa sẵn sàng."
+            )
+        generator = CameraStreamService.mjpeg_stream_generator(target_port)
 
     return StreamingResponse(
-        CameraStreamService.mjpeg_stream_generator(target_port),
+        generator,
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
@@ -693,8 +764,10 @@ async def camera_snapshot(
     """Xuất 1 frame ảnh JPEG snapshot tức thời từ camera."""
     eff_key = key or secret
     _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
-    target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
-    img_bytes = await CameraStreamService.fetch_camera_snapshot(target_port)
+    img_bytes = RemoteFrameStore.latest(school_id, camera_id, mark_view=True)
+    if img_bytes is None:
+        target_port = CameraStreamService.get_camera_target_port(school_id, camera_id)
+        img_bytes = await CameraStreamService.fetch_camera_snapshot(target_port)
     return Response(
         content=img_bytes,
         media_type="image/jpeg",
@@ -724,7 +797,23 @@ async def camera_live_ws(
         )
     except HTTPException as exc:
         log.warning(f"[CAM-WS] Unauthorized WebSocket connection for school {school_id} cam {camera_id}: {exc.detail}")
-        await websocket.close(code=1008, reason="Unauthorized")
+        try:
+            await websocket.close(code=1008, reason="Unauthorized")
+        except Exception:
+            pass
+        return
+    if RemoteFrameStore.has_fresh(school_id, camera_id):
+        await websocket.accept()
+        try:
+            async for jpg in RemoteFrameStore.iter_frames(school_id, camera_id):
+                await websocket.send_bytes(jpg)
+        except Exception as e:
+            log.info(f"[CAM-WS] Remote viewer for cam {camera_id} disconnected: {type(e).__name__}")
+        finally:
+            try:
+                await websocket.close()
+            except Exception:
+                pass
         return
     await CameraStreamService.proxy_camera_websocket(websocket, school_id, camera_id)
 
@@ -744,6 +833,9 @@ async def camera_webrtc_whep(
     """WebRTC WHEP signaling: nhận SDP offer từ trình duyệt, đàm phán với go2rtc trả về SDP answer."""
     eff_key = key or secret
     _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
+    if RemoteFrameStore.has_fresh(school_id, camera_id):
+        # Trạm ở xa: go2rtc trên máy chủ không có luồng này -> báo ngay để Dashboard chuyển sang live-ws / live-stream
+        raise HTTPException(404, "Trạm camera ở xa: dùng live-ws / live-stream.")
     stream_name = f"cam_{camera_id}_{stream_type}"
     sdp_offer = await request.body()
 

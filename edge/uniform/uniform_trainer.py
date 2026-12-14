@@ -20,9 +20,12 @@
 import os
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"  # Tắt log thừa của TensorFlow
 
+import argparse
 import json
 import numpy as np
 from pathlib import Path
+
+from ethnic_54 import ETHNIC_GROUPS_54, ETHNIC_SLUG_SET, ensure_dataset_54_dirs, get_default_dataset_54_dir
 
 # ==================== CẤU HÌNH ====================
 BASE_DIR        = Path(__file__).parent
@@ -325,5 +328,33 @@ def train():
     print("\n[NEXT] Chạy bước tiếp theo: python uniform_checker.py --test")
 
 
+def configure_mode(mode: str = "v2"):
+    """Chuyển cấu hình giữa mode v2 (2 nhãn) và mode 54 (55 nhãn: 54 dân tộc + other)."""
+    global DATASET_DIR, MODEL_H5_PATH, MODEL_TFLITE, LABELS_PATH
+    if mode == "54":
+        DATASET_DIR   = get_default_dataset_54_dir()
+        out_dir       = DATASET_DIR.parent
+        MODEL_H5_PATH = out_dir / "uniform_model_54.h5"
+        MODEL_TFLITE  = out_dir / "uniform_model_54.tflite"
+        LABELS_PATH   = out_dir / "uniform_labels_54.json"
+    else:
+        DATASET_DIR   = DATA_DIR / "uniform_dataset_v2"
+        MODEL_H5_PATH = DATA_DIR / "uniform_model_v2.h5"
+        MODEL_TFLITE  = DATA_DIR / "uniform_model_v2.tflite"
+        LABELS_PATH   = DATA_DIR / "uniform_labels_v2.json"
+
+
 if __name__ == "__main__":
-    train()
+    ap = argparse.ArgumentParser(description="Huấn luyện model AI nhận diện trang phục (v2 hoặc 54 dân tộc)")
+    ap.add_argument("--mode", choices=["v2", "54"], default="v2",
+                    help="v2 = 2 nhãn (dan_toc/other); 54 = 55 nhãn (54 dân tộc VN + other)")
+    ap.add_argument("--init-54", action="store_true",
+                    help="Khởi tạo sẵn 55 thư mục dataset 54 dân tộc + other rồi thoát")
+    cli = ap.parse_args()
+    if cli.init_54:
+        root = ensure_dataset_54_dirs()
+        print(f"[OK] Đã khởi tạo sẵn {len(ETHNIC_GROUPS_54) + 1} thư mục dataset tại: {root}")
+        print(f"     Xem hướng dẫn chi tiết tại: {root / 'README_54_DAN_TOC.txt'}")
+    else:
+        configure_mode(cli.mode)
+        train()

@@ -39,6 +39,21 @@ DEFAULT_MODEL_DIR = os.path.join(CURRENT_DIR, "assets", "models")
 MODEL_FILENAME = "2.7_80x80_MiniFASNetV2.onnx"
 DEFAULT_MODEL_PATH = os.path.join(DEFAULT_MODEL_DIR, MODEL_FILENAME)
 
+try:
+    from config import (LIVE_WINDOW, LIVE_MIN_FRAMES, LIVE_PASS_MEAN,
+                        SPOOF_MIN_FRAMES, SPOOF_MAX_MEAN, LIVE_MIN_FACE_PX)
+except Exception:
+    LIVE_WINDOW, LIVE_MIN_FRAMES, LIVE_PASS_MEAN = 8, 4, 0.50
+    SPOOF_MIN_FRAMES, SPOOF_MAX_MEAN, LIVE_MIN_FACE_PX = 6, 0.25, 48
+try:
+    from config import PAPER_BLOCK_RATIO, PAPER_SPOOF_RATIO
+except Exception:
+    PAPER_BLOCK_RATIO, PAPER_SPOOF_RATIO = 0.50, 0.60
+try:
+    from config import IR_SAT_MAX, LIVE_PASS_MEAN_IR, SPOOF_MAX_MEAN_IR
+except Exception:
+    IR_SAT_MAX, LIVE_PASS_MEAN_IR, SPOOF_MAX_MEAN_IR = 16.0, 0.40, 0.10
+
 MODEL_URLS = [
     "https://raw.githubusercontent.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx/main/onnx/2.7_80x80_MiniFASNetV2.onnx",
     "https://media.githubusercontent.com/media/minivision-ai/Silent-Face-Anti-Spoofing/master/resources/anti_spoof_models/2.7_80x80_MiniFASNetV2.onnx"
@@ -94,35 +109,71 @@ class AntiSpoofingDetector:
         else:
             self.model_path = model_path
 
-        # Khởi tạo mạng Deep Learning
+        # Khởi tạo mạng Deep Learning (ưu tiên ONNX Runtime GPU DirectML/CUDA -> OpenCV DNN CPU)
         self.net: Optional[cv2.dnn.Net] = None
+        self.ort_session = None
+        self._ort_input_name: Optional[str] = None
         self.backend_mode = "HEURISTIC_FALLBACK"
 
         if auto_download:
             ensure_model_file(self.model_path, MODEL_URLS)
 
         if os.path.isfile(self.model_path):
+            # 1. Thử ONNX Runtime GPU (DirectML trên RTX 2050 / CUDA) trước
             try:
-                self.net = cv2.dnn.readNetFromONNX(self.model_path)
-                self.backend_mode = "MINIFASNET_DNN"
-                # Thử kích hoạt GPU CUDA
+                import onnxruntime as ort
+                avail = ort.get_available_providers()
+                gpu_providers = []
+                if "CUDAExecutionProvider" in avail:
+                    gpu_providers.append("CUDAExecutionProvider")
+                if "DmlExecutionProvider" in avail:
+                    try:
+                        from config import GPU_DEVICE_ID as _pref_gpu
+                    except Exception:
+                        _pref_gpu = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))
+                    gpu_providers.append(("DmlExecutionProvider", {"device_id": _pref_gpu}))
+                if gpu_providers:
+                    so = ort.SessionOptions()
+                    so.log_severity_level = 3
+                    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                    try:
+                        self.ort_session = ort.InferenceSession(
+                            self.model_path, sess_options=so,
+                            providers=gpu_providers + ["CPUExecutionProvider"]
+                        )
+                    except Exception:
+                        self.ort_session = ort.InferenceSession(
+                            self.model_path, sess_options=so,
+                            providers=[("DmlExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]
+                        )
+                    self._ort_input_name = self.ort_session.get_inputs()[0].name
+                    active_prov = self.ort_session.get_providers()[0]
+                    self.backend_mode = f"MINIFASNET_ORT_{active_prov}"
+                    print(f"🔥 [ANTI-SPOOF GPU] Đã kích hoạt {active_prov} (device={_pref_gpu if 'DmlExecutionProvider' in avail else 0}) cho MiniFASNetV2!")
+            except Exception as e:
+                self.ort_session = None
+
+            if self.ort_session is None:
                 try:
-                    import torch
-                    if torch.cuda.is_available() and hasattr(cv2.dnn, "DNN_BACKEND_CUDA"):
-                        self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_CUDA)
-                        self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CUDA)
-                        print(f"🔥 [ANTI-SPOOF GPU] Đã kích hoạt tăng tốc GPU ({torch.cuda.get_device_name(0)}) cho MiniFASNet!")
-                    else:
+                    self.net = cv2.dnn.readNetFromONNX(self.model_path)
+                    self.backend_mode = "MINIFASNET_DNN"
+                    try:
+                        import torch
+                        if torch.cuda.is_available() and hasattr(cv2.dnn, "DNN_BACKEND_CUDA"):
+                            self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_CUDA)
+                            self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CUDA)
+                            print(f"🔥 [ANTI-SPOOF GPU] Đã kích hoạt tăng tốc GPU ({torch.cuda.get_device_name(0)}) cho MiniFASNet!")
+                        else:
+                            self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+                            self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+                    except Exception:
                         self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
                         self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-                except Exception:
-                    self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-                    self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
-                print(f"[ANTI-SPOOF] Nạp thành công mô hình Deep Learning: {os.path.basename(self.model_path)}")
-            except Exception as e:
-                print(f"[ANTI-SPOOF] Lỗi nạp mô hình ONNX ({e}). Chuyển sang Fallback Heuristic v3.0")
-                self.net = None
+                    print(f"[ANTI-SPOOF] Nạp thành công mô hình Deep Learning: {os.path.basename(self.model_path)}")
+                except Exception as e:
+                    print(f"[ANTI-SPOOF] Lỗi nạp mô hình ONNX ({e}). Chuyển sang Fallback Heuristic v3.0")
+                    self.net = None
         else:
             print("[ANTI-SPOOF] Chưa có mô hình MiniFASNet ONNX. Chạy chế độ Fallback Heuristic v3.0.")
 
@@ -133,6 +184,10 @@ class AntiSpoofingDetector:
         self._track_histories: Dict[Any, deque] = {}
         self._track_last_seen: Dict[Any, float] = {}
         self._last_cleanup_time = time.time()
+
+    @property
+    def _has_dl_model(self) -> bool:
+        return self.ort_session is not None or self.net is not None
 
     def _init_heuristic_engine(self):
         """Khởi tạo các hằng số toán học cho tầng dự phòng Heuristic v3.0."""
@@ -206,9 +261,12 @@ class AntiSpoofingDetector:
         blob = np.transpose(resized.astype(np.float32), (2, 0, 1))
         blob = np.expand_dims(blob, axis=0)
 
-        # Chạy suy luận qua mạng DNN
-        self.net.setInput(blob)
-        raw_out = self.net.forward()
+        # Chạy suy luận qua ONNX Runtime GPU (DirectML/CUDA) hoặc OpenCV DNN
+        if self.ort_session is not None and self._ort_input_name is not None:
+            raw_out = self.ort_session.run(None, {self._ort_input_name: blob})[0]
+        else:
+            self.net.setInput(blob)
+            raw_out = self.net.forward()
 
         # Áp dụng hàm Softmax: [p_paper, p_real, p_screen]
         exp_out = np.exp(raw_out - np.max(raw_out, axis=1, keepdims=True))
@@ -307,6 +365,53 @@ class AntiSpoofingDetector:
         details = {"laplacian_var": round(lap_var, 1), "papr_score": round(papr_score, 1), "glare_ratio": round(glare_ratio, 3)}
         return is_spoof, status, conf, reasons, details
 
+    @staticmethod
+    def paper_edge_sides(frame: np.ndarray, face_location: Tuple[int, int, int, int], ctx: float = 4.0) -> int:
+        """[NANG CAP] Dem so phia (trai/phai/tren/duoi) quanh khuon mat co CANH THANG DAI - dau hieu
+        mep giay anh in / vien anh the. Mat nguoi that hiem khi bi bao boi canh thang o >= 2 phia
+        (do tren camera: 4% khung mat that vs 70-85% khung anh in/anh the gia lap)."""
+        try:
+            t, r, b, l = face_location
+            fw, fh = r - l, b - t
+            if fw < 20 or fh < 20:
+                return 0
+            cx, cy = (l + r) / 2.0, (t + b) / 2.0
+            H, W = frame.shape[:2]
+            x1, x2 = int(max(0, cx - ctx * fw / 2)), int(min(W, cx + ctx * fw / 2))
+            y1, y2 = int(max(0, cy - ctx * fh / 2)), int(min(H, cy + ctx * fh / 2))
+            roi = frame[y1:y2, x1:x2]
+            if roi.size == 0:
+                return 0
+            g = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+            e = cv2.Canny(g, 50, 140)
+            lines = cv2.HoughLinesP(e, 1, np.pi / 180, threshold=40,
+                                    minLineLength=int(1.1 * min(fw, fh)), maxLineGap=4)
+            if lines is None:
+                return 0
+            fl, fr_, ft, fb = l - x1, r - x1, t - y1, b - y1
+            sides = set()
+            for xa, ya, xb, yb in np.asarray(lines).reshape(-1, 4):
+                ang = abs(np.degrees(np.arctan2(yb - ya, xb - xa))) % 180
+                if ang < 12 or ang > 168:                         # canh ngang
+                    if min(xa, xb) > fr_ or max(xa, xb) < fl:
+                        continue
+                    yy = (ya + yb) / 2.0
+                    if yy < ft - 0.15 * fh:
+                        sides.add("top")
+                    elif yy > fb + 0.6 * fh:
+                        sides.add("bottom")
+                elif 78 < ang < 102:                              # canh doc
+                    if min(ya, yb) > fb or max(ya, yb) < ft:
+                        continue
+                    xx = (xa + xb) / 2.0
+                    if xx < fl - 0.15 * fw:
+                        sides.add("left")
+                    elif xx > fr_ + 0.15 * fw:
+                        sides.add("right")
+            return len(sides)
+        except Exception:
+            return 0
+
     def check_liveness(self, frame: np.ndarray,
                        face_location: Tuple[int, int, int, int],
                        track_id: Optional[Any] = None,
@@ -337,13 +442,14 @@ class AntiSpoofingDetector:
                 "confidence": 0.5,
                 "score": 0.5,
                 "message": "Khuôn mặt xa camera",
+                "live_state": "PENDING",
                 "details": {"reason": "face_too_small"}
             }
 
         # -------------------------------------------------------------
         # BƯỚC 1: SUY LUẬN TỨC THỜI (DEEP LEARNING HOẶC HEURISTIC)
         # -------------------------------------------------------------
-        if self.net is not None:
+        if self._has_dl_model:
             try:
                 frame_is_spoof, frame_status, conf_instant, reasons, raw_details = self._infer_minifasnet(frame, face_location)
             except Exception as e:
@@ -396,7 +502,27 @@ class AntiSpoofingDetector:
             self._track_histories[track_key] = deque(maxlen=self.history_len)
 
         history_q = self._track_histories[track_key]
-        history_q.append((frame_is_spoof, frame_status, reasons, parallax_ratio, ear_val))
+        p_real_now = raw_details.get("real") if self._has_dl_model else None
+        # Khung KHONG dang tin -> khong tinh vao ket luan (tranh bao gia mao nham nguoi that):
+        #  - mat qua nho; mat cham mep khung hinh (bi cat); mat quay nghieng qua manh
+        cut_edge = (left <= 6 or top <= 6 or right >= w_frame - 6 or bottom >= h_frame - 6)
+        yaw_bad = landmarks is not None and not (0.45 <= parallax_ratio <= 2.2)
+        unreliable = fw < LIVE_MIN_FACE_PX or fh < LIVE_MIN_FACE_PX or cut_edge or yaw_bad
+        raw_details["frame_skipped"] = bool(unreliable)
+        paper_sides = None
+        if unreliable:
+            p_real_now = None
+        else:
+            paper_sides = self.paper_edge_sides(frame, face_location)
+        raw_details["paper_sides"] = paper_sides
+        # Che do ban dem (hong ngoai, anh den trang): mo hinh hoc tren anh mau -> kem tin cay hon
+        try:
+            _sm = cv2.cvtColor(cv2.resize(frame, (96, 54)), cv2.COLOR_BGR2HSV)[:, :, 1]
+            is_ir = float(_sm.mean()) < IR_SAT_MAX
+        except Exception:
+            is_ir = False
+        raw_details["ir_mode"] = is_ir
+        history_q.append((frame_is_spoof, frame_status, reasons, parallax_ratio, ear_val, p_real_now, paper_sides))
         
         # Nếu theo dõi đối tượng trên 10 frame mà tỷ lệ thị sai bất biến tuyệt đối (ảnh phẳng tĩnh)
         if len(history_q) >= 10:
@@ -416,7 +542,49 @@ class AntiSpoofingDetector:
         spoof_count = sum(1 for item in history_q if item[0])
         spoof_ratio = spoof_count / float(total_hist) if total_hist > 0 else 0.0
 
-        if total_hist >= self.min_history_frames and spoof_ratio >= self.spoof_vote_ratio:
+        # ---- [NANG CAP] Quyet dinh theo DIEM "MAT THAT" TRUNG BINH nhieu khung hinh (MiniFASNet) ----
+        # Do tren camera nay: mat that trung vi p_real 0.93; anh in/anh the gia lap trung vi 0.00,
+        # nhung tung khung le co the nhieu (~5% khung mat that < 0.1) -> lay trung binh cua so truot.
+        live_state = "PENDING"
+        pr = [it[5] for it in history_q if len(it) > 5 and it[5] is not None][-LIVE_WINDOW:]
+        if pr:
+            pr_mean = float(np.mean(pr)); pr_low = sum(1 for v in pr if v < 0.30) / len(pr)
+            raw_details["live_mean"] = round(pr_mean, 3)
+            raw_details["live_frames"] = len(pr)
+            ps = [it[6] for it in history_q if len(it) > 6 and it[6] is not None][-LIVE_WINDOW:]
+            pass_mean = LIVE_PASS_MEAN_IR if is_ir else LIVE_PASS_MEAN
+            spoof_mean = SPOOF_MAX_MEAN_IR if is_ir else SPOOF_MAX_MEAN
+            low_need = 0.85 if is_ir else 0.70
+            paper_ratio = (sum(1 for v in ps if v >= 2) / len(ps)) if ps else 0.0
+            raw_details["paper_ratio"] = round(paper_ratio, 2)
+            enough_spoof = len(pr) >= SPOOF_MIN_FRAMES
+            if enough_spoof and pr_mean <= spoof_mean and pr_low >= low_need:
+                live_state = "SPOOF"                                   # mo hinh chac chan: anh in / man hinh
+            elif enough_spoof and paper_ratio >= PAPER_SPOOF_RATIO and pr_mean < 0.60:
+                live_state = "SPOOF"                                   # mep giay ro + mo hinh khong chac la that
+            elif len(pr) >= LIVE_MIN_FRAMES and pr_mean >= pass_mean and paper_ratio < PAPER_BLOCK_RATIO:
+                live_state = "LIVE"
+            # con lai: PENDING (chua diem danh, chua bao dong)
+        raw_details["live_state"] = live_state
+
+        if self._has_dl_model and live_state == "SPOOF":
+            final_is_real = False
+            paper_votes = sum(1 for it in history_q if it[1] == "SPOOF_PHOTO")
+            screen_votes = sum(1 for it in history_q if it[1] == "SPOOF_SCREEN")
+            final_status = "SPOOF_SCREEN" if screen_votes > paper_votes else "SPOOF_PHOTO"
+            kind = "màn hình" if final_status == "SPOOF_SCREEN" else "ảnh in / ảnh thẻ"
+            confidence = round(min(0.99, 1.0 - raw_details["live_mean"]), 2)
+            msg = (f"GIẢ MẠO ({final_status}): nghi {kind} - điểm mặt thật TB "
+                   f"{raw_details['live_mean']*100:.0f}% qua {raw_details['live_frames']} khung"
+                   + (f", thấy mép giấy/viền thẻ {raw_details.get('paper_ratio', 0)*100:.0f}% khung"
+                      if raw_details.get("paper_ratio", 0) >= PAPER_BLOCK_RATIO else ""))
+        elif self._has_dl_model:
+            final_is_real = True
+            final_status = "REAL"
+            confidence = round(raw_details.get("live_mean", 0.5), 2)
+            msg = ("MẶT THẬT (Liveness OK)" if live_state == "LIVE"
+                   else "Đang kiểm tra mặt thật...")
+        elif total_hist >= self.min_history_frames and spoof_ratio >= self.spoof_vote_ratio:
             final_is_real = False
             screen_votes = sum(1 for item in history_q if item[1] == "SPOOF_SCREEN")
             photo_votes = sum(1 for item in history_q if item[1] == "SPOOF_PHOTO")
@@ -436,8 +604,12 @@ class AntiSpoofingDetector:
             confidence = min(0.99, round(0.85 + (1.0 - spoof_ratio) * 0.14, 2))
             msg = f"MẶT THẬT (Liveness OK - {self.backend_mode})"
 
+        if not self._has_dl_model:
+            # Khong co DNN (heuristic): giu cach cu - khong chan diem danh khi chua chung minh gia
+            live_state = "LIVE" if final_is_real else "SPOOF"
         return {
             "is_real": final_is_real,
+            "live_state": live_state,
             "status": final_status,
             "confidence": confidence,
             "score": round(1.0 - spoof_ratio, 2),

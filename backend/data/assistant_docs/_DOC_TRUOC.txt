@@ -1,0 +1,20 @@
+THƯ MỤC KIẾN THỨC CỦA TRỢ LÝ AI (EduSAMS)
+==========================================
+
+Trợ lý AI tự đọc các file .docx, .pdf, .md, .txt trong thư mục này để trả lời câu hỏi.
+Thêm, sửa hoặc xoá file là trợ lý cập nhật ngay, không cần khởi động lại máy chủ.
+
+  chung/        Tài liệu dùng cho MỌI trường: hướng dẫn sử dụng nền tảng, đăng nhập, quét mặt...
+  truong_10/    Tài liệu RIÊNG của trường có mã số 10 (Trường PTDTNT THPT Tỉnh Lai Châu):
+                nội quy, quy chế nội trú, giới thiệu trường, sổ tay học sinh, lịch hoạt động...
+  truong_<số>/  Tạo thêm thư mục như vậy cho mỗi trường mới (số = mã trường trong hệ thống).
+
+Quyền xem:
+  - Tài liệu trong truong_<số> chỉ được dùng để trả lời thành viên ĐÃ ĐƯỢC DUYỆT của đúng trường đó.
+  - Người chưa tham gia trường nào chỉ được trả lời từ thư mục chung/.
+
+Lưu ý:
+  - KHÔNG đặt danh sách học sinh, số điện thoại, ảnh hoặc thông tin cá nhân vào đây.
+  - Tài liệu nên viết rõ ràng, có tiêu đề từng mục (ví dụ "Điều 3. Đồng phục") để trợ lý tìm đúng đoạn.
+  - File bắt đầu bằng dấu gạch dưới (như file này) sẽ bị bỏ qua.
+  - Hiệu trưởng xem danh sách tài liệu trợ lý đang dùng qua API: GET /api/v1/s/<mã trường>/assistant/documents

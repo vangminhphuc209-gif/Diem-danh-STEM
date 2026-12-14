@@ -6,14 +6,38 @@ import csv
 import io
 import logging
 import os
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterable, Optional
 
 from app.database import get_db
 from app.config import UPLOAD_DIR
+from app.core.crypto import ensure_private_dir, harden_permissions
 
 log = logging.getLogger("stem.report")
+
+_FORMULA_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_PLAIN_NUMBER_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?%?$")
+
+
+def sanitize_csv_cell(value: Any) -> Any:
+    """
+    Chống lỗ hổng CSV Formula Injection (OWASP CSV Injection):
+    Nếu chuỗi dữ liệu người dùng bắt đầu bằng '=', '+', '-', '@', tab hoặc CR
+    (và không phải là số âm thuần túy như '-5'), thêm dấu nháy đơn `'` phía trước
+    để Excel / Google Sheets / LibreOffice không thực thi công thức độc hại.
+    """
+    if value is None or isinstance(value, (int, float)):
+        return value
+    s = str(value)
+    if s and s.startswith(_FORMULA_DANGEROUS_PREFIXES) and not _PLAIN_NUMBER_RE.match(s):
+        return f"'{s}"
+    return s
+
+
+def sanitize_csv_row(row: Iterable[Any]) -> list[Any]:
+    return [sanitize_csv_cell(cell) for cell in row]
 
 
 async def generate_attendance_csv(
@@ -77,9 +101,8 @@ async def generate_attendance_csv(
     finally:
         conn.close()
 
-    # Write CSV to uploads directory
-    reports_dir = UPLOAD_DIR / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
+    # Write CSV to uploads directory with 0700/0600 permissions
+    reports_dir = ensure_private_dir(UPLOAD_DIR / "reports")
 
     filename = f"attendance_{school_id}_{date_from}_{date_to}_{datetime.now().strftime('%H%M%S')}.csv"
     filepath = reports_dir / filename
@@ -103,9 +126,12 @@ async def generate_attendance_csv(
             st = status_map.get(r["status"], r["status"] or "")
             uf = uniform_map.get(r["uniform_status"], r["uniform_status"] or "")
             note = r["violation_details"] or ""
-            writer.writerow([r["date_only"], r["timestamp"], r["student_code"],
-                             r["full_name"], r["class_name"] or "",
-                             st, r["check_type"], uf, note])
+            writer.writerow(sanitize_csv_row([
+                r["date_only"], r["timestamp"], r["student_code"],
+                r["full_name"], r["class_name"] or "",
+                st, r["check_type"], uf, note
+            ]))
+    harden_permissions(filepath, is_dir=False)
 
     log.info(f"[REPORT] Da xuat bao cao {len(rows)} dong -> {filename}")
     return f"/uploads/reports/{filename}"
@@ -195,9 +221,8 @@ async def generate_vnedu_smas_csv(
     finally:
         conn.close()
 
-    # Chuẩn bị file CSV với UTF-8 with BOM
-    reports_dir = UPLOAD_DIR / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
+    # Chuẩn bị file CSV với UTF-8 with BOM và quyền 0700/0600
+    reports_dir = ensure_private_dir(UPLOAD_DIR / "reports")
     class_label = f"Lop_{class_id}" if class_id else "ToanTruong"
     filename = f"vnEdu_SMAS_{school_id}_{class_label}_{date}_{datetime.now().strftime('%H%M%S')}.csv"
     filepath = reports_dir / filename
@@ -205,8 +230,8 @@ async def generate_vnedu_smas_csv(
     with open(filepath, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
         # Header chuẩn Bộ GD&ĐT / vnEdu
-        writer.writerow([f"BÁO CÁO ĐIỂM DANH CHUYÊN CẦN HỌC SINH — {school_name.upper()}"])
-        writer.writerow([f"Ngày điểm danh: {date}", f"Năm học: {academic_year}", f"Thời gian xuất: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"])
+        writer.writerow(sanitize_csv_row([f"BÁO CÁO ĐIỂM DANH CHUYÊN CẦN HỌC SINH — {school_name.upper()}"]))
+        writer.writerow(sanitize_csv_row([f"Ngày điểm danh: {date}", f"Năm học: {academic_year}", f"Thời gian xuất: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"]))
         writer.writerow([])
         writer.writerow([
             "STT",
@@ -268,7 +293,7 @@ async def generate_vnedu_smas_csv(
                 notes.extend(att["violations"])
             notes_str = "; ".join(notes) if notes else ""
 
-            writer.writerow([
+            writer.writerow(sanitize_csv_row([
                 idx,
                 s["student_code"] or "",
                 s["full_name"] or "",
@@ -281,7 +306,7 @@ async def generate_vnedu_smas_csv(
                 uniform_text,
                 f"-{pts_deducted}" if pts_deducted > 0 else "0",
                 notes_str
-            ])
+            ]))
 
         # Summary footer
         writer.writerow([])
@@ -294,6 +319,7 @@ async def generate_vnedu_smas_csv(
         writer.writerow(["Vi phạm đồng phục:", count_uniform_fail])
         rate = round(((count_present + count_late) / total_students * 100), 1) if total_students > 0 else 0
         writer.writerow(["Tỷ lệ chuyên cần:", f"{rate}%"])
+    harden_permissions(filepath, is_dir=False)
 
     log.info(f"[REPORT] Đã xuất báo cáo vnEdu/SMAS cho trường #{school_id} ({len(students)} học sinh) -> {filename}")
     return f"/uploads/reports/{filename}"

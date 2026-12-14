@@ -8,13 +8,17 @@ DELETE /api/v1/s/{school_id}/compliance/biometric/{student_id} — Xoa sinh trac
 GET    /api/v1/s/{school_id}/compliance/audit-log              — Bao cao toan truong
 """
 import logging
+import re
+import shutil
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
 
+from app.config import UPLOAD_DIR, EDGE_DATA_DIR
 from app.database import get_db
 from app.core.deps import get_current_user, require_role
+from app.core.rate_limit import get_client_ip
 
 router = APIRouter(prefix="/api/v1/s/{school_id}/compliance", tags=["Compliance"])
 log    = logging.getLogger("stem.compliance")
@@ -69,9 +73,7 @@ async def record_consent(
         if not student:
             raise HTTPException(404, "Khong tim thay hoc sinh.")
 
-        ip_addr = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (
-            request.client.host if request.client else "unknown"
-        )
+        ip_addr = get_client_ip(request)
 
         revoked_at = datetime.now().isoformat() if req.consent_status == "REVOKED" else None
 
@@ -96,7 +98,7 @@ async def record_consent(
 async def erase_biometric_data(
     school_id: int,
     student_id: int,
-    current: dict = Depends(require_role("HEADMASTER", "ADMIN"))
+    current: dict = Depends(require_role("HEADMASTER", "ADMIN", allow_vice=False))
 ):
     """
     Xoa hoan toan du lieu sinh trac hoc theo quyen duoc lang quen
@@ -108,19 +110,81 @@ async def erase_biometric_data(
     conn = get_db()
     try:
         student = conn.execute(
-            "SELECT id, student_code, face_photo_url FROM students WHERE id=? AND school_id=? AND is_deleted=0",
+            "SELECT id, user_id, student_code, face_photo_url FROM students WHERE id=? AND school_id=? AND is_deleted=0",
             (student_id, school_id)
         ).fetchone()
         if not student:
             raise HTTPException(404, "Khong tim thay hoc sinh.")
 
-        # Erase biometric data
+        s_dict = dict(student)
+        clean_code = re.sub(r"[^a-zA-Z0-9_-]", "", s_dict.get("student_code") or "")
+
+        # Kiểm tra xem có trường khác dùng trùng student_code phẳng không trước khi xóa faces/{code}.jpg
+        other_school_same_code = False
+        if clean_code:
+            other_rows = conn.execute(
+                "SELECT id, student_code FROM students WHERE school_id!=? AND is_deleted=0 AND student_code IS NOT NULL",
+                (school_id,),
+            ).fetchall()
+            other_school_same_code = any(
+                re.sub(r"[^a-zA-Z0-9_-]", "", r["student_code"] or "") == clean_code for r in other_rows
+            )
+
+        # 1. Xóa toàn bộ bản ghi mẫu khuôn mặt đa góc & vector đặc trưng trong DB
+        conn.execute(
+            "DELETE FROM student_face_samples WHERE student_id=? AND school_id=?",
+            (student_id, school_id),
+        )
         conn.execute(
             "UPDATE students SET face_embedding_blob=NULL, face_photo_url=NULL, face_approved='REVOKED' WHERE id=?",
             (student_id,)
         )
+        if s_dict.get("user_id"):
+            conn.execute(
+                """UPDATE users
+                   SET avatar_url = CASE WHEN avatar_url LIKE '/uploads/faces/%' THEN NULL ELSE avatar_url END,
+                       verification_doc_url = CASE WHEN verification_doc_url LIKE '/uploads/faces/%' THEN NULL ELSE verification_doc_url END
+                   WHERE id=? AND school_id=?""",
+                (s_dict["user_id"], school_id),
+            )
 
-        # Record erasure in consent log
+        # 2. Xóa vật lý các tệp ảnh sinh trắc học trên đĩa VPS & trạm Edge (Right to Erasure)
+        removed_files = 0
+        faces_root = (UPLOAD_DIR / "faces").resolve()
+        if clean_code and faces_root.exists():
+            scoped_dir = (faces_root / str(school_id) / clean_code).resolve()
+            if scoped_dir.is_relative_to(faces_root) and scoped_dir.is_dir():
+                removed_files += sum(1 for p in scoped_dir.glob("*") if p.is_file())
+                shutil.rmtree(scoped_dir, ignore_errors=True)
+
+            if not other_school_same_code:
+                for suf in ("", "_left", "_right", "_tilt_up", "_tilt_down", "_tilt"):
+                    flat_file = (faces_root / f"{clean_code}{suf}.jpg").resolve()
+                    if flat_file.is_relative_to(faces_root) and flat_file.is_file():
+                        try:
+                            flat_file.unlink()
+                            removed_files += 1
+                        except Exception:
+                            pass
+
+                edge_faces = EDGE_DATA_DIR / "faces"
+                if edge_faces.is_dir():
+                    for suf in ("", "_left", "_right", "_tilt_up", "_tilt_down", "_tilt"):
+                        ef = edge_faces / f"{clean_code}{suf}.jpg"
+                        if ef.is_file():
+                            try:
+                                ef.unlink()
+                                removed_files += 1
+                            except Exception:
+                                pass
+                    cache_npz = edge_faces.parent / "faces_embeddings.npz"
+                    if cache_npz.is_file():
+                        try:
+                            cache_npz.unlink()
+                        except Exception:
+                            pass
+
+        # 3. Record erasure in consent log
         conn.execute(
             """INSERT INTO biometric_consent_records
                 (student_id, school_id, parent_user_id, consent_status, purpose, signed_at, revoked_at, device_info)
@@ -130,10 +194,14 @@ async def erase_biometric_data(
         )
         conn.commit()
 
-        log.info(f"[COMPLIANCE] Đã xóa sinh trắc học sinh #{student_id} ({dict(student).get('student_code')}) tại trường #{school_id}")
+        log.info(
+            f"[COMPLIANCE] Đã xóa sinh trắc học sinh #{student_id} ({clean_code}) "
+            f"tại trường #{school_id} (xóa vật lý {removed_files} tệp ảnh)."
+        )
         return {
             "status": "success",
-            "message": f"Đã xóa toàn bộ dữ liệu sinh trắc học của học sinh #{student_id}. Học sinh vẫn tồn tại trong hệ thống."
+            "removed_files": removed_files,
+            "message": f"Đã xóa toàn bộ dữ liệu sinh trắc học và {removed_files} tệp ảnh khuôn mặt của học sinh #{student_id}. Học sinh vẫn tồn tại trong hệ thống."
         }
     finally:
         conn.close()

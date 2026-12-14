@@ -28,11 +28,13 @@ export const leaveService = {
 };
 
 export const studentService = {
-  /** Lấy thông tin học sinh theo user_id (học sinh tự xem) */
-  getMyProfile: (schoolId) =>
-    api.get(`/api/v1/s/${schoolId}/students/me`),
+  /** Lấy hồ sơ học sinh hiện tại qua /api/v1/auth/me (tránh endpoint /students/me không tồn tại) */
+  getMyProfile: async () => {
+    const res = await api.get('/api/v1/auth/me');
+    return res?.user?.student_profile || null;
+  },
 
   /** Lấy danh sách con của phụ huynh */
   getMyChildren: (schoolId) =>
-    api.get(`/api/v1/s/${schoolId}/students/my-children`),
+    api.get(`/api/v1/s/${schoolId}/parents/my-children`),
 };

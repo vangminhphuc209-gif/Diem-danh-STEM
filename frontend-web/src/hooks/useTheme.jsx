@@ -15,7 +15,7 @@ export function ThemeProvider({ children }) {
     } catch {
       // ignore storage errors
     }
-    return 'dark';
+    return 'light';
   });
 
   useEffect(() => {
@@ -32,7 +32,7 @@ export function ThemeProvider({ children }) {
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#0B0F19' : '#F8FAFC');
+      metaTheme.setAttribute('content', theme === 'dark' ? '#080D1A' : '#F4F7FB');
     }
   }, [theme]);
 

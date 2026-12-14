@@ -5,17 +5,17 @@ Tách riêng toàn bộ logic kết nối MJPEG, Snapshot, phát hiện cổng s
 import json
 import logging
 import asyncio
-from pathlib import Path
 from typing import Optional, AsyncGenerator
 import httpx
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
+from app.config import EDGE_DATA_DIR
 from app.database import get_db
 
 log = logging.getLogger("stem.camera_stream")
 
-_PROJ_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-CONF_JSON = _PROJ_ROOT / "edge" / "data" / "cameras.json"
+CONF_JSON = EDGE_DATA_DIR / "cameras.json"
+MAX_FRAME_BUFFER = 4 * 1024 * 1024  # 4 MB max frame/stream buffer cap
 
 
 class CameraStreamService:
@@ -73,9 +73,11 @@ class CameraStreamService:
         client = httpx.AsyncClient(timeout=None)
         try:
             async with client.stream("GET", stream_url) as resp:
-                if resp.status_code == 200:
-                    async for chunk in resp.aiter_raw():
-                        yield chunk
+                if resp.status_code != 200:
+                    log.warning(f"Upstream MJPEG stream returned HTTP {resp.status_code} (port {target_port})")
+                    return
+                async for chunk in resp.aiter_raw():
+                    yield chunk
         except Exception as e:
             log.info(f"Client disconnected live stream (port {target_port}): {e}")
         finally:
@@ -98,13 +100,32 @@ class CameraStreamService:
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
                 async with client.stream("GET", stream_url) as resp:
+                    if resp.status_code != 200:
+                        log.warning(f"Upstream stream returned HTTP {resp.status_code} for snapshot (port {target_port})")
+                        raise HTTPException(
+                            503,
+                            f"Trạm camera (Cổng {target_port}) trả về HTTP {resp.status_code}."
+                        )
                     buf = b""
                     async for chunk in resp.aiter_raw():
+                        if len(buf) + len(chunk) > MAX_FRAME_BUFFER:
+                            log.warning(f"Snapshot buffer exceeded {MAX_FRAME_BUFFER} bytes (port {target_port})")
+                            raise HTTPException(
+                                502,
+                                f"Khung hình từ trạm camera (Cổng {target_port}) vượt quá giới hạn bộ đệm."
+                            )
                         buf += chunk
                         s = buf.find(b"\xff\xd8")
-                        e = buf.find(b"\xff\xd9", s + 2)
-                        if s != -1 and e != -1:
-                            return buf[s:e + 2]
+                        if s == -1:
+                            buf = buf[-1:] if buf.endswith(b"\xff") else b""
+                            continue
+                        if s > 0:
+                            buf = buf[s:]
+                        e = buf.find(b"\xff\xd9", 2)
+                        if e != -1:
+                            return buf[:e + 2]
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(503, f"Không thể chụp ảnh từ trạm camera (Cổng {target_port}): {e}")
 
@@ -120,13 +141,24 @@ class CameraStreamService:
         client = httpx.AsyncClient(timeout=None)
         try:
             async with client.stream("GET", stream_url) as resp:
+                if resp.status_code != 200:
+                    log.warning(
+                        f"Upstream stream returned HTTP {resp.status_code} for camera #{camera_id} WS (port {target_port})"
+                    )
+                    return
                 buf = b""
                 async for chunk in resp.aiter_raw():
+                    if len(buf) + len(chunk) > MAX_FRAME_BUFFER:
+                        log.warning(
+                            f"Camera #{camera_id} WS frame buffer exceeded {MAX_FRAME_BUFFER} bytes; closing stream"
+                        )
+                        buf = b""
+                        break
                     buf += chunk
                     while True:
                         s = buf.find(b"\xff\xd8")
                         if s == -1:
-                            buf = b""
+                            buf = buf[-1:] if buf.endswith(b"\xff") else b""
                             break
                         e = buf.find(b"\xff\xd9", s + 2)
                         if e == -1:

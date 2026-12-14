@@ -12,6 +12,7 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
   const [errors, setErrors] = useState({});
   const [generalError, setGeneralError] = useState('');
   const [successToast, setSuccessToast] = useState('');
+  const [pendingApproval, setPendingApproval] = useState('');
   // Đồng ý chia sẻ thông tin: null = chưa chọn, 'yes' = đồng ý, 'no' = không đồng ý
   const [consent, setConsent] = useState(null);
 
@@ -26,6 +27,7 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
       setErrors({});
       setGeneralError('');
       setSuccessToast('');
+      setPendingApproval('');
       setConsent(null);
       const timer = setTimeout(() => {
         usernameInputRef.current?.focus();
@@ -54,6 +56,7 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
   const handleSubmit = async (e) => {
     e.preventDefault();
     setGeneralError('');
+    setPendingApproval('');
     if (!validate()) return;
 
     setLoading(true);
@@ -75,7 +78,7 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
 
           if (userSchoolId) {
             localStorage.setItem('stem_school_id', userSchoolId);
-            if (['HEADMASTER', 'ADMIN', 'PLATFORM_ADMIN', 'TEACHER', 'INSPECTOR'].includes(res.user?.role)) {
+            if (['HEADMASTER', 'VICE_PRINCIPAL', 'ADMIN', 'PLATFORM_ADMIN', 'TEACHER', 'INSPECTOR'].includes(res.user?.role)) {
               window.location.href = `/app/index.html?school_id=${userSchoolId}`;
             } else {
               window.location.reload();
@@ -93,6 +96,10 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
         setGeneralError(res.detail || res.message || 'Tên đăng nhập hoặc mật khẩu không chính xác.');
       }
     } catch (err) {
+      if (err.status === 403 && err.data?.detail?.code === 'PENDING_LOGIN_APPROVAL') {
+        setPendingApproval(err.data.detail.message || 'Tài khoản đang chờ Giáo viên chủ nhiệm hoặc Ban Giám Hiệu duyệt.');
+        return;
+      }
       setGeneralError(err.message || 'Lỗi kết nối đến máy chủ. Vui lòng thử lại sau.');
     } finally {
       setLoading(false);
@@ -107,6 +114,17 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, onSwitchToRegister
           <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2.5 animate-fadeIn">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span className="font-semibold">{successToast}</span>
+          </div>
+        )}
+
+        {/* Chờ GVCN / BGH duyệt lần đăng nhập đầu tiên */}
+        {pendingApproval && (
+          <div role="status" className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div>
+              <p className="font-bold mb-0.5">Đang chờ duyệt</p>
+              <p>{pendingApproval}</p>
+            </div>
           </div>
         )}
 

@@ -96,8 +96,10 @@ backend/*.db
 backend/data/*.db
 edge/data/*.db
 
-# --- 9. Backups & Compressed Archives ---
+# --- 9. Backups, Encrypted Archives & Compressed Files ---
 backups/
+backend/data/backups/
+*.enc
 *.bak
 *.bak*
 *.backup
@@ -112,6 +114,9 @@ frontend-web_backup_*
 frontend-web/app.backup/
 
 # --- 10. Dynamic Uploads, Violations, Face Captures & Data ---
+backend/uploads/avatars/*
+!backend/uploads/avatars/.gitkeep
+backend/uploads/idcard_*
 backend/uploads/proofs/*
 !backend/uploads/proofs/.gitkeep
 backend/uploads/faces/*
@@ -139,3 +144,16 @@ exports/*.pdf
 
 # --- 12. External Tooling ---
 claude/
+
+# Du lieu tram tam cua bo kiem thu backend & file ke hoach phien
+backend/tests/_edge_data_tmp/
+backend/tests/_assistant_docs_tmp/
+.planning/
+task_plan.md
+findings.md
+progress.md
+
+# Anh than ao hoc sinh (bo phan loai ao) - du lieu ca nhan, khong dua len git
+edge/data/shirt_collect/
+edge/data/shirt_dataset/
+edge/data/shirt_dataset_real/

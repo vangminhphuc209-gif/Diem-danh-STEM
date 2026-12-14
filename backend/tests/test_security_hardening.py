@@ -84,6 +84,8 @@ def test_refresh_token_rotation_and_password_change_revocation(client):
         "role": "STUDENT",
     })
     assert reg.status_code == 200, reg.text
+    from tests.conftest import approve_student_login
+    approve_student_login(f"rot_{uid}")
 
     login = client.post("/api/v1/auth/login", json={
         "username_or_phone": f"rot_{uid}",
@@ -303,3 +305,19 @@ def test_account_lockout_and_otp_lockout(client, monkeypatch):
         assert r_locked.status_code == 429
     finally:
         clear_auth_failures(f"acct_login:{username}")
+
+
+def test_http_via_cloudflare_redirects_to_https(client):
+    """Vào tên miền bằng http:// (qua Cloudflare) phải chuyển sang https, vì trình duyệt chặn camera trên http.
+    Truy cập LAN / localhost (không có cf-ray) và lượt https giữ nguyên."""
+    cf_http = {"cf-ray": "t", "cf-visitor": '{"scheme":"http"}', "x-forwarded-proto": "http", "host": "edusams.pro.vn"}
+    r = client.get("/app/index.html?school_id=10", headers=cf_http, follow_redirects=False)
+    assert r.status_code == 301
+    assert r.headers["location"] == "https://edusams.pro.vn/app/index.html?school_id=10"
+    r = client.post("/api/v1/auth/login", headers=cf_http, json={}, follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"].startswith("https://edusams.pro.vn/")
+    cf_https = {"cf-ray": "t", "cf-visitor": '{"scheme":"https"}', "x-forwarded-proto": "https", "host": "edusams.pro.vn"}
+    assert client.get("/health", headers=cf_https, follow_redirects=False).status_code == 200
+    assert client.get("/health", follow_redirects=False).status_code == 200
+    bad_host = {"cf-ray": "t", "cf-visitor": '{"scheme":"http"}', "host": "evil.com/x"}
+    assert client.get("/health", headers=bad_host, follow_redirects=False).status_code == 200

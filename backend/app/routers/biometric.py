@@ -19,8 +19,8 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 from pydantic import BaseModel, Field
 
 from app.database import get_db
-from app.config import UPLOAD_DIR, MAX_UPLOAD_MB
-from app.core.deps import get_current_user, get_current_user_optional, require_role
+from app.config import UPLOAD_DIR, MAX_UPLOAD_MB, EDGE_DATA_DIR
+from app.core.deps import get_current_user, get_current_user_optional, require_role, FACE_WRITE_ROLES
 
 router = APIRouter(tags=["Biometric"])
 log    = logging.getLogger("stem.biometric")
@@ -154,9 +154,9 @@ async def upload_biometric_samples(
             student_id = stu["id"]
             student_code = stu["student_code"]
         else:
-            # Giáo viên / Ban Giám Hiệu / Quản trị viên (phụ huynh, giám thị... không được nạp sinh trắc học hộ)
-            if current_user.get("role") not in ("TEACHER", "HEADMASTER", "ADMIN", "PLATFORM_ADMIN"):
-                raise HTTPException(403, "Chỉ học sinh (cho chính mình) hoặc giáo viên / Ban Giám Hiệu mới được nạp ảnh sinh trắc học.")
+            # Giáo viên / Quản trị viên (BGH, phụ huynh, giám thị... không được nạp sinh trắc học hộ)
+            if current_user.get("role") not in FACE_WRITE_ROLES:
+                raise HTTPException(403, "Chỉ học sinh (cho chính mình) hoặc giáo viên mới được nạp ảnh sinh trắc học.")
             if not student_code and student_id:
                 s_row = conn.execute("SELECT student_code FROM students WHERE id=? AND school_id=?", (student_id, req.school_id)).fetchone()
                 if s_row:
@@ -222,39 +222,30 @@ async def upload_biometric_samples(
         best_tilt_path = None
         min_yaw_diff = 999.0
 
+        from app.core.security import decode_and_validate_image_b64
+        from app.core.crypto import write_private_file
+
         for s in req.samples:
             img_data = s.image_base64 or s.image_data or ""
             if not img_data:
                 continue
-            if "," in img_data:
-                img_data = img_data.split(",", 1)[1]
             try:
-                raw_bytes = base64.b64decode(img_data)
-            except Exception as e:
-                log.warning(f"Lỗi giải mã base64 sample {s.sample_index}: {e}")
+                clean_bytes, _ext = decode_and_validate_image_b64(img_data, max_mb=3)
+            except ValueError as e:
+                msg = str(e)
+                if "kích thước cho phép" in msg:
+                    raise HTTPException(413, f"Mẫu ảnh {s.sample_index} vượt quá kích thước cho phép (3MB).")
+                log.warning(f"Mẫu ảnh {s.sample_index} không hợp lệ, bỏ qua: {e}")
                 continue
 
-            if len(raw_bytes) > MAX_SAMPLE_BYTES:
-                raise HTTPException(413, f"Mẫu ảnh {s.sample_index} vượt quá kích thước cho phép (3MB).")
-
-            total_upload_bytes += len(raw_bytes)
+            total_upload_bytes += len(clean_bytes)
             if total_upload_bytes > MAX_TOTAL_BYTES:
                 raise HTTPException(413, f"Tổng dung lượng mẫu ảnh vượt quá giới hạn ({MAX_UPLOAD_MB}MB).")
 
-            # Magic bytes validation: JPEG, PNG, WEBP
-            is_valid_image = (
-                raw_bytes.startswith(b"\xff\xd8\xff") or
-                raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") or
-                raw_bytes.startswith(b"RIFF")
-            )
-            if not is_valid_image:
-                log.warning(f"Mẫu ảnh {s.sample_index} không có header ảnh hợp lệ, bỏ qua.")
-                continue
-
-            file_name = f"sample_{s.sample_index}_{s.angle_type.lower()}.jpg"
+            safe_angle = re.sub(r"[^a-z0-9_]", "", s.angle_type.lower()) or "center"
+            file_name = f"sample_{int(s.sample_index)}_{safe_angle}.jpg"
             file_path = student_dir / file_name
-            with open(file_path, "wb") as f:
-                f.write(raw_bytes)
+            write_private_file(file_path, clean_bytes, encrypt=False)
 
             img_rel_url = f"/uploads/faces/{req.school_id}/{student_code}/{file_name}"
 
@@ -290,7 +281,7 @@ async def upload_biometric_samples(
             raise HTTPException(400, "Không có mẫu ảnh hợp lệ nào được lưu.")
 
         if not best_center_path and saved_samples:
-            best_center_path = student_dir / f"sample_{saved_samples[0]['sample_index']}_{saved_samples[0]['angle_type'].lower()}.jpg"
+            best_center_path = student_dir / saved_samples[0]["url"].rsplit("/", 1)[-1]
             best_center_url = saved_samples[0]['url']
 
         # 4. Đồng bộ ảnh avatar chính diện và góc nghiêng vào uploads/faces và edge/data/faces
@@ -299,8 +290,7 @@ async def upload_biometric_samples(
             avatar_main_path = UPLOAD_DIR / "faces" / f"{student_code}.jpg"
             shutil.copyfile(str(best_center_path), str(avatar_main_path))
 
-            from app.config import BASE_DIR
-            edge_faces_dir = BASE_DIR.parent / "edge" / "data" / "faces"
+            edge_faces_dir = EDGE_DATA_DIR / "faces"
             if edge_faces_dir.parent.exists():
                 edge_faces_dir.mkdir(parents=True, exist_ok=True)
                 try:
@@ -413,7 +403,7 @@ async def get_student_biometric_samples(
                     raise HTTPException(403, "Bạn chỉ có thể xem dữ liệu sinh trắc học của chính mình.")
             finally:
                 conn_check.close()
-        elif current.get("role") not in ("TEACHER", "INSPECTOR", "HEADMASTER"):
+        elif current.get("role") not in ("TEACHER", "INSPECTOR", "HEADMASTER", "VICE_PRINCIPAL"):
             raise HTTPException(403, "Bạn không có quyền truy cập dữ liệu sinh trắc học này.")
 
     conn = get_db()

@@ -33,10 +33,28 @@ _CANDIDATE_DIRS = [
     BASE_DIR.parent / "backend" / "data",
     BASE_DIR.parent / "data",
 ]
-MODEL_PATH    = next((d / "uniform_model_v2.tflite" for d in _CANDIDATE_DIRS if (d / "uniform_model_v2.tflite").exists()), BASE_DIR / "data" / "uniform_model_v2.tflite")   # v2: 2 nhãn [dan_toc / other]
-LABELS_PATH   = next((d / "uniform_labels_v2.json" for d in _CANDIDATE_DIRS if (d / "uniform_labels_v2.json").exists()), BASE_DIR / "data" / "uniform_labels_v2.json")    # v2: nhãn tương ứng
+# Ưu tiên model 54 dân tộc (uniform_model_54.tflite) nếu đã huấn luyện, fallback về v2 (2 nhãn)
+MODEL_PATH_54  = next((d / "uniform_model_54.tflite" for d in _CANDIDATE_DIRS if (d / "uniform_model_54.tflite").exists()), None)
+LABELS_PATH_54 = next((d / "uniform_labels_54.json" for d in _CANDIDATE_DIRS if (d / "uniform_labels_54.json").exists()), None)
+if MODEL_PATH_54 and LABELS_PATH_54:
+    MODEL_PATH  = MODEL_PATH_54
+    LABELS_PATH = LABELS_PATH_54
+else:
+    MODEL_PATH  = next((d / "uniform_model_v2.tflite" for d in _CANDIDATE_DIRS if (d / "uniform_model_v2.tflite").exists()), BASE_DIR / "data" / "uniform_model_v2.tflite")
+    LABELS_PATH = next((d / "uniform_labels_v2.json" for d in _CANDIDATE_DIRS if (d / "uniform_labels_v2.json").exists()), BASE_DIR / "data" / "uniform_labels_v2.json")
 IMAGE_SIZE    = (224, 224)
 CONFIDENCE_THRESHOLD = 0.55  # Độ tự tin tối thiểu, thấp hơn = "Không rõ"
+
+try:
+    from uniform.ethnic_54 import (
+        ETHNIC_SLUG_SET, is_ethnic_label, format_ethnic_name,
+        normalize_ethnic_slug, EthnicVisionVerifier,
+    )
+except ImportError:
+    from ethnic_54 import (
+        ETHNIC_SLUG_SET, is_ethnic_label, format_ethnic_name,
+        normalize_ethnic_slug, EthnicVisionVerifier,
+    )
 
 
 # ==================== QUY ĐỊNH TRANG PHỤC THEO NGÀY ====================
@@ -46,7 +64,8 @@ class UniformRule(Enum):
     AO_CO_DO           = "ao_co_do"             # Thứ 4: Áo cờ đỏ sao vàng, quần dài tối màu
     AO_DOAN            = "ao_doan"              # Thứ 6: Áo Thanh niên Việt Nam, quần dài tối màu
     TU_DO_CO_CO        = "tu_do_co_co"          # Tự do có cổ
-    NGHI               = "nghi"                 # Thứ 7, Chủ nhật
+    TOI_QUAN_DAI       = "toi_quan_dai"         # Buổi tối: áo tự do, quần dài
+    NGHI              = "nghi"                 # Thứ 7, Chủ nhật
 
 
 # weekday(): 0=Thứ 2, 1=Thứ 3, 2=Thứ 4, 3=Thứ 5, 4=Thứ 6, 5=Thứ 7, 6=CN
@@ -60,13 +79,28 @@ WEEKDAY_RULES = {
     6: UniformRule.NGHI,                # Chủ Nhật: Nghỉ
 }
 
+# Buổi chiều: chỉ Thứ 2 khác buổi sáng (sáng áo dân tộc, chiều áo cờ đỏ sao vàng)
+WEEKDAY_RULES_AFTERNOON = {**WEEKDAY_RULES, 0: UniformRule.AO_CO_DO}
+try:
+    from config import UNIFORM_AFTERNOON_START_HOUR as AFTERNOON_START_HOUR
+except Exception:
+    AFTERNOON_START_HOUR = 12   # Tu 12:00 tro di tinh la buoi chieu
+try:
+    from config import UNIFORM_EVENING_START_HOUR as EVENING_START_HOUR
+except Exception:
+    EVENING_START_HOUR = 18     # Tu 18:00 tro di: buoi toi -> ao tu do, quan dai
+
+# Thu dung cho Color Analyzer theo tung quy dinh (tach khoi thu thuc te)
+_COLOR_WEEKDAY = {"ao_trang": 1, "ao_co_do": 2, "ao_doan": 4}
+
 # Hiển thị tiếng Việt theo đúng quy định nhà trường
 RULE_DISPLAY = {
-    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phục truyền thống của dân tộc",
-    UniformRule.AO_TRANG           : "Áo trắng đồng phục, quần dài màu đen",
-    UniformRule.AO_CO_DO           : "Áo cờ đỏ sao vàng, quần dài tối màu",
-    UniformRule.AO_DOAN            : "Áo Thanh niên Việt Nam, quần dài tối màu",
+    UniformRule.TRANG_PHUC_DAN_TOC : "Trang phục truyền thống của dân tộc (hoặc áo khoác trường)",
+    UniformRule.AO_TRANG           : "Áo trắng đồng phục, quần dài màu đen (hoặc áo khoác trường)",
+    UniformRule.AO_CO_DO           : "Áo cờ đỏ sao vàng, quần dài tối màu (hoặc áo khoác trường)",
+    UniformRule.AO_DOAN            : "Áo Thanh niên Việt Nam, quần dài tối màu (hoặc áo khoác trường)",
     UniformRule.TU_DO_CO_CO        : "Tự do (áo có cổ)",
+    UniformRule.TOI_QUAN_DAI       : "Buổi tối: áo tự do, quần dài",
     UniformRule.NGHI               : "Ngày nghỉ",
 }
 # Màu hiển thị trên camera (BGR)
@@ -121,6 +155,22 @@ class UniformChecker:
                 print("[WARN] Không tìm thấy person_detector.py — bỏ qua HOG detection.")
             except Exception as e:
                 print(f"[WARN] PersonDetector lỗi: {e}")
+
+        # ── Hybrid AI nhận diện 54 dân tộc Việt Nam (Gemini Vision chạy ngầm + tự tích lũy dataset) ──
+        try:
+            from config import ETHNIC_54_VISION_ENABLE, ETHNIC_54_AUTO_COLLECT, ETHNIC_54_CACHE_TTL_S
+        except Exception:
+            ETHNIC_54_VISION_ENABLE, ETHNIC_54_AUTO_COLLECT, ETHNIC_54_CACHE_TTL_S = True, True, 600
+        self.ethnic_verifier = EthnicVisionVerifier(
+            enabled=ETHNIC_54_VISION_ENABLE,
+            auto_collect=ETHNIC_54_AUTO_COLLECT,
+            cache_ttl_s=ETHNIC_54_CACHE_TTL_S,
+        )
+        self.is_54_class_model = any(normalize_ethnic_slug(lb) in ETHNIC_SLUG_SET for lb in self.labels)
+        if self.is_54_class_model:
+            print(f"[OK] Đã kích hoạt model OFFLINE 54 dân tộc ({len(self.labels)} nhãn).")
+        elif self.ethnic_verifier.available:
+            print("[OK] Đã kích hoạt AI Hybrid 54 dân tộc (TFLite realtime + Gemini Vision nền).")
 
     def _load_model(self):
         """Nạp model TFLite vào bộ nhớ."""
@@ -188,30 +238,41 @@ class UniformChecker:
     # LOGIC QUY ĐỊNH THEO NGÀY
     # ------------------------------------------------------------------
     @staticmethod
-    def get_today_rule(weekday: int = None) -> UniformRule:
+    def get_today_rule(weekday: int = None, hour: int = None) -> UniformRule:
         """Trả về quy định trang phục hôm nay."""
         if weekday is None:
             weekday = datetime.now().weekday()
-        return WEEKDAY_RULES.get(weekday, UniformRule.NGHI)
+        if hour is None:
+            hour = datetime.now().hour
+        rules = WEEKDAY_RULES_AFTERNOON if hour >= AFTERNOON_START_HOUR else WEEKDAY_RULES
+        rule = rules.get(weekday, UniformRule.NGHI)
+        # Buoi toi (Thu 2..Thu 6): ao tu do, chi yeu cau quan dai
+        if hour >= EVENING_START_HOUR and rule != UniformRule.NGHI:
+            return UniformRule.TOI_QUAN_DAI
+        return rule
 
     @staticmethod
-    def get_today_rule_display(weekday: int = None) -> str:
-        rule = UniformChecker.get_today_rule(weekday)
+    def get_today_rule_display(weekday: int = None, hour: int = None) -> str:
+        rule = UniformChecker.get_today_rule(weekday, hour)
         return RULE_DISPLAY[rule]
 
     # ------------------------------------------------------------------
     # NHẬN DIỆN TRANG PHỤC
     # ------------------------------------------------------------------
     def predict(self, frame: np.ndarray, body_box: tuple = None,
-                weekday_override: int = None) -> dict:
+                weekday_override: int = None, hour_override: int = None,
+                face_box: tuple = None, track_key: str = None,
+                sync_vision: bool = False) -> dict:
         """
         Nhan dien trang phuc trong anh.
 
         Luong xu ly:
-        - Thu 2: TFLite AI → [trang_phuc_dan_toc | other]
+        - Thu 2..Thu 6: Ao khoac dong phuc truong mac ngoai -> OK (Color Analyzer)
+        - Thu 2 chieu (tu AFTERNOON_START_HOUR): ao co do sao vang (nhu Thu 4)
+        - Thu 2 sang: TFLite AI → [trang_phuc_dan_toc | other]
             + other → UNCLEAR → camera chup + upload cloud
         - Thu 3, 5: Color Analyzer (ao trang + quan toi)
-        - Thu 4: SKIP (tu do co co - khong check tu dong)
+        - Thu 4: Color Analyzer (ao co do sao vang + quan toi)
         - Thu 6: Color Analyzer (ao xanh + quan toi)
         - Thu 7, CN: SKIP (nghi)
 
@@ -220,7 +281,7 @@ class UniformChecker:
             body_box        : (x,y,w,h) override. None = tu dong dung HOG
             weekday_override: Override thu trong tuan (dung khi test)
         """
-        today_rule = self.get_today_rule(weekday_override)
+        today_rule = self.get_today_rule(weekday_override, hour_override)
         rule_text  = RULE_DISPLAY[today_rule]
         weekday    = weekday_override if weekday_override is not None else datetime.now().weekday()
 
@@ -232,18 +293,63 @@ class UniformChecker:
         # ---- XAC DINH BODY BOX (HOG hoac override) ----
         if body_box is None:
             # Dung HOG person detector tu dong
-            detections = self.get_body_boxes(frame)
+            detections = [d for d in self.get_body_boxes(frame)
+                          if d.get("source") != "full_frame"]
             # Lay detection dau tien (lon nhat / chinh xac nhat)
             detected   = detections[0] if detections else None
             body_box   = detected["body_box"] if detected else None
 
+        # ---- [fix] KHONG CO NGUOI THAT -> KHONG CHAM (tranh cham tuong/nen thanh "sai ao") ----
+        if body_box is None:
+            return self._result("khong_co_nguoi", 0.0, True, rule_text, "SKIP",
+                                "Khong phat hien nguoi - bo qua kiem tra trang phuc")
+
+        # ---- [fix] NGUOI BI CAT O MEP KHUNG HINH -> KHONG CHAM ----
+        # Chi thay 1 phan nguoi: vung "ao" roi vao tay, ghe xanh, do vat ben canh -> bao sai oan
+        # (da gap: mat sat mep trai x=0..8 -> "phat hien co do / xanh duong").
+        fh_, fw_ = frame.shape[:2]
+        edge_m = 6
+        bx_, by_, bw_, bh_ = body_box
+        cut_body = bx_ <= edge_m or bx_ + bw_ >= fw_ - edge_m
+        cut_face = False
+        if face_box is not None:
+            try:
+                ft_, fr_, fb_, fl_ = face_box
+                cut_face = (fl_ <= edge_m or ft_ <= edge_m or fr_ >= fw_ - edge_m or fb_ >= fh_ - edge_m)
+            except Exception:
+                cut_face = False
+        if cut_body or cut_face:
+            return self._result("mep_khung", 0.0, True, rule_text, "SKIP",
+                                "Nguoi o mep khung hinh (chi thay 1 phan) - bo qua kiem tra trang phuc")
+
+        # ---- BUOI TOI: AO TU DO, CHI KIEM TRA QUAN DAI ----
+        if today_rule == UniformRule.TOI_QUAN_DAI:
+            r = self.color_analyzer.check_long_pants(frame, body_box)
+            return {
+                "label"        : r.pants_color,
+                "confidence"   : 1.0,
+                "is_correct"   : r.status == "OK",
+                "rule"         : rule_text,
+                "status"       : r.status,
+                "message"      : r.message,
+                "color_result" : r,
+                "body_box"     : body_box,
+            }
+
         # ---- THU 3, 5, 6: DUNG COLOR ANALYZER ----
         if today_rule in (UniformRule.AO_TRANG, UniformRule.AO_CO_DO, UniformRule.AO_DOAN):
-            color_result = self.color_analyzer.check(frame, body_box, weekday)
+            # Dung "thu" tuong ung voi quy dinh (vd chieu Thu 2 = ao co do -> kiem nhu Thu 4)
+            color_result = self.color_analyzer.check(frame, body_box, _COLOR_WEEKDAY[today_rule.value], face_box=face_box)
 
             is_correct = color_result.status == "OK"
             status     = color_result.status
             msg        = color_result.message
+            if status == "FAIL":
+                _d = color_result.debug_colors or {}
+                print(f"  [UNIFORM DEBUG] {msg[:50]} | box={body_box} face={_d.get('_face_box')} "
+                      f"zone={_d.get('_shirt_zone')} pose={_d.get('_used_pose')} "
+                      f"w={_d.get('white_ratio')} r={_d.get('red_ratio')} c={_d.get('conflict_ratio')} "
+                      f"dk={_d.get('dark_pants_ratio')}")
 
             return {
                 "label"        : color_result.shirt_color,
@@ -256,10 +362,19 @@ class UniformChecker:
                 "body_box"     : body_box,
             }
 
-        # ---- THU 2: DUNG TFLITE AI (trang phuc dan toc) ----
-        if not self.is_model_ready():
-            return self._result("unknown", 0.0, False, rule_text, "NO_MODEL",
-                                "Model chua duoc training")
+        # ---- THU 2: AO KHOAC TRUONG -> OK, neu khong thi DUNG TFLITE AI (trang phuc dan toc) ----
+        jacket_res = self.color_analyzer.check(frame, body_box, weekday, face_box=face_box)
+        if jacket_res.status == "OK":
+            return {
+                "label"        : jacket_res.shirt_color,
+                "confidence"   : jacket_res.shirt_ratio,
+                "is_correct"   : True,
+                "rule"         : rule_text,
+                "status"       : "OK",
+                "message"      : jacket_res.message,
+                "color_result" : jacket_res,
+                "body_box"     : body_box,
+            }
 
         # Cat vung than nguoi cho AI
         if body_box is not None:
@@ -276,6 +391,29 @@ class UniformChecker:
         if region.size == 0:
             region = frame
 
+        # Helper gọi AI Hybrid 54 dân tộc (không block camera khi chạy realtime)
+        def _query_ethnic_54():
+            if not getattr(self, "ethnic_verifier", None) or not self.ethnic_verifier.available:
+                return None
+            if sync_vision:
+                return self.ethnic_verifier.classify_sync(region)
+            v_key = track_key or (f"box_{body_box[0]//40}_{body_box[1]//40}" if body_box else "frame_0")
+            return self.ethnic_verifier.submit_async(v_key, region)
+
+        if not self.is_model_ready():
+            v54 = _query_ethnic_54()
+            if v54 and v54.get("is_ethnic") and v54.get("confidence", 0.0) >= 0.60:
+                slug = v54["slug"]
+                res = self._result(
+                    slug, v54["confidence"], True, rule_text, "OK",
+                    f"OK: Trang phuc {v54['name_ascii']} ({v54['confidence']*100:.0f}%)"
+                )
+                res["ethnic_name"] = v54["name_vi"]
+                res["body_box"] = body_box
+                return res
+            return self._result("unknown", 0.0, False, rule_text, "NO_MODEL",
+                                "Model chua duoc training")
+
         img = cv2.resize(region, IMAGE_SIZE)
         img = img.astype(np.float32) / 255.0
         img = np.expand_dims(img, axis=0)
@@ -288,6 +426,30 @@ class UniformChecker:
         confidence      = float(np.max(output))
         predicted_label = self.labels[predicted_idx] if predicted_idx < len(self.labels) else "unknown"
 
+        # ── Nếu model TFLite hiện tại là 54 dân tộc và đã tự tin → trả kết quả offline ngay ──
+        if self.is_54_class_model and confidence >= CONFIDENCE_THRESHOLD and is_ethnic_label(predicted_label):
+            name_asc = format_ethnic_name(predicted_label, ascii_only=True)
+            name_vi  = format_ethnic_name(predicted_label, ascii_only=False)
+            res = self._result(
+                predicted_label, confidence, True, rule_text, "OK",
+                f"OK: Trang phuc {name_asc} ({confidence*100:.0f}%)"
+            )
+            res["ethnic_name"] = name_vi
+            res["body_box"] = body_box
+            return res
+
+        # ── Kiểm tra AI Hybrid 54 dân tộc (khi dùng model v2 2-nhãn hoặc TFLite chưa chắc chắn) ──
+        v54 = _query_ethnic_54()
+        if v54 and v54.get("is_ethnic") and v54.get("confidence", 0.0) >= 0.60:
+            slug = v54["slug"]
+            res = self._result(
+                slug, v54["confidence"], True, rule_text, "OK",
+                f"OK: Trang phuc {v54['name_ascii']} ({v54['confidence']*100:.0f}%)"
+            )
+            res["ethnic_name"] = v54["name_vi"]
+            res["body_box"] = body_box
+            return res
+
         # ── Confidence thap → UNCLEAR ──
         if confidence < CONFIDENCE_THRESHOLD:
             return self._result(
@@ -296,18 +458,17 @@ class UniformChecker:
             )
 
         # ── Nhan "other" → UNCLEAR (trang phuc khong phai dan toc) ──
-        # Hoc sinh co the dang mac trang phuc tan tien chua trong dataset
-        # → UNCLEAR de nguoi giam sat xem xet, camera se chup lai
         if predicted_label == "other":
             return self._result(
                 "other", confidence, False, rule_text, "UNCLEAR",
                 f"Trang phuc khong xac dinh ({confidence*100:.0f}%) → Se chup anh kiem tra"
             )
 
-        # ── Nhan "trang_phuc_dan_toc" → OK ──
+        # ── Nhan "trang_phuc_dan_toc" (hoặc 1 trong 54 dân tộc) → OK ──
         is_correct = self._check_rule(predicted_label, today_rule)
         if is_correct:
-            msg    = f"OK: Trang phuc dan toc ({confidence*100:.0f}%)"
+            name_asc = format_ethnic_name(predicted_label, ascii_only=True)
+            msg    = f"OK: {name_asc} ({confidence*100:.0f}%)"
             status = "OK"
         else:
             msg    = f"SAI: Can mac trang phuc dan toc ({confidence*100:.0f}%)"
@@ -315,6 +476,7 @@ class UniformChecker:
 
         result = self._result(predicted_label, confidence, is_correct,
                               rule_text, status, msg)
+        result["ethnic_name"] = format_ethnic_name(predicted_label, ascii_only=False) if is_correct else ""
         result["body_box"] = body_box
         return result
 
@@ -327,7 +489,12 @@ class UniformChecker:
         if isinstance(track, dict):
             body_box = track.get("body_box", None)
 
-        result = self.predict(frame, body_box=body_box, weekday_override=weekday_override)
+        face_box = track.get("face_location") if isinstance(track, dict) else getattr(track, "face_location", None)
+        sid = track.get("student_id") if isinstance(track, dict) else getattr(track, "student_id", None)
+        tid = track.get("id") if isinstance(track, dict) else getattr(track, "id", None)
+        t_key = f"stu_{sid}" if sid else (f"trk_{tid}" if tid is not None else None)
+        result = self.predict(frame, body_box=body_box, weekday_override=weekday_override,
+                              face_box=face_box, track_key=t_key)
 
         status = result.get("status", "UNCLEAR")
         msg    = result.get("message", "")
@@ -417,8 +584,9 @@ class UniformChecker:
 
     def _check_rule(self, predicted_label: str, rule: UniformRule) -> bool:
         """Kiểm tra nhãn dự đoán có khớp với quy định hôm nay không."""
+        if rule == UniformRule.TRANG_PHUC_DAN_TOC:
+            return is_ethnic_label(predicted_label)
         mapping = {
-            UniformRule.TRANG_PHUC_DAN_TOC : ["trang_phuc_dan_toc"],
             UniformRule.AO_TRANG           : ["ao_trang"],
             UniformRule.AO_DOAN            : ["ao_doan"],
             UniformRule.AO_CO_DO           : ["co_do", "ao_co_do"],

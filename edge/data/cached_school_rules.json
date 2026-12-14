@@ -13,11 +13,11 @@
       "today_rule": {
         "day": "Thứ Tư",
         "date": "2026-09-16",
-        "shirt": "WHITE_SHIRT",
-        "pants": "BLACK",
-        "shirt_name": "Áo trắng",
-        "pants_name": "Quần đen",
-        "description": "Hôm nay kiểm tra nề nếp trang phục: Mặc áo trắng và quần đen (hoặc tối màu)."
+        "shirt": "CO_DO_SAO_VANG",
+        "pants": "DARK",
+        "shirt_name": "Áo cờ đỏ sao vàng",
+        "pants_name": "Quần dài tối màu",
+        "description": "Thứ Tư: Mặc áo cờ đỏ sao vàng và quần dài tối màu."
       },
       "shirt": {
         "required_types": [
@@ -39,7 +39,7 @@
       "schedule": {
         "monday": "Trang phục dân tộc",
         "tuesday": "Áo trắng + Quần đen",
-        "wednesday": "Áo trắng + Quần đen",
+        "wednesday": "Áo cờ đỏ sao vàng + Quần dài tối màu",
         "thursday": "Áo trắng + Quần đen",
         "friday": "Áo đoàn viên",
         "saturday": "Nghỉ",

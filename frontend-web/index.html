@@ -3,22 +3,35 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Điểm Danh STEM — School Micro-Social Platform</title>
+  <title>EduSAMS — Cổng Điểm Danh AI & Kết Nối Học Đường STEM</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <meta name="theme-color" content="#0b0f19">
+  <meta name="theme-color" content="#F4F7FB">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="apple-touch-icon" href="/assets/icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/biometric-scanner.css?v=2.3.0">
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/biometric-scanner.css?v=2.4.0">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('edusams_theme');
+        var isDark = saved === 'dark';
+        if (isDark) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
-<body class="antialiased selection:bg-sky-500/30 selection:text-sky-200">
+<body class="antialiased selection:bg-blue-600/20 selection:text-blue-900 dark:selection:bg-sky-400/30 dark:selection:text-sky-100">
   <div id="root"></div>
 
   <!-- Biometric scanner script for FaceID verification -->
-  <script src="/assets/js/biometric-scanner.js?v=2.3.0"></script>
+  <script src="/assets/js/biometric-scanner.js?v=2.3.1"></script>
 
   <!-- React 18 Application Entrypoint -->
   <script type="module" src="/src/main.jsx"></script>

@@ -28,7 +28,8 @@ class CameraOcclusionDetector:
         threshold_percent: float = 60.0,
         min_consecutive_frames: int = 12,
         cooldown_seconds: float = 45.0,
-        on_alert_callback: Optional[Callable[[float, str], None]] = None
+        on_alert_callback: Optional[Callable[[float, str], None]] = None,
+        min_duration_s: float = 5.0
     ):
         """
         :param threshold_percent: Tỉ lệ che khuất tối thiểu để coi là bị che (mặc định 60%).
@@ -41,6 +42,11 @@ class CameraOcclusionDetector:
         self.min_consecutive_frames = int(min_consecutive_frames)
         self.cooldown_seconds = float(cooldown_seconds)
         self.on_alert_callback = on_alert_callback
+        # Phai bi che LIEN TUC it nhat chung nay giay (thoi gian thuc) moi bao dong.
+        # Dem frame thoi la khong du: khi luong RTSP bi dung, camera tra lai CUNG 1 khung hong
+        # nhieu lan -> du 10 frame trong < 1 giay -> bao dong gia.
+        self.min_duration_s = float(min_duration_s)
+        self.occluded_since: Optional[float] = None
 
         self.consecutive_occluded = 0
         self.consecutive_clear = 0
@@ -125,6 +131,22 @@ class CameraOcclusionDetector:
         except Exception:
             return 0.0
 
+    @staticmethod
+    def is_corrupt_frame(frame: np.ndarray) -> bool:
+        """Khung hong do loi giai ma H.264/H.265 khi luong RTSP chap chon: gan nhu 1 mau xam
+        trung tinh dong nhat (thuong ~128). Vat che that (tay, vai, giay) khong bao gio phang
+        va xam trung tinh tuyet doi nhu vay -> bo qua, khong tinh la che khuat."""
+        if frame is None or frame.size == 0:
+            return True
+        try:
+            small = cv2.resize(frame, (80, 60))
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[:, :, 1]
+            return (95.0 <= float(gray.mean()) <= 165.0 and float(gray.std()) < 4.0
+                    and float(sat.mean()) < 10.0)
+        except Exception:
+            return False
+
     def trigger_hardware_tamper(self, reason: str = "Hardware Tamper Switch Triggered"):
         """
         [KỸ THUẬT 4] Cảm biến phần cứng tích hợp (Hardware Tamper Switch):
@@ -145,15 +167,23 @@ class CameraOcclusionDetector:
         :return: (is_currently_occluded, occlusion_percent, alert_just_triggered)
         """
         now = time.time()
-        self.current_occlusion_percent = self.analyze_frame(frame)
         alert_triggered = False
+
+        # Khung hong do loi giai ma (mat tin hieu) -> khong ket luan gi, giu nguyen trang thai
+        if self.is_corrupt_frame(frame):
+            return self.is_occluded, self.current_occlusion_percent, False
+
+        self.current_occlusion_percent = self.analyze_frame(frame)
 
         if self.current_occlusion_percent >= self.threshold_percent:
             self.consecutive_occluded += 1
             self.consecutive_clear = 0
+            if self.occluded_since is None:
+                self.occluded_since = now
 
-            # Nếu bị che liên tục đủ số frame quy định -> Xác nhận bị che khuất
-            if self.consecutive_occluded >= self.min_consecutive_frames:
+            # Bi che lien tuc du so frame VA du thoi gian thuc -> Xac nhan bi che khuat
+            if (self.consecutive_occluded >= self.min_consecutive_frames
+                    and now - self.occluded_since >= self.min_duration_s):
                 self.is_occluded = True
 
                 # Kiểm tra cooldown để gửi cảnh báo
@@ -178,6 +208,8 @@ class CameraOcclusionDetector:
         else:
             self.consecutive_clear += 1
             # Khi camera thông suốt liên tục ít nhất 10 frames -> Hết che khuất
+            if self.consecutive_clear >= 3:
+                self.occluded_since = None   # dut chuoi che khuat -> dem lai tu dau
             if self.consecutive_clear >= 10:
                 self.consecutive_occluded = 0
                 if self.is_occluded:

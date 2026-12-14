@@ -153,8 +153,8 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
     >
       {/* Thông báo lỗi */}
       {generalError && (
-        <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2 animate-fadeIn">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+        <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2 animate-fadeIn">
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
           <span>{generalError}</span>
         </div>
       )}
@@ -163,8 +163,8 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
       {step === 1 && (
         <form onSubmit={handleRequestOtp} className="space-y-4">
           <div className="space-y-1">
-            <label htmlFor="forgot-identity" className="block text-xs font-semibold text-gray-200">
-              Số điện thoại đăng ký tài khoản <span className="text-rose-400">*</span>
+            <label htmlFor="forgot-identity" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Số điện thoại đăng ký tài khoản <span className="text-rose-500">*</span>
             </label>
             <input
               id="forgot-identity"
@@ -173,11 +173,11 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
               value={identity}
               onChange={(e) => setIdentity(e.target.value)}
               placeholder="Ví dụ: 0988614035 hoặc 0912xxxxxx..."
-              className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:bg-white/[0.02] transition"
+              className="w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-sky-400 focus:ring-2 focus:ring-blue-600/15 dark:focus:ring-sky-400/20 transition"
               disabled={loading}
               required
             />
-            <p className="text-[11px] text-gray-400 mt-1">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
               💡 Hệ thống sẽ tự động tra cứu tài khoản và gửi mã OTP 6 số về số điện thoại này.
             </p>
           </div>
@@ -186,7 +186,7 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
             <button
               type="button"
               onClick={onSwitchToLogin}
-              className="text-xs text-gray-400 hover:text-white flex items-center gap-1.5 transition"
+              className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 transition min-h-0"
               disabled={loading}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -202,12 +202,12 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
       {/* ── BƯỚC 2: NHẬP OTP & ĐẶT MẬT KHẨU MỚI ── */}
       {step === 2 && (
         <form onSubmit={handleResetPassword} className="space-y-3.5">
-          <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs text-blue-200 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 shrink-0 text-blue-400 mt-0.5" />
+          <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 text-xs text-blue-800 dark:text-blue-200 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400 mt-0.5" />
             <div>
               <span>Mã OTP đã được gửi về số điện thoại </span>
-              <strong className="text-white font-semibold">{maskedTarget}</strong>
-              <div className="text-[11px] text-gray-400 mt-0.5">Mã có hiệu lực trong 5 phút.</div>
+              <strong className="text-slate-900 dark:text-white font-semibold">{maskedTarget}</strong>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Mã có hiệu lực trong 5 phút.</div>
             </div>
           </div>
 
@@ -215,15 +215,15 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
           {devOtp && (
             <div
               onClick={() => setOtpCode(devOtp)}
-              className="cursor-pointer p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-center justify-between hover:bg-amber-500/15 transition"
+              className="cursor-pointer p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between hover:bg-amber-100/70 dark:hover:bg-amber-500/15 transition"
               title="Nhấn để tự động điền mã OTP thử nghiệm"
             >
               <div className="flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>Mã thử nghiệm (Dev Mode):</span>
-                <span className="font-mono font-bold text-amber-200 tracking-wider">{devOtp}</span>
+                <span className="font-mono font-bold text-amber-900 dark:text-amber-200 tracking-wider">{devOtp}</span>
               </div>
-              <span className="text-[10px] bg-amber-500/20 px-2 py-0.5 rounded-md text-amber-300 font-medium">
+              <span className="text-[10px] bg-amber-200/70 dark:bg-amber-500/20 px-2 py-0.5 rounded-md text-amber-900 dark:text-amber-300 font-medium">
                 Tự điền
               </span>
             </div>
@@ -232,15 +232,15 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
           {/* Ô nhập OTP */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label htmlFor="otp-input" className="block text-xs font-semibold text-gray-200">
-                Mã xác thực OTP (6 chữ số) <span className="text-rose-400">*</span>
+              <label htmlFor="otp-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Mã xác thực OTP (6 chữ số) <span className="text-rose-500">*</span>
               </label>
               <button
                 type="button"
                 onClick={handleResendOtp}
                 disabled={resendCooldown > 0 || loading}
-                className={`text-[11px] flex items-center gap-1 transition ${
-                  resendCooldown > 0 ? 'text-gray-500 cursor-not-allowed' : 'text-blue-400 hover:text-blue-300'
+                className={`text-[11px] flex items-center gap-1 transition min-h-0 ${
+                  resendCooldown > 0 ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed' : 'text-blue-600 dark:text-sky-400 hover:underline'
                 }`}
               >
                 <RefreshCw className={`w-3 h-3 ${resendCooldown > 0 ? '' : 'hover:rotate-180 transition-transform'}`} />
@@ -255,7 +255,7 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
               value={otpCode}
               onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
               placeholder="123456"
-              className="w-full bg-[#0f1117] border border-white/10 rounded-xl px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.3em] text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 focus:bg-white/[0.02] transition"
+              className="w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.3em] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-blue-600 dark:focus:border-sky-400 transition"
               disabled={loading}
               required
             />
@@ -263,8 +263,8 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
 
           {/* Ô nhập Mật khẩu mới */}
           <div className="space-y-1">
-            <label htmlFor="new-password" className="block text-xs font-semibold text-gray-200">
-              Mật khẩu mới <span className="text-rose-400">*</span>
+            <label htmlFor="new-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Mật khẩu mới <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <input
@@ -273,14 +273,14 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Tối thiểu 6 ký tự..."
-                className="w-full bg-[#0f1117] border border-white/10 rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 transition"
+                className="w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-sky-400 transition"
                 disabled={loading}
                 required
               />
               <button
                 type="button"
                 onClick={() => setShowNewPassword(!showNewPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1 rounded-md transition"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-md transition min-h-0"
                 tabIndex={-1}
               >
                 {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -290,8 +290,8 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
 
           {/* Ô xác nhận Mật khẩu mới */}
           <div className="space-y-1">
-            <label htmlFor="confirm-password" className="block text-xs font-semibold text-gray-200">
-              Xác nhận mật khẩu mới <span className="text-rose-400">*</span>
+            <label htmlFor="confirm-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Xác nhận mật khẩu mới <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <input
@@ -300,14 +300,14 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Nhập lại mật khẩu mới..."
-                className="w-full bg-[#0f1117] border border-white/10 rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 transition"
+                className="w-full bg-slate-100/80 dark:bg-[#0B0F19] border border-slate-200 dark:border-white/10 rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-600 dark:focus:border-sky-400 transition"
                 disabled={loading}
                 required
               />
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1 rounded-md transition"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-md transition min-h-0"
                 tabIndex={-1}
               >
                 {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -323,7 +323,7 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
                 setOtpCode('');
                 setGeneralError('');
               }}
-              className="text-xs text-gray-400 hover:text-white flex items-center gap-1.5 transition"
+              className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 transition min-h-0"
               disabled={loading}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -339,11 +339,11 @@ export function ForgotPasswordModal({ isOpen, onClose, onSwitchToLogin }) {
       {/* ── BƯỚC 3: THÀNH CÔNG ── */}
       {step === 3 && (
         <div className="py-6 text-center space-y-3.5 animate-fadeIn">
-          <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto ring-8 ring-emerald-500/10">
+          <div className="w-14 h-14 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto ring-8 ring-emerald-50 dark:ring-emerald-500/10">
             <CheckCircle2 className="w-8 h-8" />
           </div>
-          <h4 className="text-base font-bold text-white">Đặt Lại Mật Khẩu Thành Công!</h4>
-          <p className="text-xs text-gray-300 max-w-sm mx-auto">
+          <h4 className="text-base font-bold text-slate-900 dark:text-white">Đặt Lại Mật Khẩu Thành Công!</h4>
+          <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto">
             Mật khẩu mới đã được cập nhật thành công. Bạn có thể sử dụng mật khẩu mới để đăng nhập ngay bây giờ.
           </p>
           <div className="pt-3">

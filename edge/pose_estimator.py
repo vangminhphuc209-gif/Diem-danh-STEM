@@ -80,6 +80,12 @@ class PoseEstimator:
         """Tai YOLOv8-Pose model. Tu dong download neu chua co."""
         try:
             from ultralytics import YOLO
+            try:
+                import torch
+                # [nhieu khuon mat] Khong de YOLO-Pose chiem het CPU cua bo nhan dien khuon mat
+                torch.set_num_threads(3)
+            except Exception:
+                pass
         except ImportError:
             print("[PoseEstimator] WARN: 'ultralytics' chua duoc cai. "
                   "Chay: pip install ultralytics")
@@ -171,9 +177,9 @@ class PoseEstimator:
             results = self._model(
                 crop,
                 verbose=False,
+                imgsz=320,        # [nhieu khuon mat] crop 1 nguoi -> 320 du chinh xac, nhanh ~3-4 lan so voi 640
                 conf=0.25,        # person detection confidence
                 iou=0.45,
-                quantize=False,   # FP32 de on dinh hon tren CPU
                 max_det=5,        # Toi da 5 nguoi trong 1 crop
             )
         except Exception as e:
@@ -220,7 +226,20 @@ class PoseEstimator:
 
         # Kiem tra du lieu
         if hip_y is None:
-            # Khong co hip -> khong xac dinh duoc ranh gioi ao/quan
+            # Khong thay hong (nguoi dung gan camera, chi thay dau + nguc).
+            # Neu thay vai: vung ao = tu duoi vai den het khung -> KHONG lay nham mat/co vao vung ao.
+            if shoulder_y is not None and shoulder_y < 0.85:
+                s_top = float(min(shoulder_y + 0.04, 0.90))
+                return {
+                    "shirt_zone"       : (s_top, 1.0),
+                    "pants_zone"       : (0.98, 1.0),
+                    "is_pants_visible" : False,
+                    "hip_y_ratio"      : None,
+                    "knee_y_ratio"     : knee_y,
+                    "ankle_y_ratio"    : ankle_y,
+                    "shoulder_y_ratio" : shoulder_y,
+                    "keypoints_raw"    : kps,
+                }
             return None
 
         # ---- Tinh vung ao (shirt zone) ----

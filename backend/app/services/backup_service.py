@@ -11,7 +11,8 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any
-from app.config import DB_PATH
+from app.config import DB_PATH, ENCRYPT_BACKUPS
+from app.core.crypto import ensure_private_dir, harden_permissions, write_private_file, read_maybe_encrypted_file
 
 log = logging.getLogger("stem.backup")
 
@@ -22,26 +23,32 @@ MAX_BACKUPS = 14  # Giữ tối đa 14 bản sao lưu gần nhất
 class DatabaseBackupService:
     @staticmethod
     def _ensure_backup_dir() -> Path:
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        return BACKUP_DIR
+        return ensure_private_dir(BACKUP_DIR)
 
     @classmethod
-    def create_hot_backup(cls, compress: bool = True) -> Dict[str, Any]:
+    def create_hot_backup(cls, compress: bool = True, encrypt: bool | None = None) -> Dict[str, Any]:
         """
         Thực hiện Hot Backup online an toàn bằng sqlite3.Connection.backup.
         Không chặn các kết nối ghi/đọc điểm danh đang diễn ra.
+        Tự động mã hóa AES-256-GCM trên ổ cứng VPS và đặt quyền truy cập 0600.
         """
+        if encrypt is None:
+            encrypt = ENCRYPT_BACKUPS
         backup_dir = cls._ensure_backup_dir()
         now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         temp_backup_file = backup_dir / f"stem_backup_{now_str}.tmp.db"
-        final_file = backup_dir / (f"stem_backup_{now_str}.db.gz" if compress else f"stem_backup_{now_str}.db")
+        base_ext = ".db.gz" if compress else ".db"
+        if encrypt:
+            base_ext += ".enc"
+        final_file = backup_dir / f"stem_backup_{now_str}{base_ext}"
 
         source_conn = None
         target_conn = None
         try:
             source_conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
             target_conn = sqlite3.connect(str(temp_backup_file))
-            
+            harden_permissions(temp_backup_file, is_dir=False)
+
             # Hot online copy page-by-page
             with target_conn:
                 source_conn.backup(target_conn, pages=100)
@@ -51,20 +58,23 @@ class DatabaseBackupService:
             orig_size = os.path.getsize(temp_backup_file)
 
             if compress:
-                with open(temp_backup_file, "rb") as f_in:
-                    with gzip.open(final_file, "wb", compresslevel=6) as f_out:
-                        shutil.copyfileobj(f_in, f_out)
-                if temp_backup_file.exists():
-                    temp_backup_file.unlink()
-                final_size = os.path.getsize(final_file)
+                raw_payload = gzip.compress(temp_backup_file.read_bytes(), compresslevel=6)
             else:
-                temp_backup_file.rename(final_file)
-                final_size = orig_size
+                raw_payload = temp_backup_file.read_bytes()
+
+            if temp_backup_file.exists():
+                temp_backup_file.unlink()
+
+            write_private_file(final_file, raw_payload, encrypt=bool(encrypt))
+            final_size = os.path.getsize(final_file)
 
             # Dọn dẹp các bản sao lưu cũ quá giới hạn retention
             pruned_count = cls.prune_old_backups(max_keep=MAX_BACKUPS)
 
-            log.info(f"[BACKUP] Đã tạo hot backup thành công: {final_file.name} ({final_size / (1024*1024):.2f} MB)")
+            log.info(
+                f"[BACKUP] Đã tạo hot backup thành công: {final_file.name} "
+                f"({final_size / (1024*1024):.2f} MB, encrypted={bool(encrypt)})"
+            )
             return {
                 "success": True,
                 "filename": final_file.name,
@@ -72,6 +82,7 @@ class DatabaseBackupService:
                 "original_bytes": orig_size,
                 "compressed_bytes": final_size,
                 "compressed": compress,
+                "encrypted": bool(encrypt),
                 "created_at": datetime.now().isoformat(),
                 "pruned_old_backups": pruned_count
             }
@@ -105,14 +116,15 @@ class DatabaseBackupService:
         backup_dir = cls._ensure_backup_dir()
         files = []
         for p in backup_dir.glob("stem_backup_*"):
-            if p.suffix in (".gz", ".db") and not p.name.endswith(".tmp.db"):
+            if p.suffix in (".gz", ".db", ".enc") and not p.name.endswith(".tmp.db"):
                 stat = p.stat()
                 files.append({
                     "filename": p.name,
                     "path": str(p),
                     "size_bytes": stat.st_size,
                     "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                    "is_compressed": p.suffix == ".gz",
+                    "is_compressed": ".gz" in p.suffixes,
+                    "is_encrypted": p.suffix == ".enc",
                     "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat()
                 })
         # Mới nhất xếp trước
@@ -137,6 +149,14 @@ class DatabaseBackupService:
             except Exception as e:
                 log.warning(f"[BACKUP] Không thể xóa bản sao lưu cũ {b['filename']}: {e}")
         return deleted
+
+    @classmethod
+    def read_decrypted_backup(cls, backup_path: Path) -> bytes:
+        """Giải mã (nếu có .enc) và giải nén (nếu có .gz) bản sao lưu thành raw SQLite DB bytes."""
+        raw = read_maybe_encrypted_file(backup_path)
+        if ".gz" in backup_path.suffixes:
+            return gzip.decompress(raw)
+        return raw
 
     @classmethod
     def checkpoint_wal(cls) -> Dict[str, Any]:

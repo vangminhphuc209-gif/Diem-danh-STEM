@@ -9,6 +9,51 @@ from app.config import GEMINI_API_KEY, GEMINI_MODEL
 log = logging.getLogger("stem.ai_rules")
 
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_DOCX_ENTRIES = 500
+MAX_DOCX_UNCOMPRESSED_BYTES = 80 * 1024 * 1024  # 80 MB uncompressed cap against ZIP bombs
+MAX_ZIP_COMPRESSION_RATIO = 100
+MAX_PDF_PAGES = 300
+MAX_EXTRACTED_TEXT_CHARS = 500_000
+
+
+def validate_safe_docx_zip(file_bytes: bytes) -> None:
+    """
+    Kiểm tra an toàn tệp .docx (ZIP archive):
+      1. Xác thực magic bytes PK\\x03\\x04.
+      2. Chặn ZIP Bomb (số lượng tệp con, tổng dung lượng giải nén, tỷ lệ nén bất thường).
+      3. Chặn XML Bomb / XXE (<!DOCTYPE, <!ENTITY) trong các tệp XML bên trong.
+    """
+    import zipfile
+
+    if not file_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError("Tệp .docx không đúng chữ ký định dạng chuẩn Office Open XML.")
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_ENTRIES:
+                raise ValueError("Tệp .docx chứa quá nhiều thành phần bên trong (nghi vấn ZIP Bomb).")
+            total_uncompressed = 0
+            has_doc_xml = False
+            for info in infos:
+                if ".." in info.filename or info.filename.startswith(("/", "\\")):
+                    raise ValueError("Tệp .docx chứa đường dẫn nén không an toàn (Zip Slip).")
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise ValueError("Dung lượng giải nén của tệp .docx vượt ngưỡng an toàn (nghi vấn ZIP Bomb).")
+                if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_ZIP_COMPRESSION_RATIO and info.file_size > 1024 * 1024:
+                    raise ValueError("Tỷ lệ nén của tệp .docx bất thường (nghi vấn ZIP Bomb).")
+                if info.filename == "word/document.xml":
+                    has_doc_xml = True
+                if info.filename.endswith(".xml") or info.filename.endswith(".rels"):
+                    xml_head = zf.read(info.filename)
+                    upper_xml = xml_head.upper()
+                    if b"<!DOCTYPE" in upper_xml or b"<!ENTITY" in upper_xml:
+                        raise ValueError("Tệp .docx chứa khai báo thực thể XML bị cấm (XXE / XML Entity Bomb).")
+            if not has_doc_xml:
+                raise ValueError("Tệp .docx không chứa nội dung văn bản hợp lệ (thiếu word/document.xml).")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Tệp .docx bị hỏng hoặc không phải định dạng nén hợp lệ.") from exc
 
 SYSTEM_PROMPT = """Bạn là Chuyên Gia AI Phân Tích Nội Quy Trường Học cho Hệ Thống Camera Điểm Danh Thông Minh.
 Nhiệm vụ của bạn là đọc toàn bộ văn bản quy định/nội quy trường học (từ văn bản hoặc file PDF/Word) và trích xuất thành cấu trúc JSON CHÍNH XÁC để nạp vào Camera AI (Raspberry Pi).
@@ -62,26 +107,37 @@ def extract_text_from_file_bytes(file_bytes: bytes, filename: str) -> str:
     if len(file_bytes) > MAX_FILE_SIZE_BYTES:
         raise ValueError(f"Dung lượng file vượt quá giới hạn cho phép (50MB). File của bạn: {len(file_bytes)/(1024*1024):.1f}MB")
     
-    ext = os.path.splitext(filename)[1].lower()
+    ext = os.path.splitext(os.path.basename(filename))[1].lower()
     extracted_text = ""
-    
-    # 1. PDF File
+
+    # 1. PDF File (verify %PDF- magic header + cap pages against PDF DoS)
     if ext == ".pdf":
+        if not file_bytes.lstrip().startswith(b"%PDF-"):
+            raise ValueError("Tệp tải lên không đúng định dạng PDF hợp lệ (sai chữ ký %PDF-).")
         try:
             import pypdf
-            reader = pypdf.PdfReader(io.BytesIO(file_bytes))
+            reader = pypdf.PdfReader(io.BytesIO(file_bytes), strict=False)
+            if len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"Tệp PDF vượt quá số trang tối đa cho phép ({MAX_PDF_PAGES} trang).")
             pages_text = []
-            for i, page in enumerate(reader.pages):
+            total_chars = 0
+            for page in reader.pages:
                 txt = page.extract_text()
                 if txt:
                     pages_text.append(txt)
-            extracted_text = "\n".join(pages_text)
+                    total_chars += len(txt)
+                    if total_chars >= MAX_EXTRACTED_TEXT_CHARS:
+                        break
+            extracted_text = "\n".join(pages_text)[:MAX_EXTRACTED_TEXT_CHARS]
+        except ValueError:
+            raise
         except Exception as e:
             log.error(f"[Extract PDF Error] {e}")
-            raise ValueError(f"Không thể đọc nội dung file PDF: {e}")
+            raise ValueError("Không thể đọc nội dung file PDF (file hỏng hoặc bị khóa mật khẩu).")
 
-    # 2. Word DOCX File
-    elif ext in (".docx", ".doc"):
+    # 2. Word DOCX File (verify ZIP structure + block ZIP/XML bombs)
+    elif ext == ".docx":
+        validate_safe_docx_zip(file_bytes)
         try:
             import docx
             doc = docx.Document(io.BytesIO(file_bytes))
@@ -91,17 +147,19 @@ def extract_text_from_file_bytes(file_bytes: bytes, filename: str) -> str:
                     row_text = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
                     if row_text:
                         paragraphs.append(row_text)
-            extracted_text = "\n".join(paragraphs)
+            extracted_text = "\n".join(paragraphs)[:MAX_EXTRACTED_TEXT_CHARS]
         except Exception as e:
             log.error(f"[Extract DOCX Error] {e}")
-            raise ValueError(f"Không thể đọc nội dung file Word (.docx): {e}")
+            raise ValueError("Không thể đọc nội dung file Word (.docx).")
 
-    # 3. Plain text / Markdown
+    # 3. Plain text / Markdown (reject binary executables masquerading as .txt)
     elif ext in (".txt", ".md", ".csv"):
+        if b"\x00" in file_bytes[:8192]:
+            raise ValueError("Tệp văn bản chứa dữ liệu nhị phân không hợp lệ.")
         try:
-            extracted_text = file_bytes.decode("utf-8")
+            extracted_text = file_bytes.decode("utf-8")[:MAX_EXTRACTED_TEXT_CHARS]
         except UnicodeDecodeError:
-            extracted_text = file_bytes.decode("latin-1", errors="ignore")
+            extracted_text = file_bytes.decode("latin-1", errors="ignore")[:MAX_EXTRACTED_TEXT_CHARS]
 
     else:
         raise ValueError(f"Định dạng file '{ext}' không được hỗ trợ. Vui lòng tải lên file .pdf, .docx, hoặc .txt (tối đa 50MB).")

@@ -1,0 +1,10 @@
+# Thư viện tối thiểu cho TRẠM CAMERA ĐẶT Ở TRƯỜNG (chỉ chạy AI điểm danh, không chạy máy chủ)
+# Cài: python -m pip install -r requirements-station.txt
+opencv-python>=4.8.0
+numpy>=1.24.0
+pyzbar>=0.1.9
+Pillow>=10.0.0
+qrcode[pil]>=7.4.2
+requests>=2.31.0
+gspread>=6.0.0
+oauth2client>=4.1.3
