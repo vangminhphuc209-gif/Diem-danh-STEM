@@ -344,6 +344,19 @@ class UniformChecker:
             is_correct = color_result.status == "OK"
             status     = color_result.status
             msg        = color_result.message
+
+            # [fix 2026-12-16] YOLO-Pose dang chay nhung KHONG thay nguoi (vai/hong) trong body_box
+            # -> khung dang nam tren nen (cong trang, bien "CAM" do, than cay) vi HS da di khoi /
+            # track cu / HOG bat nham. Cham mau nen se ra "sai ao" oan (log 16/12: 15/21 lan FAIL
+            # deu pose=False, trong khi HS mac ao khoac truong cham lai deu OK) -> bo qua, khong ghi loi.
+            _dbg = color_result.debug_colors or {}
+            if (status in ("FAIL", "UNCLEAR")
+                    and self.pose_estimator is not None
+                    and getattr(self.pose_estimator, "available", False)
+                    and not _dbg.get("_used_pose", False)):
+                return self._result("khong_thay_nguoi", 0.0, True, rule_text, "SKIP",
+                                    "Khong thay ro nguoi trong khung (pose) - bo qua kiem tra trang phuc")
+
             if status == "FAIL":
                 _d = color_result.debug_colors or {}
                 print(f"  [UNIFORM DEBUG] {msg[:50]} | box={body_box} face={_d.get('_face_box')} "
