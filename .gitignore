@@ -157,3 +157,10 @@ progress.md
 edge/data/shirt_collect/
 edge/data/shirt_dataset/
 edge/data/shirt_dataset_real/
+
+# --- 13. Cau hinh tram camera chua mat khau RTSP & khoa tram (KHONG dua len git) ---
+# Moi may tu tao bang edge/tools/setup_school_station.py hoac Web Dashboard.
+edge/data/camera.conf
+edge/data/cameras.json
+edge/data/_backup_*/
+edge/go2rtc.yaml
