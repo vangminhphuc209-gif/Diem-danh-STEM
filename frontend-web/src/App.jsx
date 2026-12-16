@@ -95,6 +95,9 @@ const RegisterModal = lazy(() =>
 const ChangePasswordModal = lazy(() =>
   import('./features/auth/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
 );
+const EditProfileModal = lazy(() =>
+  import('./features/auth/EditProfileModal').then((m) => ({ default: m.EditProfileModal }))
+);
 const ForgotPasswordModal = lazy(() =>
   import('./features/auth/ForgotPasswordModal').then((m) => ({ default: m.ForgotPasswordModal }))
 );
@@ -121,6 +124,7 @@ export default function App() {
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [activeScenarioId, setActiveScenarioId] = useState('ontime');
   const checkedRegisterParamRef = useRef(false);
   const activeScenario = GATE_SCENARIOS.find((s) => s.id === activeScenarioId) || GATE_SCENARIOS[0];
@@ -160,6 +164,7 @@ export default function App() {
           onOpenLogin={() => setIsLoginOpen(true)}
           onOpenRegister={() => setIsRegisterOpen(true)}
           onOpenSearchSchool={() => setIsSearchOpen(true)}
+          onOpenEditProfile={() => setIsEditProfileOpen(true)}
           onOpenChangePassword={() => setIsChangePasswordOpen(true)}
           onLogout={logout}
         />
@@ -562,6 +567,15 @@ export default function App() {
               isOpen={isChangePasswordOpen}
               onClose={() => setIsChangePasswordOpen(false)}
               user={user}
+            />
+          )}
+
+          {isEditProfileOpen && (
+            <EditProfileModal
+              isOpen={isEditProfileOpen}
+              onClose={() => setIsEditProfileOpen(false)}
+              user={user}
+              onUpdated={() => refreshUser()}
             />
           )}
         </Suspense>

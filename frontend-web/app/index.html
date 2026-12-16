@@ -2446,6 +2446,7 @@
       <span class="hdr-name" id="hdrName">Đang tải...</span>
       <span class="badge-v" id="hdrBadge">—</span>
     </div>
+    <button class="btn btn-outline hdr-pwd-btn" style="border-color:var(--border);color:var(--muted);font-size:11px;padding:5px 10px;" onclick="openEditProfileModal()">Thông tin cá nhân</button>
     <button class="btn btn-outline hdr-pwd-btn" style="border-color:var(--border);color:var(--muted);font-size:11px;padding:5px 10px;" onclick="openModal('modalChangePassword')">Đổi mật khẩu</button>
     <button class="btn btn-outline hdr-pwd-btn" style="border-color:var(--border);color:var(--muted);font-size:11px;padding:5px 10px;" onclick="openForgotPasswordModal()">Quên mật khẩu</button>
     <button class="btn btn-outline btn-logout" onclick="doLogout()">Đăng xuất</button>
@@ -4429,6 +4430,32 @@
   </div>
 </div>
 
+<!-- 0. MODAL: CẬP NHẬT THÔNG TIN CÁ NHÂN -->
+<div class="modal-overlay" id="modalEditProfile">
+  <div class="modal" style="max-width:440px;">
+    <button class="modal-close" onclick="closeModal('modalEditProfile')">✕</button>
+    <h3 style="color:var(--blue);">👤 Thông Tin Cá Nhân</h3>
+    <p class="modal-sub">Tự cập nhật số điện thoại và Gmail/Email liên hệ của bạn</p>
+    <div id="editProfileAlert" style="display:none;margin-bottom:12px;padding:8px 12px;border-radius:8px;font-size:12px;"></div>
+    <div class="form-group" style="margin-bottom:12px;">
+      <label>Họ và Tên</label>
+      <input type="text" id="epFullName" placeholder="Nhập họ và tên...">
+    </div>
+    <div class="form-group" style="margin-bottom:12px;">
+      <label>Số Điện Thoại (SĐT)</label>
+      <input type="tel" id="epPhone" placeholder="Ví dụ: 0912345678">
+    </div>
+    <div class="form-group" style="margin-bottom:16px;">
+      <label>Gmail / Email</label>
+      <input type="email" id="epEmail" placeholder="Ví dụ: tenban@gmail.com">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn btn-outline" onclick="closeModal('modalEditProfile')">Hủy</button>
+      <button class="btn btn-primary" id="btnSubmitEditProfile" onclick="submitEditProfile()">Lưu Thông Tin</button>
+    </div>
+  </div>
+</div>
+
 <!-- 0. MODAL: ĐỔI MẬT KHẨU -->
 <div class="modal-overlay" id="modalChangePassword">
   <div class="modal" style="max-width:440px;">
@@ -5996,6 +6023,86 @@ async function submitChangePassword() {
   } finally {
     btn.disabled = false;
     btn.innerText = 'Lưu Mật Khẩu';
+  }
+}
+
+async function openEditProfileModal() {
+  const alertEl = document.getElementById('editProfileAlert');
+  if (alertEl) alertEl.style.display = 'none';
+  const nameEl = document.getElementById('epFullName');
+  const phoneEl = document.getElementById('epPhone');
+  const emailEl = document.getElementById('epEmail');
+  if (nameEl) nameEl.value = (currentUser && (currentUser.full_name || currentUser.fullName)) || '';
+  if (phoneEl) phoneEl.value = (currentUser && currentUser.phone) || '';
+  if (emailEl) emailEl.value = (currentUser && currentUser.email) || '';
+  openModal('modalEditProfile');
+  try {
+    const res = await api('GET', '/api/v1/auth/me');
+    const u = res && res.user;
+    if (u) {
+      if (nameEl) nameEl.value = u.full_name || '';
+      if (phoneEl) phoneEl.value = u.phone || '';
+      if (emailEl) emailEl.value = u.email || '';
+    }
+  } catch (e) {
+    // Giữ giá trị hiện có nếu không tải lại được
+  }
+}
+
+async function submitEditProfile() {
+  const fullName = (document.getElementById('epFullName').value || '').trim();
+  const phone = (document.getElementById('epPhone').value || '').trim();
+  const email = (document.getElementById('epEmail').value || '').trim();
+  const alertEl = document.getElementById('editProfileAlert');
+  alertEl.style.display = 'none';
+
+  if (phone && !/^(0|\+84)\d{8,10}$/.test(phone.replace(/[\s\-.()]+/g, ''))) {
+    alertEl.style.display = 'block';
+    alertEl.style.background = 'rgba(239, 68, 68, 0.15)';
+    alertEl.style.color = '#ef4444';
+    alertEl.innerText = 'Số điện thoại không hợp lệ (ví dụ: 0912345678).';
+    return;
+  }
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    alertEl.style.display = 'block';
+    alertEl.style.background = 'rgba(239, 68, 68, 0.15)';
+    alertEl.style.color = '#ef4444';
+    alertEl.innerText = 'Địa chỉ Gmail/Email không hợp lệ.';
+    return;
+  }
+
+  const btn = document.getElementById('btnSubmitEditProfile');
+  btn.disabled = true;
+  btn.innerText = 'Đang lưu...';
+  try {
+    const res = await api('PUT', '/api/v1/auth/me', {
+      full_name: fullName || undefined,
+      phone,
+      email
+    });
+    if (res && res.user && typeof currentUser === 'object' && currentUser) {
+      currentUser.full_name = res.user.full_name || currentUser.full_name;
+      currentUser.phone = res.user.phone || '';
+      currentUser.email = res.user.email || '';
+      const hdrName = document.getElementById('hdrName');
+      if (hdrName && currentUser.full_name) hdrName.innerText = currentUser.full_name;
+    }
+    alertEl.style.display = 'block';
+    alertEl.style.background = 'rgba(34, 197, 94, 0.15)';
+    alertEl.style.color = '#22c55e';
+    alertEl.innerText = 'Cập nhật thông tin cá nhân thành công!';
+    setTimeout(() => {
+      closeModal('modalEditProfile');
+      alertEl.style.display = 'none';
+    }, 1200);
+  } catch (err) {
+    alertEl.style.display = 'block';
+    alertEl.style.background = 'rgba(239, 68, 68, 0.15)';
+    alertEl.style.color = '#ef4444';
+    alertEl.innerText = err.message || 'Cập nhật thông tin thất bại.';
+  } finally {
+    btn.disabled = false;
+    btn.innerText = 'Lưu Thông Tin';
   }
 }
 

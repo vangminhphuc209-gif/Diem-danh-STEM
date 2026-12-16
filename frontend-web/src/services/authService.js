@@ -20,6 +20,8 @@ export const authService = {
 
   getProfile: () => api.get('/api/v1/auth/me'),
 
+  updateProfile: (payload) => api.put('/api/v1/auth/me', payload),
+
   changePassword: (oldPassword, newPassword) =>
     api.post('/api/v1/auth/change-password', {
       old_password: oldPassword,

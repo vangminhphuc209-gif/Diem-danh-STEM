@@ -48,6 +48,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS platform_admins (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         email       TEXT UNIQUE NOT NULL,
+        phone       TEXT,
         full_name   TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         salt        TEXT NOT NULL,
@@ -485,6 +486,7 @@ def init_db():
         "ALTER TABLE discipline_scores ADD COLUMN headmaster_note TEXT",
         "ALTER TABLE discipline_scores ADD COLUMN updated_at TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_discipline_week ON discipline_scores (school_id, class_id, year, week_number)",
+        "ALTER TABLE platform_admins ADD COLUMN phone TEXT",
     ]:
         try:
             conn.execute(col_sql)

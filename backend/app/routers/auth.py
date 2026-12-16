@@ -639,22 +639,34 @@ async def me(current: dict = Depends(get_current_user)):
     # Master Admin profile
     if current.get("role") in ("ADMIN", "PLATFORM_ADMIN"):
         sch_id = current.get("school_id")
-        if not sch_id:
-            conn = get_db()
-            try:
+        admin_email = current.get("email", "admin@stemapp.vn")
+        admin_phone = None
+        admin_name = current.get("full_name", "👑 Quản Trị Viên Hệ Thống (Master Admin)")
+        conn = get_db()
+        try:
+            if not sch_id:
                 first_sch = conn.execute("SELECT id FROM schools ORDER BY id ASC LIMIT 1").fetchone()
                 sch_id = first_sch["id"] if first_sch else None
-            finally:
-                conn.close()
+            adm = conn.execute(
+                "SELECT id, email, phone, full_name FROM platform_admins WHERE id=? OR email=? LIMIT 1",
+                (current.get("user_id"), admin_email),
+            ).fetchone()
+            if adm:
+                admin_email = adm["email"] or admin_email
+                admin_phone = adm["phone"]
+                admin_name = adm["full_name"] or admin_name
+        finally:
+            conn.close()
         return {
             "status": "success",
             "user": {
                 "id": current.get("user_id", 999999),
                 "school_id": sch_id,
                 "username": current.get("username", "admin"),
-                "email": current.get("email", "admin@stemapp.vn"),
+                "email": admin_email,
+                "phone": admin_phone,
                 "role": "ADMIN",
-                "full_name": current.get("full_name", "👑 Quản Trị Viên Hệ Thống (Master Admin)"),
+                "full_name": admin_name,
                 "verified_status": "VERIFIED",
                 "verification_method": "MASTER_KEY",
                 "verification_note": "Tài khoản Quản Trị Tối Cao — Toàn Quyền Hệ Thống"
@@ -729,6 +741,155 @@ async def me(current: dict = Depends(get_current_user)):
                     user_dict["class_name"] = None
 
         return {"status": "success", "user": user_dict}
+    finally:
+        conn.close()
+
+
+class UpdateMyProfileRequest(BaseModel):
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+
+
+def _normalize_phone_input(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    cleaned = re.sub(r"[\s\-.()]+", "", raw.strip())
+    if not cleaned:
+        return ""
+    if cleaned.startswith("+84"):
+        cleaned = "0" + cleaned[3:]
+    elif cleaned.startswith("84") and len(cleaned) >= 11:
+        cleaned = "0" + cleaned[2:]
+    if not re.match(r"^0\d{8,10}$", cleaned):
+        raise HTTPException(422, "Số điện thoại không hợp lệ (ví dụ: 0912345678).")
+    return cleaned
+
+
+def _normalize_email_input(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 120 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", cleaned):
+        raise HTTPException(422, "Địa chỉ email/Gmail không hợp lệ.")
+    return cleaned
+
+
+@router.put("/me")
+async def update_my_profile(req: UpdateMyProfileRequest, current: dict = Depends(get_current_user)):
+    """Người dùng tự cập nhật thông tin cá nhân (SĐT, Gmail/Email, Họ tên) của chính mình."""
+    phone_val = _normalize_phone_input(req.phone)
+    email_val = _normalize_email_input(req.email)
+    name_val: Optional[str] = None
+    if req.full_name is not None:
+        trimmed_name = req.full_name.strip()
+        if trimmed_name:
+            if len(trimmed_name) < 2 or len(trimmed_name) > 120:
+                raise HTTPException(422, "Họ và tên phải từ 2 đến 120 ký tự.")
+            name_val = trimmed_name
+
+    conn = get_db()
+    try:
+        user_id = current.get("user_id") or current.get("sub")
+        role = current.get("role")
+
+        if role in ("ADMIN", "PLATFORM_ADMIN"):
+            adm = conn.execute(
+                "SELECT * FROM platform_admins WHERE id=? OR email=? LIMIT 1",
+                (user_id, current.get("email", "admin@stemapp.vn")),
+            ).fetchone()
+            if not adm:
+                raise HTTPException(404, "Không tìm thấy tài khoản quản trị viên.")
+
+            updates, params = [], []
+            if email_val is not None:
+                if not email_val:
+                    raise HTTPException(422, "Tài khoản Quản trị viên không được để trống Email.")
+                dup = conn.execute(
+                    "SELECT id FROM platform_admins WHERE LOWER(email)=? AND id!=?",
+                    (email_val, adm["id"]),
+                ).fetchone()
+                if dup:
+                    raise HTTPException(409, "Email này đã được tài khoản quản trị khác sử dụng.")
+                updates.append("email=?")
+                params.append(email_val)
+            if phone_val is not None:
+                updates.append("phone=?")
+                params.append(phone_val or None)
+            if name_val is not None:
+                updates.append("full_name=?")
+                params.append(name_val)
+
+            if updates:
+                params.append(adm["id"])
+                conn.execute(f"UPDATE platform_admins SET {', '.join(updates)} WHERE id=?", tuple(params))
+                conn.commit()
+
+            updated = conn.execute(
+                "SELECT id, email, phone, full_name FROM platform_admins WHERE id=?",
+                (adm["id"],),
+            ).fetchone()
+            return {
+                "status": "success",
+                "message": "Cập nhật thông tin cá nhân thành công.",
+                "user": {
+                    "id": updated["id"],
+                    "school_id": current.get("school_id"),
+                    "username": current.get("username", "admin"),
+                    "email": updated["email"],
+                    "phone": updated["phone"],
+                    "role": "ADMIN",
+                    "full_name": updated["full_name"],
+                    "verified_status": "VERIFIED",
+                },
+            }
+
+        row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy tài khoản.")
+
+        updates, params = [], []
+        if phone_val is not None:
+            new_phone = phone_val or None
+            if new_phone:
+                if row["school_id"] is not None:
+                    dup = conn.execute(
+                        "SELECT id FROM users WHERE school_id=? AND phone=? AND id!=?",
+                        (row["school_id"], new_phone, row["id"]),
+                    ).fetchone()
+                else:
+                    dup = conn.execute(
+                        "SELECT id FROM users WHERE school_id IS NULL AND phone=? AND id!=?",
+                        (new_phone, row["id"]),
+                    ).fetchone()
+                if dup:
+                    raise HTTPException(409, "Số điện thoại này đã được tài khoản khác trong trường sử dụng.")
+            updates.append("phone=?")
+            params.append(new_phone)
+
+        if email_val is not None:
+            updates.append("email=?")
+            params.append(email_val or None)
+
+        if name_val is not None:
+            updates.append("full_name=?")
+            params.append(name_val)
+
+        if updates:
+            updates.append("updated_at=datetime('now','localtime')")
+            params.append(row["id"])
+            conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id=?", tuple(params))
+            conn.commit()
+
+        updated_row = conn.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
+        log.info(f"[AUTH] User #{row['id']} ({row['username']}) tự cập nhật thông tin cá nhân.")
+        return {
+            "status": "success",
+            "message": "Cập nhật thông tin cá nhân thành công.",
+            "user": _user_to_profile(dict(updated_row)),
+        }
     finally:
         conn.close()
 
