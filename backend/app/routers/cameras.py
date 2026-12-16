@@ -26,7 +26,7 @@ from app.config import UPLOAD_DIR
 from app.routers.websocket import broadcast_to_school
 from app.core.deps import require_role, is_token_blacklisted
 from app.core.security import decode_access_token, constant_time_equals, decode_and_validate_image_b64
-from app.services.camera_service import CameraService
+from app.services.camera_service import CameraService, validate_safe_camera_url
 from app.services.camera_stream_service import CameraStreamService
 from app.services.remote_frame_store import RemoteFrameStore, MAX_FRAME_BYTES
 
@@ -86,7 +86,6 @@ class TestConnectionRequest(BaseModel):
 def _validate_camera_stream_target(stream_url: Optional[str]) -> None:
     if not stream_url:
         return
-    from edge.net_discovery import validate_safe_camera_url
     try:
         validate_safe_camera_url(stream_url)
     except ValueError as exc:
@@ -404,6 +403,8 @@ async def discover_lan_cameras(
             "local_network": get_local_network_info(),
             "cameras": discover_cameras(timeout_per_ip=0.8),
         }
+    except ModuleNotFoundError:
+        raise HTTPException(503, "Tính năng quét camera LAN chỉ khả dụng khi backend chạy cùng máy trạm Edge trong mạng nội bộ.")
     except Exception as e:
         log.error(f"[CAM DISCOVERY] Lỗi: {e}")
         raise HTTPException(500, f"Lỗi khi quét mạng LAN: {str(e)}")
@@ -457,6 +458,8 @@ async def test_camera_connection(
     try:
         from edge.net_discovery import check_camera_connection
         return check_camera_connection(target_url)
+    except ModuleNotFoundError:
+        raise HTTPException(503, "Máy chủ Cloud không ở cùng mạng LAN với camera RTSP để kiểm tra trực tiếp. Hãy chạy kiểm tra từ máy trạm Edge tại trường.")
     except Exception as e:
         raise HTTPException(500, f"Lỗi kiểm tra kết nối: {str(e)}")
 
@@ -621,7 +624,10 @@ async def auto_fix_camera_ip(
     if cam["stream_type"] != "RTSP" or not str(old_url).startswith("rtsp://"):
         raise HTTPException(400, "Chỉ áp dụng cho Camera luồng RTSP.")
 
-    from edge.net_discovery import discover_cameras, parse_rtsp_url, check_camera_connection
+    try:
+        from edge.net_discovery import discover_cameras, parse_rtsp_url, check_camera_connection
+    except ModuleNotFoundError:
+        raise HTTPException(503, "Tính năng tự động sửa IP camera LAN chỉ khả dụng trên máy trạm Edge trong mạng nội bộ.")
     parsed = parse_rtsp_url(old_url)
     old_ip = parsed["host"]
 

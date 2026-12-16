@@ -127,6 +127,12 @@ def _schedule_text(rules: Dict[str, Any]) -> str:
             + "."
         )
     pts = []
+    has_session_late = any(
+        rules.get(f"{k}_enabled") and rules.get(f"{k}_late_deduct") is not None
+        for k in ("morning", "afternoon", "evening")
+    )
+    if not has_session_late and rules.get("late_deduct_points") is not None:
+        pts.append(f"đi trễ trừ {rules['late_deduct_points']} điểm")
     if rules.get("absent_deduct_points") is not None:
         pts.append(f"vắng không phép trừ {rules['absent_deduct_points']} điểm")
     if rules.get("violation_deduct_points") is not None:
@@ -458,7 +464,7 @@ NOT_ALLOWED_MSG = ("Vì bảo vệ thông tin cá nhân, trợ lý chỉ cung c�
 
 def _fallback_answer(question: str, know: Dict[str, str], school_text: str, personal_text: str,
                      access_note: str, role: str, advice_text: str = "", forbidden: bool = False,
-                     doc_chunks: Optional[List[Dict[str, Any]]] = None) -> str:
+                     doc_chunks: Optional[List[Dict[str, Any]]] = None, ai_error: bool = False) -> str:
     """Trả lời đơn giản theo từ khoá khi chưa cấu hình AI."""
     q = question.lower()
     if forbidden:
@@ -506,6 +512,10 @@ def _fallback_answer(question: str, know: Dict[str, str], school_text: str, pers
             out.append("Nội quy:\n" + body[:1500])
         if out:
             return "\n\n".join(out)
+        if not top:
+            return ("Nhà trường chưa cập nhật nội quy và cấu hình giờ giấc/điểm nề nếp lên hệ thống. "
+                    "Ban giám hiệu có thể bấm biểu tượng bánh răng (⚙) ở góc trên khung chat để nhập nội quy, "
+                    "hoặc bạn liên hệ giáo viên chủ nhiệm để được giải đáp nhé.")
     if re.search(r"giới thiệu|trường|địa chỉ|lịch sử|thành tích", q) and (know.get("intro_text") or "").strip():
         return know["intro_text"].strip()[:1500]
     if top:
@@ -513,7 +523,8 @@ def _fallback_answer(question: str, know: Dict[str, str], school_text: str, pers
     any_section = guide.best_section(question, role)
     if any_section:
         return f"{any_section['title']}:\n{any_section['text']}"
-    return ("Trợ lý AI chưa được bật đầy đủ nên mình chỉ trả lời được các câu về nội quy, giờ giấc, giới thiệu trường, "
+    prefix = ("Trợ lý AI đang gặp sự cố kết nối tạm thời" if ai_error else "Trợ lý AI chưa được bật đầy đủ")
+    return (f"{prefix} nên mình chỉ trả lời được các câu về nội quy, giờ giấc, giới thiệu trường, "
             "cách sử dụng trang web (đăng nhập, xin nghỉ, khiếu nại...)" + (" và tình hình điểm danh" if role in ("PARENT", "STUDENT") else "") +
             ". Bạn thử hỏi lại theo các chủ đề này, hoặc liên hệ giáo viên chủ nhiệm nhé.")
 
@@ -579,7 +590,7 @@ async def answer_question(conn, school_id: int, current: dict, question: str,
         except Exception as e:
             log.warning(f"[ASSISTANT] Gọi Gemini lỗi ({e}) — dùng trả lời theo từ khoá.")
             answer = _restore_names(_fallback_answer(question, know, school_text, personal_text, access_note, role,
-                                                     advice_text, doc_chunks=doc_chunks), aliases)
+                                                     advice_text, doc_chunks=doc_chunks, ai_error=True), aliases)
     else:
         answer = _restore_names(_fallback_answer(question, know, school_text, personal_text, access_note, role,
                                                  advice_text, doc_chunks=doc_chunks), aliases)

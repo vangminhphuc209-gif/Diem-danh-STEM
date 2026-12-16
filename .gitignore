@@ -164,3 +164,6 @@ edge/data/camera.conf
 edge/data/cameras.json
 edge/data/_backup_*/
 edge/go2rtc.yaml
+
+# Moi truong Python cai do dang cua tram (giu lai de dung sau)
+edge/venv_chua_xong/

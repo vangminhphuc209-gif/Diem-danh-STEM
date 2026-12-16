@@ -3,13 +3,16 @@ app/services/camera_service.py — Dịch vụ quản trị trạm camera AI & �
 Tách biệt toàn bộ logic nghiệp vụ, xử lý cơ sở dữ liệu và đồng bộ tệp cấu hình.
 """
 import os
+import re
 import json
+import socket
 import secrets
+import ipaddress
 import time
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from urllib.parse import quote, unquote
 from fastapi import HTTPException
 
@@ -19,6 +22,94 @@ from app.database import get_db
 log = logging.getLogger("stem.camera_service")
 
 _PROJ_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+_FORBIDDEN_CAMERA_HOSTS = {
+    "localhost",
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+    "postgres",
+    "stem_postgres",
+    "redis",
+    "stem_redis",
+    "backend",
+    "stem_backend",
+}
+_FORBIDDEN_CAMERA_PORTS = {22, 25, 3306, 5432, 6379, 8000, 9200, 11211, 27017}
+
+
+def validate_safe_camera_url(stream_url: str) -> None:
+    """
+    Chống lỗ hổng SSRF & dò quét cổng dịch vụ nội bộ trên Cloud VPS:
+      - Chỉ cho phép chỉ số webcam cục bộ ('0', '1', ...) hoặc giao thức rtsp/rtsps/http/https.
+      - Chặn tuyệt đối Cloud Instance Metadata (169.254.169.254, 100.100.100.200, metadata.google.internal).
+      - Chặn Loopback (127.0.0.0/8, ::1, localhost), 0.0.0.0, Multicast và các container nội bộ (postgres, redis).
+      - Chặn kết nối vào các cổng quản trị / cơ sở dữ liệu nhạy cảm của VPS (SSH 22, Postgres 5432, Redis 6379...).
+    Raise ValueError nếu phát hiện đích đến không an toàn.
+    """
+    raw = str(stream_url or "").strip().strip("\"'")
+    if not raw or raw.isdigit():
+        return
+
+    scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://", raw)
+    if not scheme_match:
+        raise ValueError("Đường dẫn camera phải là chỉ số webcam (0, 1) hoặc URL bắt đầu bằng rtsp://, http://, https://.")
+    scheme = scheme_match.group(1).lower()
+    if scheme not in ("rtsp", "rtsps", "http", "https"):
+        raise ValueError(f"Giao thức '{scheme}://' bị chặn vì lý do an ninh.")
+
+    # Hỗ trợ cả mật khẩu chứa ký tự '@' chưa mã hóa trong URL RTSP
+    rest = raw.split("://", 1)[1]
+    authority = rest.split("/", 1)[0].split("?", 1)[0]
+    hostport = authority.rsplit("@", 1)[-1]
+    if hostport.startswith("["):
+        if "]" not in hostport:
+            raise ValueError("Địa chỉ IPv6 không hợp lệ.")
+        host, after = hostport[1:].split("]", 1)
+        port_str = after[1:] if after.startswith(":") else ""
+    elif ":" in hostport:
+        host, port_str = hostport.rsplit(":", 1)
+    else:
+        host, port_str = hostport, ""
+
+    host_clean = host.strip().lower()
+    if not host_clean:
+        raise ValueError("Thiếu địa chỉ IP hoặc tên miền camera.")
+    if host_clean in _FORBIDDEN_CAMERA_HOSTS or host_clean.endswith(".internal"):
+        raise ValueError("Địa chỉ đích bị chặn bởi chính sách bảo mật chống SSRF trên VPS.")
+
+    default_port = 554 if scheme in ("rtsp", "rtsps") else (443 if scheme == "https" else 80)
+    try:
+        port = int(port_str) if port_str else default_port
+    except ValueError as exc:
+        raise ValueError("Cổng kết nối camera không hợp lệ.") from exc
+    if port < 1 or port > 65535 or port in _FORBIDDEN_CAMERA_PORTS:
+        raise ValueError(f"Cổng {port} thuộc dịch vụ hệ thống bảo mật trên VPS, không được phép kết nối làm camera.")
+
+    def _check_ip(ip_obj: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> None:
+        if (
+            ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_unspecified
+            or ip_obj.is_multicast
+            or str(ip_obj) == "100.100.100.200"
+        ):
+            raise ValueError("Địa chỉ IP nội bộ/metadata của máy chủ VPS bị chặn truy cập (SSRF Protection).")
+
+    try:
+        _check_ip(ipaddress.ip_address(host_clean))
+    except ValueError as ve:
+        if "SSRF" in str(ve):
+            raise
+        # Nếu là hostname, phân giải DNS để chặn DNS Rebinding trỏ về 127.0.0.1 / 169.254.169.254
+        try:
+            infos = socket.getaddrinfo(host_clean, None)
+            for info in infos:
+                _check_ip(ipaddress.ip_address(info[4][0]))
+        except ValueError:
+            raise
+        except socket.gaierror:
+            pass
 
 
 def normalize_stream_url(url: str) -> str:
