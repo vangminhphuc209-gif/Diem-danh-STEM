@@ -78,7 +78,7 @@ VIOLATION_PATH = os.path.join(BASE_DIR, "data", "violations")
 #   "FACE_ONLY"        : Chỉ dùng khuôn mặt sinh trắc học FaceID
 #   "2FACTOR_QR_FACE"  : Bắt buộc quét thẻ QR trước khi quét mặt
 ATTENDANCE_MODE        = "AUTO"
-MIN_FACE_SIZE          = 26     # [v6.2 Zero Blind-Spot] Kích thước tối thiểu (px) để nhận diện (từ 45 -> 26: bắt nét từ xa 4-5m và góc biên)
+MIN_FACE_SIZE          = 24     # [v6.3 Long-Range] Kích thước tối thiểu (px) để bắt mặt ở xa 4-6m trên luồng 2K/FullHD
 ANTI_SPOOF_ENABLE      = True   # Bật/tắt phát hiện gian lận liveness
 STRANGER_ALERT_ENABLE  = True   # Bật/tắt cảnh báo người lạ
 # Bộ lọc báo động giả "người lạ" (chỉ áp cho cảnh báo, không ảnh hưởng điểm danh) — xem stranger_filter.py
@@ -92,22 +92,22 @@ STRANGER_HOTSPOT_TTL_S = 1800.0 # Bỏ qua vị trí vật thể nền đó tron
 FACE_GRACE_SECONDS     = 30     # Grace window sau khi quet QR (giay)
 YUNET_SCORE_THRESHOLD  = 0.40   # [v6.2 Zero Blind-Spot] Nguong phat hien mat YuNet (0.40: quet goc nghieng 30°-60°, cui dau, quay ngang)
 YUNET_NMS_THRESHOLD    = 0.38   # [v6.2 Zero Blind-Spot] NMS threshold YuNet chong triet tieu hoc sinh di canh nhau
-SFACE_COSINE_THRESHOLD = 0.50   # Nguong so khop SFace Cosine. Do tren 112 HS: 0.42 lam 94% mat bat ky vuot nguong cua 1 HS khac -> nhan nham
-FACE_UNCERTAIN_MIN     = 0.42   # Diem >= muc nay nhung chua du chac -> 'dang xac minh' (khong diem danh, khong bao nguoi la)
-FACE_TOP2_MARGIN = 0.15   # [chinh xac] Top-1 phai hon Top-2 >= 0.15 (do tren 238 nguoi: nguoi la bi gan ten 2.0% -> 1.1% moi khung)
-FACE_CONFIRM_FRAMES    = 4      # So lan nhan dien LIEN TIEP cung 1 HS moi diem danh (2 qua it -> nhay ten lien tuc)
-# ── Chế độ "chậm mà chắc" ----------------------------------------------------
-# Chỉ đối chiếu danh tính khi khuôn mặt đủ chất lượng (mặt nhỏ/mờ/nghiêng -> "Đang xác minh")
-RECOG_MIN_DET_SCORE    = 0.80   # Điểm phát hiện YuNet tối thiểu để so khớp (phát hiện/bám người vẫn dùng YUNET_SCORE_THRESHOLD)
-RECOG_MIN_FACE_PX      = 36     # [xa-cong] Ha tu 48 -> 36px de HS di qua cong xa khong bi ket 'uncertain' (ket hop 1920px)
-RECOG_MIN_SHARPNESS    = 35.0   # Độ nét (Laplacian) tối thiểu của mặt đã căn chỉnh
+SFACE_COSINE_THRESHOLD = 0.46   # [xa-cong] Ha tu 0.50 -> 0.46 (chuan SFace 0.363) de bat nhay mat o xa 3.5-5m ma van an toan
+FACE_UNCERTAIN_MIN     = 0.40   # Diem >= muc nay nhung chua du chac -> 'dang xac minh' (khong diem danh, khong bao nguoi la)
+FACE_TOP2_MARGIN = 0.10   # [xa-cong] Top-1 phai hon Top-2 >= 0.10 (o xa chenh lech thuong 0.10-0.14; van chong nhan nham 2 HS giong nhau)
+FACE_CONFIRM_FRAMES    = 3      # So lan nhan dien LIEN TIEP cung 1 HS moi diem danh
+# ── Chế độ "nhạy từ xa nhưng chắc chắn" -------------------------------------
+# Chỉ đối chiếu danh tính khi khuôn mặt đủ chất lượng tối thiểu
+RECOG_MIN_DET_SCORE    = 0.62   # [xa-cong] Ha tu 0.80 -> 0.62 (mat that o xa 3-5m qua nen RTSP H.264 thuong dat 0.62-0.78)
+RECOG_MIN_FACE_PX      = 26     # [xa-cong] Ha tu 36 -> 26px (ket hop luong 2K 2304px giup nhan dien tu 4-5m)
+RECOG_MIN_SHARPNESS    = 16.0   # [xa-cong] Ha tu 35.0 -> 16.0 (mat nho o xa phong len 112x112 co Laplacian tu nhien ~16-28)
 # Gom bằng chứng trong cửa sổ thời gian trước khi điểm danh (face_voter.py)
-FACE_VOTE_WINDOW_S     = 4.0    # [chinh xac] Cua so truot (giay)
-FACE_VOTE_MIN_HITS     = 4      # [xa-cong] Giam tu 5 -> 4 khung (khop LIVE_MIN_FRAMES=4) de HS di qua nhanh kip diem danh
-FACE_VOTE_MIN_RATIO    = 0.90   # [chinh xac] HS do chiem >= 90% so lan co danh tinh (truoc 80%)
-FACE_VOTE_MIN_RATIO_ALL = 0.60  # [chinh xac] HS do phai chiem >= 60% TONG so khung thay mat (ke ca khung 'khong ro')
-FACE_VOTE_MIN_SPAN_S   = 0.6    # [xa-cong] Giam tu 0.8s -> 0.6s de HS di qua cong nhanh khong bi truot cua so
-FACE_VOTE_MIN_MEAN     = 0.58   # [chinh xac] Diem TB >= 0.58 (truoc 0.55; HS that qua camera: trung vi 0.72)
+FACE_VOTE_WINDOW_S     = 4.0    # Cua so truot (giay)
+FACE_VOTE_MIN_HITS     = 3      # [nhay-hon] Giam tu 4 -> 3 khung (khop LIVE_MIN_FRAMES=3) chot diem danh nhanh
+FACE_VOTE_MIN_RATIO    = 0.85   # HS do chiem >= 85% so lan co danh tinh
+FACE_VOTE_MIN_RATIO_ALL = 0.50  # HS do chiem >= 50% tong so khung da chay SFace
+FACE_VOTE_MIN_SPAN_S   = 0.35   # [nhay-hon] Giam tu 0.6s -> 0.35s de vua buoc vao vung nhan dien la chot ngay
+FACE_VOTE_MIN_MEAN     = 0.50   # [xa-cong] Diem TB >= 0.50 (phu hop diem cosine thuc te khi dung xa 3.5-5m)
 FACE_TOLERANCE         = 0.45   # Fallback cho face_recognition cu (0.45 nghiem ngat hon 0.5)
 VIOLATION_COOLDOWN     = 30     # Cooldown ghi vi pham (giay, da toi uu tu 60s)
 CAPTURE_COOLDOWN       = 20     # Cooldown chup anh (giay, da toi uu tu 30s)
@@ -117,7 +117,7 @@ ASYNC_CAMERA_ENABLE    = True   # Luong capture rieng khong lag camera RTSP/Webc
 ASYNC_WORKER_ENABLE    = True   # Worker background cho AI / QR
 FACE_SKIP_FRAMES       = 1      # Voi YuNet/SFace co the chay moi 1-2 frame
 FACE_SCALE             = 1.0    # YuNet chay truc tiep 1.0 hoac 0.5 tuy do phan giai
-FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "1920"))  # [RTX 2050 + xa-cong] 1920px (Full HD) giup mat HS o xa to gap 1.5x (RTX 2050 xu ly SFace ~3-4ms)
+FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "2304"))  # [2K 3MP + xa-cong] Giu nguyen do phan giai goc 2304x1296 cua cam RTSP giup mat o xa to them +20%
 GPU_DEVICE_ID          = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))       # [RTX 2050] DirectML adapter: 1 = GPU roi NVIDIA (laptop 2 GPU), tu fallback 0 neu may chi co 1 GPU
 SKIP_RECOG_FOR_DONE_TRACKS = True   # [crowd-20] Bo qua SFace & Liveness cho track da diem danh xong -> giai phong CPU cho HS phia sau
 SKIP_RECOG_IOU_THRESHOLD   = 0.45   # Nguong IoU de khop mat YuNet voi track da diem danh xong
@@ -264,11 +264,11 @@ UNIFORM_EVENING_START_HOUR = 18
 
 # ---- CHONG GIA MAO (anh in / anh the / man hinh) - MiniFASNet, quyet dinh theo trung binh nhieu khung ----
 LIVE_WINDOW       = 8     # So khung gan nhat dung de tinh diem "mat that" trung binh
-LIVE_MIN_FRAMES   = 4     # Can it nhat 4 khung de xac nhan MAT THAT -> moi duoc diem danh
+LIVE_MIN_FRAMES   = 3     # [nhay-hon] Can 3 khung (khop FACE_VOTE_MIN_HITS=3) de xac nhan MAT THAT nhanh hon
 LIVE_PASS_MEAN    = 0.35  # Diem mat that TB >= 0.35 -> MAT THAT (that: trung vi 0.93; HS that tren camera nay co luc chi 0.46-0.49)
 SPOOF_MIN_FRAMES  = 6     # Can it nhat 6 khung de ket luan GIA MAO (bao dong)
 SPOOF_MAX_MEAN    = 0.25  # Diem mat that TB <= 0.25 va >= 70% khung < 0.30 -> GIA MAO (anh in gia lap: trung vi 0.00)
-LIVE_MIN_FACE_PX  = 36    # [xa-cong] Dong bo voi RECOG_MIN_FACE_PX=36 de khong chan HS o xa tai buoc Liveness
+LIVE_MIN_FACE_PX  = 26    # [xa-cong] Dong bo voi RECOG_MIN_FACE_PX=26 de khong chan HS o xa tai buoc Liveness
 REQUIRE_LIVENESS_FOR_ATTENDANCE = True  # Chi diem danh khi da xac nhan MAT THAT
 PAPER_BLOCK_RATIO = 0.50  # >= 50% khung thay mep giay/vien the o >= 2 phia quanh mat -> KHONG diem danh
 PAPER_SPOOF_RATIO = 0.60  # >= 60% khung thay mep giay + diem mat that TB < 0.6 -> bao GIA MAO

@@ -758,10 +758,10 @@ class FaceEngine:
                     continue
 
                 # 2. Bo loc do net (Motion Blur Filter):
-                # Giam nguong lap_var xuong 20.0 (tu 32.0) de nhan dien muot ma khi hoc sinh di chuyen buoc vao cong
+                # Ha nguong san xuong 12.0 de mat nho o xa (26-35px phong len 112x112) khong bi loai som
                 gray_aligned = cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY)
                 lap_var = float(cv2.Laplacian(gray_aligned, cv2.CV_64F).var())
-                if lap_var < 20.0:
+                if lap_var < 12.0:
                     continue
 
                 # Cổng chất lượng cho bước SO KHỚP: mặt nhỏ / mờ / phát hiện kém thì không đoán danh tính

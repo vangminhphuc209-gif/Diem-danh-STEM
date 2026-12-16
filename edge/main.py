@@ -1858,6 +1858,10 @@ def run(args=None):
             for fr in face_results:
                 if fr.get("skipped_done"):
                     continue
+                # Khung chua du dieu kien chay SFace (con qua xa / cat mep khung hinh -> uncertain, conf=0)
+                # khong dua vao mau so cua face_voter de tranh keo tut ti le khi HS vua buoc vao tam nhan dien.
+                if fr.get("status") == "uncertain" and not fr.get("confidence"):
+                    continue
                 v_trk = mot_tracker.find_track_for_face(fr["location"]) if (mot_enabled and mot_tracker) else None
                 fr["_vote_key"] = face_voter.key_for(v_trk, fr["location"], now)
                 face_voter.add(fr["_vote_key"],
