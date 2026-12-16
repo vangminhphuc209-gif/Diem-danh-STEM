@@ -27,6 +27,13 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Dict, Any, List
 
+# [fix 2026-12-16] Cloudflare (edusams.pro.vn) chan User-Agent mac dinh "Python-urllib/x.y"
+# bang loi 403 / error code 1010 -> diem danh tu tram o xa khong len duoc may chu.
+# Dat User-Agent mac dinh cho MOI yeu cau urllib cua tram (Request nao tu dat UA thi giu nguyen).
+_EDGE_OPENER = urllib.request.build_opener()
+_EDGE_OPENER.addheaders = [("User-Agent", "StemEdgeStation/1.0")]
+urllib.request.install_opener(_EDGE_OPENER)
+
 import base64
 
 try:
