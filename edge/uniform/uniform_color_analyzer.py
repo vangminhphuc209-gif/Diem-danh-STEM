@@ -411,6 +411,16 @@ class UniformColorAnalyzer:
         conflict_mask = cv2.bitwise_or(conflict_mask1, conflict_mask2)
         conflict_ratio = float(np.sum(conflict_mask > 0)) / total_pixels
 
+        # --- [fix 2026-12-16] TRANG AM XANH (bong ram / troi am u / can bang trang lech lanh) ---
+        # Ao trang trong bong ram do duoc S 80-113, V 235-249, H ~105-115 -> truot ca 2 mask trang,
+        # lai bi tinh la "xanh duong" + "mau xung dot" (thu tren anh 10 HS ao trang: 10/10 bi bao sai).
+        # Xanh that cua ao khoac/ao doan dam hon nhieu (S trung vi ~180, chi 5-11% pixel roi vao vung nay).
+        # CHI dung cho ngay quy dinh AO TRANG (xem _apply_rule) de khong anh huong ngay ao doan xanh.
+        cool_white_mask = cv2.inRange(hsv, np.array([90, 0, 215]), np.array([130, 125, 255]))
+        cool_white_mask = cv2.bitwise_and(cool_white_mask, cv2.bitwise_not(white_mask))
+        white_cool_ratio = float(np.sum(cool_white_mask > 0)) / total_pixels
+        conflict_wb_ratio = float(np.sum(cv2.bitwise_and(conflict_mask, cv2.bitwise_not(cool_white_mask)) > 0)) / total_pixels
+
         # Mau trung binh de debug
         mean_hsv = cv2.mean(hsv)[:3]
 
@@ -433,6 +443,8 @@ class UniformColorAnalyzer:
             "red_ratio"     : round(red_ratio, 3),
             "yellow_ratio"  : round(yellow_ratio, 3),
             "conflict_ratio": round(conflict_ratio, 3),
+            "white_cool_ratio" : round(white_cool_ratio, 3),
+            "conflict_wb_ratio": round(conflict_wb_ratio, 3),
             "dominant_hsv"  : tuple(int(x) for x in mean_hsv),
         }
 
@@ -586,6 +598,12 @@ class UniformColorAnalyzer:
 
         # ----- THU 3 (weekday=1) va THU 5 (weekday=3): AO TRANG DONG PHUC, QUAN DAI MAU DEN -----
         if weekday in (1, 3):
+            # Ao trang bi am xanh do bong ram -> van la ao trang (chi ap dung ngay ao trang)
+            if (shirt_color != "trang"
+                    and shirt.get("white_ratio", 0.0) + shirt.get("white_cool_ratio", 0.0) >= MIN_PIXEL_RATIO
+                    and shirt.get("conflict_wb_ratio", 1.0) <= 0.35
+                    and shirt.get("red_ratio", 0.0) < 0.15):
+                shirt_color = "trang"
             is_shirt_ok = shirt_color in ("trang",)
             is_pants_ok = is_pants_dark
 
