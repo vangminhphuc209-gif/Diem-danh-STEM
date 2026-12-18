@@ -1,0 +1,28 @@
+{
+  "labels": [
+    "other",
+    "trang_phuc_dan_toc"
+  ],
+  "img": 160,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "balanced_val_acc": 0.9978,
+  "confusion_val": [
+    [
+      224,
+      1
+    ],
+    [
+      0,
+      76
+    ]
+  ]
+}

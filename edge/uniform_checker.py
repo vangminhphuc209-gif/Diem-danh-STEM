@@ -45,6 +45,11 @@ else:
 IMAGE_SIZE    = (224, 224)
 CONFIDENCE_THRESHOLD = 0.55  # Độ tự tin tối thiểu, thấp hơn = "Không rõ"
 
+# Model v3 (ONNX, chạy bằng OpenCV DNN — không cần TensorFlow/TFLite). Ưu tiên hơn v2.
+# Huấn luyện: uniform/uniform_v3_build.py -> uniform/uniform_v3_train.py
+ONNX_PATH_V3   = next((d / "uniform_model_v3.onnx" for d in _CANDIDATE_DIRS if (d / "uniform_model_v3.onnx").exists()), None)
+LABELS_PATH_V3 = next((d / "uniform_labels_v3.json" for d in _CANDIDATE_DIRS if (d / "uniform_labels_v3.json").exists()), None)
+
 try:
     from uniform.ethnic_54 import (
         ETHNIC_SLUG_SET, is_ethnic_label, format_ethnic_name,
@@ -118,6 +123,8 @@ class UniformChecker:
         self.labels          = []
         self.input_details   = None
         self.output_details  = None
+        self.onnx_net        = None   # model v3 (OpenCV DNN)
+        self._onnx_meta      = {}
         self._load_model()
 
         # ── Pose Estimator (YOLOv8-Pose) — khoi tao truoc color_analyzer ──
@@ -173,7 +180,24 @@ class UniformChecker:
             print("[OK] Đã kích hoạt AI Hybrid 54 dân tộc (TFLite realtime + Gemini Vision nền).")
 
     def _load_model(self):
-        """Nạp model TFLite vào bộ nhớ."""
+        """Nạp model: ưu tiên v3 ONNX (OpenCV DNN), không có thì TFLite."""
+        if ONNX_PATH_V3 and LABELS_PATH_V3 and not (MODEL_PATH_54 and LABELS_PATH_54):
+            try:
+                with open(LABELS_PATH_V3, encoding="utf-8") as f:
+                    meta = json.load(f)
+                self.onnx_net = cv2.dnn.readNetFromONNX(str(ONNX_PATH_V3))
+                self._onnx_meta = {
+                    "img": int(meta.get("img", 160)),
+                    "mean": np.array(meta["mean"], np.float32) * 255.0,
+                    "std": np.array(meta["std"], np.float32) * 255.0,
+                }
+                self.labels = list(meta["labels"])
+                print(f"[OK] Đã nạp model trang phục v3 ONNX ({len(self.labels)} nhãn: {', '.join(self.labels)})")
+                return
+            except Exception as e:
+                self.onnx_net = None
+                print(f"[WARN] Không nạp được model v3 ONNX ({e}) -> thử TFLite.")
+
         if not MODEL_PATH.exists():
             print(f"[WARN] Chưa có model: {MODEL_PATH}")
             print("       Hãy chạy: python uniform_trainer.py")
@@ -205,7 +229,22 @@ class UniformChecker:
             print("[OK] Nhận diện trang phục hoạt động qua UniformColorAnalyzer chuyên sâu.")
 
     def is_model_ready(self) -> bool:
-        return self.interpreter is not None
+        return self.onnx_net is not None or self.interpreter is not None
+
+    def _infer(self, region_bgr: np.ndarray) -> np.ndarray:
+        """Trả về xác suất từng nhãn (theo self.labels) cho vùng thân người (ảnh BGR)."""
+        if self.onnx_net is not None:
+            m = self._onnx_meta
+            x = cv2.resize(region_bgr, (m["img"], m["img"]))[:, :, ::-1].astype(np.float32)  # BGR -> RGB
+            x = ((x - m["mean"]) / m["std"]).transpose(2, 0, 1)[None]
+            self.onnx_net.setInput(np.ascontiguousarray(x, dtype=np.float32))
+            z = self.onnx_net.forward()[0].astype(np.float64)
+            p = np.exp(z - z.max())
+            return p / p.sum()
+        img = cv2.resize(region_bgr, IMAGE_SIZE).astype(np.float32) / 255.0
+        self.interpreter.set_tensor(self.input_details[0]["index"], np.expand_dims(img, axis=0))
+        self.interpreter.invoke()
+        return self.interpreter.get_tensor(self.output_details[0]["index"])[0]
 
     # ------------------------------------------------------------------
     # PHÁT HIỆN NGƯỜI — HOG BODY BOX
@@ -427,13 +466,7 @@ class UniformChecker:
             return self._result("unknown", 0.0, False, rule_text, "NO_MODEL",
                                 "Model chua duoc training")
 
-        img = cv2.resize(region, IMAGE_SIZE)
-        img = img.astype(np.float32) / 255.0
-        img = np.expand_dims(img, axis=0)
-
-        self.interpreter.set_tensor(self.input_details[0]["index"], img)
-        self.interpreter.invoke()
-        output = self.interpreter.get_tensor(self.output_details[0]["index"])[0]
+        output = self._infer(region)
 
         predicted_idx   = int(np.argmax(output))
         confidence      = float(np.max(output))

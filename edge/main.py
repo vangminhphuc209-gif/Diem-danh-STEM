@@ -121,7 +121,7 @@ from utils import (
     draw_overlay, draw_banner, draw_clock, draw_stats,
     print_log, NetworkChecker, FPSCounter
 )
-from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker, open_video_capture
+from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker, open_video_capture, _mask_url
 from stranger_filter import StrangerGate
 from face_voter import FaceVoter
 
@@ -1194,7 +1194,7 @@ def run(args=None):
 
     print("=" * 60)
     print("  HE THONG DIEM DANH STEM v5.0 Pro")
-    print(f"  Camera Source: {cam_source}")
+    print(f"  Camera Source: {_mask_url(cam_source)}")
     print("  YuNet Face Detection + SFace Recognition + MOT + Anti-Spoof")
     print("  Smart Best-Shot Capture + Async I/O Worker Queue")
     print("=" * 60)
@@ -1368,13 +1368,13 @@ def run(args=None):
     cam_w = max(1280, int(FRAME_MAX_WIDTH))
     cam_h = max(720, int(round(cam_w * 9.0 / 16.0)))
     if ASYNC_CAMERA_ENABLE:
-        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {cam_source} (max {cam_w}x{cam_h})")
+        print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {_mask_url(cam_source)} (max {cam_w}x{cam_h})")
         cap = ThreadedCamera(cam_source, width=cam_w, height=cam_h,
                              on_source_changed=_on_camera_ip_changed)
     else:
         cap = open_video_capture(cam_source, cam_w, cam_h)
         if not cap.isOpened():
-            print(f"[!!] Khong mo duoc camera (source={cam_source}), se tu thu ket noi lai.")
+            print(f"[!!] Khong mo duoc camera (source={_mask_url(cam_source)}), se tu thu ket noi lai.")
 
     # Cau hinh cua so hien thi chiem 3/4 man hinh va can giua (neu khong chay headless)
     cam_label = f"#{args.cam_id}" if getattr(args, "cam_id", None) else ""
