@@ -212,8 +212,11 @@ class UniformChecker:
                 import tflite_runtime.interpreter as tflite
                 Interpreter = tflite.Interpreter
             except ImportError:
-                import tensorflow as tf
-                Interpreter = tf.lite.Interpreter
+                try:
+                    from ai_edge_litert.interpreter import Interpreter
+                except ImportError:
+                    import tensorflow as tf
+                    Interpreter = tf.lite.Interpreter
 
             self.interpreter = Interpreter(model_path=str(MODEL_PATH))
             self.interpreter.allocate_tensors()

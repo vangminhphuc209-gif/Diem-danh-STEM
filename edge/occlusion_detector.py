@@ -123,8 +123,12 @@ class CameraOcclusionDetector:
 
             percent = (occluded_cells / float(total_cells)) * 100.0
 
-            # Bổ sung trọng số Laplacian toàn cục nếu toàn bộ khung hình bị mờ đục mất nét
-            if laplacian_var < 10.0 and percent > 45.0:
+            # Bổ sung phát hiện làm mờ đục toàn diện (băng dính mờ, hơi nước sát ống kính)
+            # Thực đo 641 khung thật: laplacian_var thấp nhất 2143; che băng dính mờ: 1.7–3.0
+            if laplacian_var < 12.0:
+                blur_pct = (1.0 - max(0.0, laplacian_var) / 12.0) * 100.0
+                percent = max(percent, blur_pct)
+            elif laplacian_var < 25.0 and percent > 45.0:
                 percent = min(100.0, percent * 1.25)
 
             return round(percent, 1)

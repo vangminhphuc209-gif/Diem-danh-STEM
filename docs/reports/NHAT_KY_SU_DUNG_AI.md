@@ -1,6 +1,6 @@
 # Nhật Ký Sử Dụng Antigravity Sửa Chữa, Cập Nhật Code & Nâng Cấp Website EduSAMS
 
-> Tài liệu tổng hợp toàn bộ quá trình sử dụng **Antigravity** để **khởi chạy, khắc phục lỗi, bổ sung tính năng, nâng cấp giao diện và gia cố bảo mật VPS** cho nền tảng **Diem-danh-STEM / EduSAMS** từ ngày `06/11/2026` đến ngày `13/12/2026`, kèm danh sách tệp và các phần mã nguồn (code) đã được thêm mới hoặc chỉnh sửa.
+> Tài liệu tổng hợp toàn bộ quá trình sử dụng **Antigravity** để **khởi chạy, khắc phục lỗi, bổ sung tính năng, nâng cấp giao diện, tối ưu AI tầm xa/đám đông và triển khai thực tế lên máy chủ Cloud VPS** cho nền tảng **Diem-danh-STEM / EduSAMS** từ ngày `06/11/2026` đến ngày `18/12/2026`, kèm danh sách tệp và các phần mã nguồn (code) đã được thêm mới hoặc chỉnh sửa.
 
 ---
 
@@ -8,10 +8,10 @@
 
 | Hạng mục | Chi tiết |
 | :--- | :--- |
-| **Thời gian thực hiện** | `06/11/2026` – `13/12/2026` |
-| **Phạm vi tác động** | Backend (FastAPI/SQLite), Frontend (React/Vite + Vanilla App), Edge AI (OpenCV/ONNX), Mobile (Capacitor/Flutter), Hạ tầng (Docker/Nginx/Cloudflare/Linux VPS & Windows Failover) |
-| **Quy mô mã nguồn** | Hơn **110 tệp mã nguồn, kịch bản hạ tầng & kiểm thử** được thêm mới hoặc nâng cấp |
-| **Kiểm thử tự động** | **223 / 223** bài kiểm thử `pytest` đạt 100% (`test_security_hardening.py`, `test_vps_upload_security.py`, `test_assistant*.py`, `test_trends.py`, `test_bgh_roles_emulation.py`...) & bundle Vite build sạch |
+| **Thời gian thực hiện** | `06/11/2026` – `18/12/2026` |
+| **Phạm vi tác động** | Backend (FastAPI/SQLite/PostgreSQL), Frontend (React/Vite + Vanilla App), Edge AI (OpenCV/ONNX/DirectML RTX 2050), Mobile (Capacitor/Flutter), Hạ tầng (Cloud VPS `221.132.16.179` / Docker / Nginx / Tên miền `edusams.pro.vn` & Windows Failover) |
+| **Quy mô mã nguồn** | Hơn **140 tệp mã nguồn, kịch bản mô phỏng, hạ tầng VPS & kiểm thử** được thêm mới hoặc nâng cấp qua **6 giai đoạn** |
+| **Kiểm thử tự động** | Bộ kiểm thử `pytest` toàn diện (`test_security_hardening.py`, `test_vps_upload_security.py`, `test_website_audit_acceptance.py`, `test_profile_update.py`, `test_assistant*.py`, `test_trends.py`...) + mô phỏng thực nghiệm đám đông 20 học sinh |
 
 ---
 
@@ -104,7 +104,7 @@
 
 ---
 
-### Giai đoạn 5: Đại nâng cấp Bảo mật Dữ liệu Tải lên + VPS & Tối ưu Nhận diện Đám đông `[crowd-20]` (Tối 13/12/2026 — Mới nhất)
+### Giai đoạn 5: Đại nâng cấp Bảo mật Dữ liệu Tải lên + VPS & Tối ưu Nhận diện Đám đông `[crowd-20]` (13/12/2026)
 
 #### 10. Ngày 13/12/2026 (19:42 – 20:04) — Đại nâng cấp Bảo mật Dữ liệu Người dùng Tải lên & Máy chủ VPS
 - **Mục tiêu:** Bảo vệ tuyệt đối dữ liệu cá nhân, ảnh sinh trắc học, giấy tờ tùy thân và tài liệu của người dùng trong suốt vòng đời (**khi tải lên -> khi xử lý trên RAM -> khi lưu trữ trên ổ cứng VPS -> khi phân quyền truy xuất -> khi xóa bỏ**) và gia cố toàn diện hạ tầng Docker/Nginx/Linux VPS.
@@ -139,6 +139,43 @@
     - Phát hiện mép giấy/viền ảnh thẻ (`PAPER_BLOCK_RATIO = 0.50`, `PAPER_SPOOF_RATIO = 0.60`), tự động chuyển ngưỡng MiniFASNet khi camera bật hồng ngoại ban đêm (`IR_SAT_MAX = 16.0`, `LIVE_PASS_MEAN_IR = 0.30`, `SPOOF_MAX_MEAN_IR = 0.10`), và phân tách quy định đồng phục buổi chiều (`UNIFORM_AFTERNOON_START_HOUR = 12`) / buổi tối nội trú (`UNIFORM_EVENING_START_HOUR = 18`).
 - **Tệp đã thêm / sửa:**
   - `edge/face_voter.py` *(thêm mới)*, `edge/config.py`, `edge/face_engine.py`, `edge/main.py`.
+
+---
+
+### Giai đoạn 6: Tổng kiểm toán Website, Trang phục 54 Dân tộc, Tăng tốc RTX 2050, Lên sóng Cloud VPS & Nhận diện Tầm xa 2K (14/12 – 18/12/2026 — Mới nhất)
+
+#### 12. Đêm 13/12 – Ngày 14/12/2026 — Tổng kiểm toán Website (`/teamwork`), Tối ưu Hiệu năng UI & Mô phỏng 20 Học sinh qua cổng
+- **Vấn đề & Nâng cấp:**
+  - **Tổng kiểm toán & tối ưu tốc độ tải trang:** Rà soát toàn diện Frontend/Backend; cấu hình tách gói `vendor-react`, `vendor-icons`, `vendor-qr` trong `frontend-web/vite.config.js`, tự động đồng bộ bundle sau build bằng `frontend-web/scripts/postbuild.mjs` và bổ sung script giữ dịch vụ luôn sống `giu_he_thong_chay.ps1`.
+  - **Nâng cấp trải nghiệm giao diện toàn trang:** Cải tiến độ mượt, bố cục và phản hồi trạng thái trên `App.jsx`, `Navbar.jsx`, `SchoolFeed.jsx`, `HonorBoard.jsx`, `ClassHub.jsx`, `StudentQRCard.jsx`, `FlameStreakBadge.jsx`, `ParentChildTimeline.jsx`, `useAuth.js`.
+  - **Mô phỏng 20 học sinh cùng đi qua cổng camera & Kiểm thử nghiệm thu:** Tạo mới kịch bản mô phỏng đám đông `scripts/simulate_crowd_gate.py` (xuất kết quả `scripts/simulate_crowd_gate_last_run.json`) và bộ test nghiệm thu `backend/tests/test_website_audit_acceptance.py`, `backend/tests/test_backend_streaming_regressions.py`.
+
+#### 13. Ngày 15/12 – Sáng 16/12/2026 — Nhận diện Trang phục 54 Dân tộc, Tăng tốc GPU NVIDIA RTX 2050 & Hồ sơ Phụ lục KHKT
+- **Vấn đề & Nâng cấp:**
+  - **Nhận diện trang phục truyền thống 54 dân tộc Việt Nam:** Mở rộng tập dữ liệu `backend/data/uniform_dataset_54/`, nâng cấp bộ huấn luyện `edge/uniform/uniform_trainer.py --mode 54`, `edge/uniform/uniform_color_analyzer.py` và `edge/uniform_checker.py` để nhận diện chính xác trang phục học sinh trường dân tộc nội trú.
+  - **Đo FPS thực tế & Tăng tốc phần cứng trên GPU rời RTX 2050:** Bổ sung `GPU_DEVICE_ID = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))` trong `edge/config.py` và `edge/face_engine.py` để ưu tiên card rời NVIDIA qua DirectML/CUDA (tự fallback về `0` nếu máy chỉ có 1 GPU), giảm thời gian suy luận SFace xuống chỉ còn `~3–4ms/mặt` và khắc phục triệt để lỗi học sinh đi qua cổng buổi sáng chưa kịp nhận diện.
+  - **Hoàn thiện biểu mẫu Phụ lục KHKT:** Tổng hợp mục tiêu dự án và lập bảng kê khai chi tiết các hạng mục kỹ thuật phức tạp có sự hỗ trợ của AI vào `docs/Phu_luc_IV_KHKT_2026_2027_Diem_danh_STEM.docx` và `docs/Phu_luc_VI_KHKT_2026_2027_Diem_danh_STEM.docx`.
+
+#### 14. Chiều 16/12/2026 — Triển khai chính thức lên Máy chủ Cloud VPS (`221.132.16.179`), Tên miền `edusams.pro.vn` & Vệ sinh Bí mật Git
+- **Vấn đề & Nâng cấp:**
+  - **Vận hành chính thức trên Cloud VPS bằng Docker Compose:** Đưa toàn bộ cụm `stem_postgres`, `stem_redis`, `stem_backend`, `nginx` lên máy chủ VPS `221.132.16.179`, trỏ tên miền `edusams.pro.vn` về VPS và tạo script `scripts/tat_cloudflared_laptop.ps1` để tắt tunnel cũ trên máy cá nhân.
+  - **Đồng bộ CSDL & Kho ảnh học sinh + Sửa lỗi trình duyệt Chrome/Edge:** Đóng gói và đồng bộ toàn bộ `stem_platform.db` cùng thư mục ảnh khuôn mặt `backend/uploads/` từ máy local lên VPS; xử lý lỗi CORS, hiển thị giao diện trên Google Chrome & Microsoft Edge, kiểm thử bảo mật trực tiếp trên VPS và tinh chỉnh `nginx/nginx.conf`.
+  - **Tách phụ thuộc `edge/` cho Backend Cloud & Khóa lộ mật khẩu RTSP trên Git:** Chuyển `validate_safe_camera_url` vào `backend/app/services/camera_service.py` và xử lý ngoại lệ `ModuleNotFoundError` trả HTTP `503` rõ ràng trong `backend/app/routers/cameras.py` khi Backend chạy trên Cloud VPS không nối trực tiếp LAN với camera; gỡ toàn bộ `camera.conf`, `cameras.json`, `go2rtc.yaml` chứa mật khẩu camera khỏi Git và chặn trong `.gitignore`.
+
+#### 15. Tối 16/12/2026 — Tự cập nhật Thông tin Cá nhân (SĐT, Gmail), Nội quy PTDTNT THPT Tỉnh & Điểm danh Tầm xa 2K `[v6.3 Long-Range]`
+- **Vấn đề & Nâng cấp:**
+  - **Tính năng Người dùng tự cập nhật SĐT, Gmail & Họ tên:**
+    - *Backend:* Bổ sung `UpdateMyProfileRequest`, hàm chuẩn hóa SĐT Việt Nam (`_normalize_phone_input`) & Email (`_normalize_email_input`), và endpoint `PUT /api/v1/auth/me` hỗ trợ mọi vai trò (Admin, Giáo viên, Học sinh, Phụ huynh) tại `backend/app/routers/auth.py`, cập nhật `backend/app/database.py` và tạo mới bộ test `backend/tests/test_profile_update.py`.
+    - *Frontend:* Tạo mới hộp thoại `frontend-web/src/features/auth/EditProfileModal.jsx`, tích hợp nút mở từ thanh điều hướng `Navbar.jsx`, `App.jsx`, `authService.js` và giao diện `frontend-web/app/index.html`.
+  - **Nội quy Trường PTDTNT THPT Tỉnh & Cải tiến Trợ lý AI:** Tổng hợp nội quy riêng cho Trường PTDTNT THPT Tỉnh; bổ sung biến `GEMINI_MODEL` vào `docker-compose.yml`; cải tiến `backend/app/services/assistant_service.py` hướng dẫn BGH bấm biểu tượng bánh răng (`⚙`) nhập nội quy khi trường chưa cấu hình và phân biệt rõ lỗi kết nối AI tạm thời.
+  - **Khắc phục lỗi Trạm Camera từ xa báo `HTTP 404` trên VPS & Nâng cấp Điểm danh Tầm xa 4–6m (`[v6.3 Long-Range]` / `2K 3MP`):**
+    - Đồng bộ lại định danh trạm camera (`#1221` / `#1222`) và `secret_key` giữa trạm Edge tại trường với máy chủ Cloud VPS.
+    - Nâng độ phân giải khung hình lên **2K gốc `2304x1296`** (`FRAME_MAX_WIDTH = 2304` giúp mặt ở xa lớn thêm +20%), hạ ngưỡng nhận diện mặt xa xuống `MIN_FACE_SIZE = 24px`, `RECOG_MIN_FACE_PX = 26px`, `LIVE_MIN_FACE_PX = 26px`, `RECOG_MIN_DET_SCORE = 0.62`, `RECOG_MIN_SHARPNESS = 16.0`, `SFACE_COSINE_THRESHOLD = 0.46`, `FACE_VOTE_MIN_HITS = 3`, `LIVE_MIN_FRAMES = 3`, `FACE_VOTE_MIN_SPAN_S = 0.35s` tại `edge/config.py`; hạ sàn độ nét Laplacian xuống `12.0` tại `edge/face_engine.py`; loại bỏ các khung mặt còn quá xa (`status == "uncertain"` chưa chạy SFace) khỏi mẫu số `FaceVoter` tại `edge/main.py`.
+
+#### 16. Tối 17/12/2026 — Xử lý Đổi IP LAN / Lệch Secret Key Trạm `#1222` & Che Mật khẩu RTSP trên Log Console
+- **Vấn đề & Nâng cấp:**
+  - Chẩn đoán và hướng dẫn đồng bộ lại địa chỉ IP LAN của camera cùng `secret_key` khi Trạm `#1222` báo mất kết nối `192.168.137.19` và bị máy chủ từ chối `HTTP 404`.
+  - Chỉnh sửa `edge/main.py` bọc hàm `_mask_url(cam_source)` cho toàn bộ thông báo khởi chạy và cảnh báo kết nối lại camera, đảm bảo **không hiển thị mật khẩu tài khoản RTSP** dạng rõ trên cửa sổ terminal khi vận hành hoặc trình chiếu.
 
 ---
 
@@ -263,4 +300,36 @@ if skip_faces:
                 "location": cur_loc, "confidence": 0.99, "status": "ok", "skipped_done": True,
             })
             continue
+```
+
+### 3.8. API & Giao diện Người dùng tự cập nhật SĐT, Gmail, Họ tên — `backend/app/routers/auth.py` & `frontend-web/src/features/auth/EditProfileModal.jsx` *(Thêm mới ngày 16/12/2026)*
+```python
+class UpdateMyProfileRequest(BaseModel):
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+
+@router.put("/me")
+async def update_my_profile(req: UpdateMyProfileRequest, current: dict = Depends(get_current_user)):
+    """Người dùng tự cập nhật thông tin cá nhân (SĐT, Gmail/Email, Họ tên) của chính mình."""
+    phone_val = _normalize_phone_input(req.phone)   # Chuẩn hóa +84 / 0xxxxxxxxx
+    email_val = _normalize_email_input(req.email)   # Kiểm tra định dạng email & trùng lặp
+```
+
+### 3.9. Nhận diện Tầm xa 4–6m trên Luồng 2K (`2304px`) & Che mật khẩu RTSP trên Log — `edge/config.py` & `edge/main.py` *(Nâng cấp 16/12 – 17/12/2026)*
+```python
+# edge/config.py — Giữ nguyên độ phân giải gốc 2K (2304x1296) + tăng tốc GPU rời RTX 2050
+MIN_FACE_SIZE          = 24
+RECOG_MIN_FACE_PX      = 26
+RECOG_MIN_DET_SCORE    = 0.62
+SFACE_COSINE_THRESHOLD = 0.46
+FACE_VOTE_MIN_HITS     = 3
+FACE_VOTE_MIN_SPAN_S   = 0.35
+FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "2304"))
+GPU_DEVICE_ID          = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))
+
+# edge/main.py — Không đưa khung mặt còn quá xa (chưa chạy SFace) vào mẫu số FaceVoter & ẩn mật khẩu RTSP
+if fr.get("status") == "uncertain" and not fr.get("confidence"):
+    continue
+print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {_mask_url(cam_source)} (max {cam_w}x{cam_h})")
 ```
