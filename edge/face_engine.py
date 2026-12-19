@@ -1275,7 +1275,7 @@ class FaceEngine:
 # MỞ LUỒNG CAMERA (RTSP IP / Webcam) VỚI TIMEOUT NGẮN
 # =============================================================================
 RTSP_OPEN_TIMEOUT_MS = 5000   # OpenCV interrupt callback: tối đa 5s khi mở kết nối
-RTSP_READ_TIMEOUT_MS = 8000   # OpenCV interrupt callback: tối đa 8s khi chờ khung hình qua Wi-Fi
+RTSP_READ_TIMEOUT_MS = 10000  # OpenCV interrupt callback: tối đa 10s khi chờ khung hình qua Wi-Fi/hotspot chập chờn
 
 # Ghi chú quan trọng:
 # - TUYỆT ĐỐI KHÔNG truyền 'timeout;...' vào OPENCV_FFMPEG_CAPTURE_OPTIONS: trên FFmpeg 6/7 đi kèm
