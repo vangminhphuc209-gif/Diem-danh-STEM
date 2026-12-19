@@ -178,7 +178,7 @@ class PoseEstimator:
                 crop,
                 verbose=False,
                 imgsz=320,        # [nhieu khuon mat] crop 1 nguoi -> 320 du chinh xac, nhanh ~3-4 lan so voi 640
-                conf=0.25,        # person detection confidence
+                conf=0.40,        # [fix K1] nang tu 0.25 -> 0.40 de ghe/tuong/cua cong khong tao pose ao
                 iou=0.45,
                 max_det=5,        # Toi da 5 nguoi trong 1 crop
             )
@@ -227,9 +227,10 @@ class PoseEstimator:
         # Kiem tra du lieu
         if hip_y is None:
             # Khong thay hong (nguoi dung gan camera, chi thay dau + nguc).
-            # Neu thay vai: vung ao = tu duoi vai den het khung -> KHONG lay nham mat/co vao vung ao.
-            if shoulder_y is not None and shoulder_y < 0.85:
-                s_top = float(min(shoulder_y + 0.04, 0.90))
+            # [fix K2] Chi chap nhan khi vai nam du cao (<= 0.72) de phia duoi vai con >= 24% vung than ao;
+            # neu vai sat mep duoi (> 0.72) thi chi lo co/vai -> tra None de bo qua, khong phat oan.
+            if shoulder_y is not None and shoulder_y <= 0.72:
+                s_top = float(min(shoulder_y + 0.04, 0.76))
                 return {
                     "shirt_zone"       : (s_top, 1.0),
                     "pants_zone"       : (0.98, 1.0),

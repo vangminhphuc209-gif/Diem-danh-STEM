@@ -207,8 +207,19 @@ class UniformColorAnalyzer:
             pants_zone = pose_zones["pants_zone"]
             is_pants_visible = pose_zones["is_pants_visible"]
             used_pose = True
+        elif self.pose_estimator is not None and self.pose_estimator.available:
+            # [fix K1] YOLOv8-Pose dang san sang nhung KHONG tim thay khung xuong nguoi trong body_box
+            # -> vung nay chi la nen (tuong/cong/ghe) sau khi HS da di qua -> SKIP ngay, khong phan tich HSV
+            # va khong luu anh rac vao shirt_classifier dataset.
+            return ColorCheckResult(
+                status="SKIP", is_shirt_ok=True, is_pants_ok=True,
+                shirt_color="khong_co_nguoi", pants_color="khong_xac_dinh",
+                shirt_ratio=0.0, pants_dark_ratio=0.0,
+                message="Khong phat hien khung xuong nguoi trong vung kiem tra - bo qua",
+                debug_colors={"_used_pose": False, "_pose_zones": None, "_face_box": face_box},
+            )
         else:
-            # --- Fallback: ti le co dinh ---
+            # --- Fallback (chi khi khong cai YOLOv8-Pose): ti le co dinh ---
             shirt_zone = self.SHIRT_ZONE
             pants_zone = self.PANTS_ZONE
             is_pants_visible = None   # Chua biet
@@ -221,15 +232,42 @@ class UniformColorAnalyzer:
                 ft, _fr, fb, _fl = face_box
                 _bx, _by, _bw, _bh = body_box
                 below_chin = (fb + 0.25 * (fb - ft) - _by) / float(max(1, _bh))
-                if shirt_zone[0] < below_chin < 0.92:
+                if below_chin >= 0.80:
+                    # [fix K2] Cam nam qua thap trong body_box (<20% than ao con lai trong khung) -> bo qua
+                    return ColorCheckResult(
+                        status="SKIP", is_shirt_ok=True, is_pants_ok=True,
+                        shirt_color="khong_ro", pants_color="khong_xac_dinh",
+                        shirt_ratio=0.0, pants_dark_ratio=0.0,
+                        message="Chua thay du vung than ao (mat qua gan camera) - bo qua",
+                        debug_colors={"_used_pose": used_pose, "_pose_zones": pose_zones, "_face_box": face_box},
+                    )
+                if shirt_zone[0] < below_chin < 0.80:
                     shirt_zone = (below_chin, max(shirt_zone[1], min(1.0, below_chin + 0.30)))
             except Exception:
                 pass
+
+        # [fix K2] Vung ao qua hep (<18% chieu cao hoac <36 px) -> khong du mau tin cay de phat vi pham
+        if shirt_zone[1] - shirt_zone[0] < 0.18:
+            return ColorCheckResult(
+                status="SKIP", is_shirt_ok=True, is_pants_ok=True,
+                shirt_color="khong_ro", pants_color="khong_xac_dinh",
+                shirt_ratio=0.0, pants_dark_ratio=0.0,
+                message="Vung ao trong khung qua hep - bo qua",
+                debug_colors={"_used_pose": used_pose, "_pose_zones": pose_zones, "_face_box": face_box},
+            )
 
         # =====================================================================
         # BUOC 2: Cat vung ao va quan theo zones da chon
         # =====================================================================
         shirt_region = self._get_zone(body_region, *shirt_zone)
+        if shirt_region is None or shirt_region.size == 0 or shirt_region.shape[0] < 32 or shirt_region.shape[1] < 24:
+            return ColorCheckResult(
+                status="SKIP", is_shirt_ok=True, is_pants_ok=True,
+                shirt_color="khong_ro", pants_color="khong_xac_dinh",
+                shirt_ratio=0.0, pants_dark_ratio=0.0,
+                message="Kich thuoc vung ao qua nho - bo qua",
+                debug_colors={"_used_pose": used_pose, "_pose_zones": pose_zones, "_face_box": face_box},
+            )
         pants_region = self._get_zone(body_region, *pants_zone)
 
         # Phan tich mau

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Generator for 4-page Electronic Poster (KHKT 2026-2027)
 Complies strictly with Phu luc VII (CV 4706/SGDDT-KTQLCLGD dated 23/10/2026):
@@ -14,15 +13,16 @@ Complies strictly with Phu luc VII (CV 4706/SGDDT-KTQLCLGD dated 23/10/2026):
 """
 
 from pathlib import Path
+
 from pptx import Presentation
-from pptx.util import Inches, Pt
-from pptx.dml.color import RGBColor
-from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
-from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
 from pptx.chart.data import CategoryChartData
-from pptx.oxml.ns import qn
+from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml import parse_xml
+from pptx.oxml.ns import qn
+from pptx.util import Inches, Pt
 
 # ---------------------------------------------------------------------------
 # Color Palette (Modern STEM / Edge AI / High Contrast)

@@ -346,23 +346,42 @@ class UniformChecker:
             return self._result("khong_co_nguoi", 0.0, True, rule_text, "SKIP",
                                 "Khong phat hien nguoi - bo qua kiem tra trang phuc")
 
-        # ---- [fix] NGUOI BI CAT O MEP KHUNG HINH -> KHONG CHAM ----
+        # ---- [fix] NGUOI BI CAT O MEP KHUNG HINH HOAC KHUNG TOI DEN / QUA NHO -> KHONG CHAM ----
         # Chi thay 1 phan nguoi: vung "ao" roi vao tay, ghe xanh, do vat ben canh -> bao sai oan
         # (da gap: mat sat mep trai x=0..8 -> "phat hien co do / xanh duong").
         fh_, fw_ = frame.shape[:2]
         edge_m = 6
         bx_, by_, bw_, bh_ = body_box
+        bx_c, by_c = max(0, int(bx_)), max(0, int(by_))
+        bw_c, bh_c = min(fw_ - bx_c, int(bw_)), min(fh_ - by_c, int(bh_))
+        if bw_c < 48 or bh_c < 64:
+            return self._result("khung_qua_nho", 0.0, True, rule_text, "SKIP",
+                                "Vung nguoi qua nho - bo qua kiem tra trang phuc")
+        body_patch = frame[by_c:by_c + bh_c, bx_c:bx_c + bw_c]
+        if body_patch.size == 0 or float(np.mean(body_patch)) < 20.0 or float(np.std(body_patch)) < 10.0:
+            return self._result("khung_toi_rong", 0.0, True, rule_text, "SKIP",
+                                "Khung hinh toi/dong nhat khong ro nguoi - bo qua kiem tra trang phuc")
+
         cut_body = bx_ <= edge_m or bx_ + bw_ >= fw_ - edge_m
         cut_face = False
+        face_dominates_box = False
         if face_box is not None:
             try:
                 ft_, fr_, fb_, fl_ = face_box
                 cut_face = (fl_ <= edge_m or ft_ <= edge_m or fr_ >= fw_ - edge_m or fb_ >= fh_ - edge_m)
+                # [fix K2] Khuon mat qua sat camera (mat chiem >62% chieu cao body_box hoac cam sat day khung)
+                face_h = max(0, fb_ - ft_)
+                below_chin_px = (by_c + bh_c) - int(fb_ + 0.20 * face_h)
+                if below_chin_px < 42 or (bh_c > 0 and face_h / float(bh_c) > 0.62):
+                    face_dominates_box = True
             except Exception:
                 cut_face = False
         if cut_body or cut_face:
             return self._result("mep_khung", 0.0, True, rule_text, "SKIP",
                                 "Nguoi o mep khung hinh (chi thay 1 phan) - bo qua kiem tra trang phuc")
+        if face_dominates_box:
+            return self._result("qua_gan_camera", 0.0, True, rule_text, "SKIP",
+                                "Mat qua gan camera (khong thay du than ao) - bo qua kiem tra trang phuc")
 
         # ---- BUOI TOI: AO TU DO, CHI KIEM TRA QUAN DAI ----
         if today_rule == UniformRule.TOI_QUAN_DAI:
@@ -430,6 +449,15 @@ class UniformChecker:
                 "color_result" : jacket_res,
                 "body_box"     : body_box,
             }
+        # [fix K1/K2] Thu 2 cung phai xac nhan co khung xuong nguoi (khi YOLO-Pose san sang)
+        # de tranh chup UNCLEAR tren khung trong sau khi HS da di qua cong.
+        _j_dbg = jacket_res.debug_colors or {}
+        if (jacket_res.status == "SKIP"
+                or (self.pose_estimator is not None
+                    and getattr(self.pose_estimator, "available", False)
+                    and not _j_dbg.get("_used_pose", False))):
+            return self._result("khong_thay_nguoi", 0.0, True, rule_text, "SKIP",
+                                "Khong thay ro nguoi trong khung (pose) - bo qua kiem tra trang phuc")
 
         # Cat vung than nguoi cho AI
         if body_box is not None:
@@ -596,14 +624,15 @@ class UniformChecker:
         track_list = tracks.values() if isinstance(tracks, dict) else tracks
 
         for trk in track_list:
-            trk_id = getattr(trk, "id", None)
-            current_status = getattr(trk, "uniform_status", None)
+            is_dict = isinstance(trk, dict)
+            trk_id = trk.get("id") if is_dict else getattr(trk, "id", None)
+            current_status = trk.get("uniform_status") if is_dict else getattr(trk, "uniform_status", None)
 
             # [fix] Nếu học sinh đến gần hơn (body_box tăng >40%), reset để check lại
             # Tránh trường hợp đã check UNCLEAR từ xa, rồi bỏ qua khi đến gần
-            body_box = getattr(trk, "body_box", None)
+            body_box = trk.get("body_box") if is_dict else getattr(trk, "body_box", None)
             if body_box is not None and current_status is not None:
-                prev_area = getattr(trk, "_last_uniform_body_area", 0)
+                prev_area = trk.get("_last_uniform_body_area", 0) if is_dict else getattr(trk, "_last_uniform_body_area", 0)
                 curr_area = body_box[2] * body_box[3]
                 if prev_area > 0 and curr_area > prev_area * 1.4:
                     current_status = None  # Học sinh lại gần → buộc check lại trang phục
@@ -614,7 +643,10 @@ class UniformChecker:
             if should_check:
                 # Lưu diện tích body_box hiện tại để so sánh lần sau
                 if body_box is not None:
-                    trk._last_uniform_body_area = body_box[2] * body_box[3]
+                    if is_dict:
+                        trk["_last_uniform_body_area"] = body_box[2] * body_box[3]
+                    else:
+                        trk._last_uniform_body_area = body_box[2] * body_box[3]
                 res = self.predict_track(frame, trk, weekday_override=weekday_override)
                 if trk_id is not None:
                     results[trk_id] = res

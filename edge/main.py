@@ -2328,30 +2328,48 @@ def run(args=None):
                     banner_color = COLOR_FAIL if u_status == "FAIL" else COLOR_UNCLEAR
                     banner_end   = now + BANNER_DURATION * 1.5
 
+        def _is_live_uniform_track(tid, trk_obj, ref_now):
+            """Chi cham trang phuc cho nguoi THAT dang hien dien trong khung (chan K1/K3):
+            - Track chua bi mat dau (disappeared <= 2 frame) va co body_box hop le
+            - Khuon mat vua khop trong <= 1.0s (tranh cham nen sau khi HS da buoc qua cong)
+            - Khong phai anh/man hinh gia mao 2D (spoof)."""
+            if trk_obj is None or getattr(trk_obj, "body_box", None) is None:
+                return False
+            if mot_tracker is not None and mot_tracker.disappeared.get(tid, 0) > 2:
+                return False
+            if ref_now - getattr(trk_obj, "face_ts", 0.0) > 1.0:
+                return False
+            if getattr(trk_obj, "is_spoof", False) or getattr(trk_obj, "spoof_status", None) in ("FAKE", "FAILED"):
+                return False
+            return True
+
         # Tối ưu: Kiểm tra ngay lập tức khi có đối tượng mới xuất hiện chưa rõ trang phục
         has_untested_track = False
         if mot_enabled and mot_tracker is not None:
             has_untested_track = any(getattr(t, "uniform_status", None) is None
-                                     and now - getattr(t, "face_ts", 0.0) <= 3.0
-                                     for t in mot_tracker.tracks.values())
+                                     and _is_live_uniform_track(tid, t, now)
+                                     for tid, t in mot_tracker.tracks.items())
 
         # [nhieu khuon mat] Lay ket qua cham trang phuc tu luong nen (neu vua xong)
         _uni_out = uniform_job.take()
         if _uni_out is not None:
-            track_results, _uni_recog_frame = _uni_out
+            track_results, _uni_recog_frame, _snap_boxes = _uni_out
             try:
                 for trk_id, uni_result in track_results.items():
+                    if uni_result.get("status") == "SKIP":
+                        continue
                     last_uniform_result = uni_result
                     trk = mot_tracker.get_track(trk_id)
-                    if trk:
-                        mot_tracker.link_uniform(
-                            trk, uni_result["status"],
-                            uni_result.get("message", ""),
-                            uni_result.get("label", ""),
-                            uni_result.get("confidence", 0.0)
-                        )
-                    sid_u  = trk.student_id if (trk and trk.student_id) else f"TRACK{trk_id}"
-                    name_u = trk.name if (trk and trk.name) else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
+                    if trk is None or getattr(trk, "is_spoof", False) or getattr(trk, "spoof_status", None) in ("FAKE", "FAILED"):
+                        continue
+                    mot_tracker.link_uniform(
+                        trk, uni_result["status"],
+                        uni_result.get("message", ""),
+                        uni_result.get("label", ""),
+                        uni_result.get("confidence", 0.0)
+                    )
+                    sid_u  = trk.student_id if trk.student_id else f"TRACK{trk_id}"
+                    name_u = trk.name if trk.name else f"Nguoi #{trk_id} (chua xac dinh danh tinh)"
                     # [fix] Chi gan ten (va gui vi pham len web) khi HS DA DIEM DANH CHINH THUC hom nay
                     # (qua bo phieu khuon mat + mat that, hoac quet QR). Ten tren track co the chi la nhan
                     # dien thoang qua -> vi pham bi gui len web nhu 1 luot "diem danh" sai nguoi.
@@ -2360,7 +2378,20 @@ def run(args=None):
                         name_u = f"Nguoi #{trk_id} (chua xac nhan danh tinh)"
                     cooldown_key = sid_u
 
-                    _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk, recog_frame=_uni_recog_frame)
+                    # Dung toa do snapshot khop chinh xac voi _uni_recog_frame luc chup
+                    snap_meta = _snap_boxes.get(trk_id)
+                    if snap_meta is not None:
+                        class _SnapProxy:
+                            pass
+                        proxy = _SnapProxy()
+                        proxy.id = trk.id
+                        proxy.body_box = snap_meta["body_box"]
+                        proxy.face_location = snap_meta["face_location"]
+                        proxy.spoof_status = getattr(trk, "spoof_status", "REAL")
+                        proxy.captured_violations = trk.captured_violations
+                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=proxy, recog_frame=_uni_recog_frame)
+                    else:
+                        _handle_uniform_result(uni_result, sid_u, name_u, cooldown_key, track_obj=trk, recog_frame=_uni_recog_frame)
             except Exception as e:
                 print(f"[UNIFORM] Loi xu ly ket qua: {e}")
 
@@ -2372,17 +2403,28 @@ def run(args=None):
             try:
                 if mot_enabled and mot_tracker is not None and mot_tracker.count() > 0:
                     # ── [v6] MOT: cham TUNG track dang active, doc lap ──
-                    # [fix] Chi cham trang phuc cho track VUA THAY KHUON MAT that (<= 3s) - nguoi that dang
-                    # dung truoc cam. Track chi co body_box tu HOG (poster/ghe/tuong) hoac track giu ten cu
-                    # sau khi nguoi da di -> bo qua (tranh vi pham + "diem danh" ao gui len web).
-                    face_tracks = {tid: t for tid, t in mot_tracker.tracks.items()
-                                   if now - getattr(t, "face_ts", 0.0) <= 3.0}
+                    # [fix K1/K3] Chi cham track dang hien dien that (disappeared <= 2, face_ts <= 1.0s, khong spoof)
+                    # va chup snapshot body_box/face_location dong bo voi _uf de tranh lech khung hinh luong nen.
+                    face_tracks = {}
+                    snap_boxes = {}
+                    for tid, t in mot_tracker.tracks.items():
+                        if _is_live_uniform_track(tid, t, now):
+                            snap_dict = {
+                                "id": tid,
+                                "body_box": tuple(t.body_box),
+                                "face_location": tuple(t.face_location) if t.face_location is not None else None,
+                                "student_id": t.student_id,
+                                "uniform_status": t.uniform_status,
+                                "_last_uniform_body_area": getattr(t, "_last_uniform_body_area", 0),
+                            }
+                            face_tracks[tid] = snap_dict
+                            snap_boxes[tid] = snap_dict
                     # [nhieu khuon mat] Cham trang phuc (YOLO-Pose ~0.6s/nguoi) o LUONG NEN; ket qua xu ly ben duoi.
                     if face_tracks and not uniform_job.busy:
                         _uf, _rf = frame.copy(), recognition_frame.copy()
                         uniform_job.submit(
-                            lambda f=_uf, r=_rf, ft=face_tracks, fc=frame_count:
-                                (uniform_checker.predict_tracks(f, ft, fc, UNIFORM_CHECK_INTERVAL), r))
+                            lambda f=_uf, r=_rf, ft=face_tracks, sb=snap_boxes, fc=frame_count:
+                                (uniform_checker.predict_tracks(f, ft, fc, UNIFORM_CHECK_INTERVAL), r, sb))
                 elif not mot_enabled:
                     # ── Fallback: khong co MOT -> cham 1 nguoi dau tien ──
                     # [fix] Bo box gia "full_frame" (khong co ai) va chi cham khi co khuon mat that
