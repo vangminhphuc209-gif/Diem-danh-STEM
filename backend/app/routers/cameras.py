@@ -29,6 +29,9 @@ from app.core.security import decode_access_token, constant_time_equals, decode_
 from app.services.camera_service import CameraService, validate_safe_camera_url
 from app.services.camera_stream_service import CameraStreamService
 from app.services.remote_frame_store import RemoteFrameStore, MAX_FRAME_BYTES
+from app.services.webrtc_relay import (
+    WebRtcRelay, RelayUnavailable, RelayTimeout, RelayFailed, MAX_SDP_BYTES,
+)
 
 # Export lại các hàm tiện ích để tương thích ngược hoàn toàn
 sync_camera_to_edge_conf = CameraService.sync_camera_to_edge_conf
@@ -302,6 +305,24 @@ async def camera_get_students(
     return CameraService.get_students_for_camera(school_id, camera_id, secret_key or "")
 
 
+def _verify_station_secret(school_id: int, camera_id: int, x_camera_secret: str) -> None:
+    """Xác thực trạm camera bằng header X-Camera-Secret (dùng chung cho /frame và kênh WebRTC)."""
+    if not x_camera_secret:
+        raise HTTPException(401, "Thiếu X-Camera-Secret.")
+    conn = get_db()
+    try:
+        cam = conn.execute(
+            "SELECT secret_key FROM camera_stations WHERE id=? AND school_id=?",
+            (camera_id, school_id)
+        ).fetchone()
+    finally:
+        conn.close()
+    if not cam:
+        raise HTTPException(404, "Không tìm thấy trạm camera.")
+    if not cam["secret_key"] or not constant_time_equals(cam["secret_key"].strip(), x_camera_secret.strip()):
+        raise HTTPException(403, "Secret key không hợp lệ.")
+
+
 @router.post("/{camera_id}/frame")
 async def camera_push_frame(
     school_id: int,
@@ -321,18 +342,7 @@ async def camera_push_frame(
     if declared and declared.isdigit() and int(declared) > MAX_FRAME_BYTES:
         raise HTTPException(413, "Khung hình quá lớn.")
 
-    conn = get_db()
-    try:
-        cam = conn.execute(
-            "SELECT secret_key FROM camera_stations WHERE id=? AND school_id=?",
-            (camera_id, school_id)
-        ).fetchone()
-    finally:
-        conn.close()
-    if not cam:
-        raise HTTPException(404, "Không tìm thấy trạm camera.")
-    if not cam["secret_key"] or not constant_time_equals(cam["secret_key"].strip(), x_camera_secret.strip()):
-        raise HTTPException(403, "Secret key không hợp lệ.")
+    _verify_station_secret(school_id, camera_id, x_camera_secret)
 
     chunks, total = [], 0
     async for chunk in request.stream():
@@ -839,11 +849,29 @@ async def camera_webrtc_whep(
     """WebRTC WHEP signaling: nhận SDP offer từ trình duyệt, đàm phán với go2rtc trả về SDP answer."""
     eff_key = key or secret
     _authorize_viewer(token, authorization, school_id, camera_id=camera_id, key=eff_key, cookie_token=access_token)
-    if RemoteFrameStore.has_fresh(school_id, camera_id):
-        # Trạm ở xa: go2rtc trên máy chủ không có luồng này -> báo ngay để Dashboard chuyển sang live-ws / live-stream
-        raise HTTPException(404, "Trạm camera ở xa: dùng live-ws / live-stream.")
-    stream_name = f"cam_{camera_id}_{stream_type}"
     sdp_offer = await request.body()
+    if len(sdp_offer) > MAX_SDP_BYTES:
+        raise HTTPException(413, "SDP offer quá lớn.")
+
+    if RemoteFrameStore.has_fresh(school_id, camera_id) or WebRtcRelay.station_online(school_id, camera_id):
+        # Trạm ở trường (sau NAT): máy chủ không gọi vào go2rtc của trạm được -> chuyển offer xuống trạm
+        # qua kênh long-poll, trạm hỏi go2rtc tại chỗ rồi gửi answer lên. Video đi thẳng camera -> trình duyệt.
+        # Luồng "ai" của trạm ở xa chính là ảnh JPEG đẩy lên (live-ws) nên chỉ chuyển tiếp luồng RAW.
+        if stream_type != "raw":
+            raise HTTPException(404, "Trạm camera ở xa: luồng AI xem qua live-ws / live-stream.")
+        try:
+            answer = await WebRtcRelay.submit_offer(
+                school_id, camera_id, "raw", sdp_offer.decode("utf-8", errors="replace")
+            )
+        except RelayUnavailable:
+            raise HTTPException(404, "Trạm camera chưa bật kênh RAW (go2rtc): dùng live-ws / live-stream.")
+        except RelayTimeout:
+            raise HTTPException(504, "Trạm camera không trả lời kịp yêu cầu mở luồng RAW.")
+        except RelayFailed:
+            raise HTTPException(502, "Trạm camera không mở được luồng RAW (kiểm tra camera RTSP / go2rtc).")
+        return Response(content=answer, status_code=200, media_type="application/sdp")
+
+    stream_name = f"cam_{camera_id}_{stream_type}"
 
     async with httpx.AsyncClient(timeout=1.5) as client:
         try:
@@ -859,4 +887,45 @@ async def camera_webrtc_whep(
             )
         except Exception as e:
             raise HTTPException(502, f"Máy chủ WebRTC (go2rtc) chưa khởi động hoặc gặp lỗi: {e}")
+
+
+class WebRtcAnswer(BaseModel):
+    id: str
+    sdp: Optional[str] = None
+    error: Optional[str] = None
+
+
+@router.get("/{camera_id}/webrtc/pending")
+async def camera_webrtc_pending(
+    school_id: int,
+    camera_id: int,
+    x_camera_secret: str = Header(default=""),
+):
+    """
+    Trạm camera ở trường long-poll (~25s) để nhận SDP offer của người xem muốn mở luồng RAW.
+    - 200: {"id", "stream_type", "sdp"} -> trạm hỏi go2rtc tại chỗ rồi gửi /webrtc/answer.
+    - 204: chưa có ai xem, trạm gọi lại ngay.
+    """
+    _verify_station_secret(school_id, camera_id, x_camera_secret)
+    req = await WebRtcRelay.next_offer(school_id, camera_id)
+    if not req:
+        return Response(status_code=204)
+    return req
+
+
+@router.post("/{camera_id}/webrtc/answer")
+async def camera_webrtc_answer(
+    school_id: int,
+    camera_id: int,
+    body: WebRtcAnswer,
+    x_camera_secret: str = Header(default=""),
+):
+    """Trạm camera gửi SDP answer (lấy từ go2rtc) cho offer đã nhận; error != None nếu không mở được luồng."""
+    _verify_station_secret(school_id, camera_id, x_camera_secret)
+    if body.sdp and len(body.sdp) > MAX_SDP_BYTES:
+        raise HTTPException(413, "SDP answer quá lớn.")
+    sdp = None if body.error else body.sdp
+    if not WebRtcRelay.deliver_answer(school_id, camera_id, body.id, sdp):
+        raise HTTPException(410, "Người xem đã hủy hoặc yêu cầu đã hết hạn.")
+    return {"status": "ok"}
 

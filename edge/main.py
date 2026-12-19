@@ -545,6 +545,95 @@ class _RemoteFramePusher(threading.Thread):
                 time.sleep(delay)
 
 
+class _WebRtcSignalRelay(threading.Thread):
+    """
+    Tram o truong (che do remote): mo luong RAW goc cua camera len Dashboard bang WebRTC.
+    May chu khong goi vao duoc go2rtc trong mang truong, nen tram long-poll
+    /cameras/{cam}/webrtc/pending de nhan SDP offer cua nguoi xem, hoi go2rtc tai cho
+    (127.0.0.1:1984, khong can mat khau) roi gui answer len /webrtc/answer.
+    Sau buoc bat tay, video di thang camera -> trinh duyet, khong qua may chu.
+    """
+
+    GO2RTC_API = "http://127.0.0.1:1984"
+
+    def __init__(self, server_url: str, school_id: int, camera_id: int, secret_key: str):
+        super().__init__(daemon=True, name="WebRtcSignalRelay")
+        base = server_url.rstrip("/")
+        self._base = f"{base}/api/v1/s/{int(school_id)}/cameras/{int(camera_id)}/webrtc"
+        self._stream = f"cam_{int(camera_id)}_raw"
+        self._headers = {"X-Camera-Secret": secret_key, "User-Agent": "EdusamsEdge/1.0"}
+
+    def _request(self, url, data=None, headers=None, timeout=10.0):
+        import urllib.request
+        req = urllib.request.Request(url, data=data, headers={**self._headers, **(headers or {})},
+                                     method="POST" if data is not None else "GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+
+    def _ask_go2rtc(self, sdp: str):
+        import urllib.request
+        req = urllib.request.Request(
+            f"{self.GO2RTC_API}/api/webrtc?src={self._stream}",
+            data=sdp.encode("utf-8"), headers={"Content-Type": "application/sdp"}, method="POST")
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
+    def _handle(self, offer: dict):
+        answer, error = None, None
+        try:
+            answer = self._ask_go2rtc(offer.get("sdp") or "")
+            if "v=0" not in answer:
+                error, answer = "go2rtc tra ve SDP khong hop le", None
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+        try:
+            body = json.dumps({"id": offer.get("id"), "sdp": answer, "error": error}).encode("utf-8")
+            self._request(f"{self._base}/answer", data=body, headers={"Content-Type": "application/json"})
+        except Exception:
+            pass   # Nguoi xem da huy / het han -> bo qua
+        if error:
+            _safe_print(f"[RAW VIEW] Khong mo duoc luong RAW cho nguoi xem ({error}). Kiem tra go2rtc / camera RTSP.")
+        else:
+            _safe_print("[RAW VIEW] Da mo luong RAW (WebRTC) cho 1 nguoi xem tren Dashboard.")
+
+    def run(self):
+        import urllib.error
+        backoff = 2.0
+        announced = False
+        while True:
+            try:
+                status, raw = self._request(f"{self._base}/pending", timeout=40.0)
+                backoff = 2.0
+                if not announced:
+                    _safe_print("[RAW VIEW] OK - San sang phat luong RAW goc len Dashboard (qua go2rtc).")
+                    announced = True
+                if status == 200 and raw:
+                    offer = json.loads(raw)
+                    threading.Thread(target=self._handle, args=(offer,), daemon=True,
+                                     name="WebRtcAnswer").start()
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    _safe_print(f"[RAW VIEW] May chu tu choi (HTTP {e.code}) - kiem tra secret tram. Thu lai sau 60s.")
+                    time.sleep(60)
+                elif e.code == 404:
+                    # May chu chua cap nhat ban co kenh RAW -> hoi lai thua thot
+                    time.sleep(300)
+                else:
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 30.0)
+            except Exception:
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
+
+
+def _start_webrtc_signal_relay(server_url, school_id, camera_id, secret_key):
+    if not (server_url and school_id and camera_id and secret_key):
+        return None
+    relay = _WebRtcSignalRelay(server_url, school_id, camera_id, secret_key)
+    relay.start()
+    return relay
+
+
 def _start_remote_frame_pusher(server_url, school_id, camera_id, secret_key):
     if not STREAM_ENABLE:
         return None
@@ -1318,6 +1407,9 @@ def run(args=None):
     _start_stream_server(active_stream_port)
     if getattr(args, "push_frames", False):
         _start_remote_frame_pusher(getattr(args, "server", None), args.school, args.cam_id, args.secret)
+        # Luong RAW goc qua go2rtc chi co voi camera IP (RTSP); webcam USB dang bi AI giu thiet bi
+        if str(cam_source).lower().startswith("rtsp://"):
+            _start_webrtc_signal_relay(getattr(args, "server", None), args.school, args.cam_id, args.secret)
 
     # Day ngay frame cho ban dau de trinh duyet va backend nhan ngay luong
     init_cam_label = f"Tram #{args.cam_id}" if getattr(args, "cam_id", None) else "Tram Camera AI"

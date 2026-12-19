@@ -167,3 +167,6 @@ edge/go2rtc.yaml
 
 # Moi truong Python cai do dang cua tram (giu lai de dung sau)
 edge/venv_chua_xong/
+
+# Tai khoan trang xem go2rtc trong LAN (tu sinh)
+edge/data/go2rtc_auth.json

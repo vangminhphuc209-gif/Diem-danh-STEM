@@ -4868,6 +4868,7 @@
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding-right:28px;">
       <h3 id="liveModalTitle" style="color:var(--green);margin:0;font-size:1.05rem;">👁️ Xem Luồng Trực Tiếp</h3>
       <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-xs btn-outline" onclick="toggleLiveViewMode()" id="btnLiveViewMode" title="Đổi giữa hình gốc camera (mượt, nét) và ảnh có khung nhận diện học sinh">🎥 Hình gốc</button>
         <button class="btn btn-xs btn-outline" onclick="toggleLiveStreamFit()" id="btnLiveFit" title="Đổi chế độ tỉ lệ khung hình (Vừa khung / Lấp đầy)">📐 Vừa Khung</button>
         <span class="chip chip-blue" id="liveModalTransportBadge" style="font-size:0.7rem;font-weight:700;display:none;">WebRTC</span>
         <span class="chip chip-green" style="font-weight:800;">LIVE</span>
@@ -9616,6 +9617,8 @@ const LiveStreamPlayer = {
   _staggerTimers: [],
   _currentModalCam: null,
   _modalFit: 'contain',
+  // Chế độ xem: 'raw' = hình gốc camera qua WebRTC (mượt, nét, không có khung tên) | 'ai' = ảnh có khung nhận diện
+  _viewMode: (localStorage.getItem('stem_cam_view_mode') === 'ai') ? 'ai' : 'raw',
 
   _canResumeGrid() {
     const camView = document.getElementById('view-cameras');
@@ -9650,7 +9653,8 @@ const LiveStreamPlayer = {
     }
   },
 
-  async start(elementId, camId, isModal = false, streamType = 'ai') {
+  async start(elementId, camId, isModal = false, streamType = null) {
+    streamType = streamType || this._viewMode || 'raw';
     this.stop(elementId);
     const img = document.getElementById(elementId);
     if (!img) return;
@@ -9750,7 +9754,7 @@ const LiveStreamPlayer = {
             pc.ontrack = (event) => {
               if (streamState.stopped || this.activeStreams[elementId] !== streamState) return resolve(false);
               streamState.usingWebRtc = true;
-              const tLabel = type === 'raw' ? 'WebRTC (RTSP)' : 'WebRTC';
+              const tLabel = type === 'raw' ? 'WebRTC RAW' : 'WebRTC';
               streamState.transportLabel = tLabel;
               video.srcObject = event.streams[0];
               video.style.objectFit = isModal ? (this._modalFit || 'contain') : 'cover';
@@ -9764,7 +9768,7 @@ const LiveStreamPlayer = {
                 onGridStreamSuccess(camId);
               }
 
-              this._setTransportBadge(isModal, camId, tLabel, '30 FPS');
+              this._setTransportBadge(isModal, camId, tLabel, type === 'raw' ? 'Hình gốc' : '30 FPS');
               resolve(true);
             };
           });
@@ -9772,15 +9776,32 @@ const LiveStreamPlayer = {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
 
+          // Gom ICE candidate của trình duyệt vào offer (tối đa 2s) để trạm ở trường (sau NAT)
+          // biết đường kết nối ngược lại khi người xem ở ngoài mạng trường.
+          if (pc.iceGatheringState !== 'complete') {
+            await new Promise((resolve) => {
+              const t = setTimeout(resolve, 2000);
+              pc.addEventListener('icegatheringstatechange', () => {
+                if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+              });
+            });
+          }
+          if (streamState.stopped || this.activeStreams[elementId] !== streamState) {
+            closePc();
+            return false;
+          }
+          const offerSdp = (pc.localDescription && pc.localDescription.sdp) || offer.sdp;
+
           const controller = new AbortController();
           streamState.abortController = controller;
-          streamState.webrtcFetchTimeout = setTimeout(() => controller.abort(), 4000);
+          // Luồng RAW của trạm ở trường phải chuyển qua máy chủ xuống trạm -> chờ lâu hơn
+          streamState.webrtcFetchTimeout = setTimeout(() => controller.abort(), type === 'raw' ? 10000 : 4000);
 
           const webrtcUrl = `/api/v1/s/${sId}/cameras/${camId}/webrtc?stream_type=${type}&token=${encodeURIComponent(token)}`;
           const res = await fetch(webrtcUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/sdp' },
-            body: offer.sdp,
+            body: offerSdp,
             signal: controller.signal
           });
           if (streamState.webrtcFetchTimeout) {
@@ -9825,10 +9846,11 @@ const LiveStreamPlayer = {
         }
       };
 
-      let ok = await tryWebRtc(streamType);
-      if (!ok && !streamState.stopped && streamType !== 'raw') {
-        console.log(`[LiveStreamPlayer] WebRTC (${streamType}) chưa sẵn sàng, tự động thử luồng RTSP trực tiếp (raw)...`);
-        ok = await tryWebRtc('raw');
+      // Chế độ AI: chỉ thử WebRTC 'ai' rồi về ảnh có khung tên (không nhảy sang RAW vì sẽ mất khung).
+      // Chế độ RAW: thử hình gốc, lỗi thì tự quay về ảnh AI để không bao giờ mất hình.
+      const ok = await tryWebRtc(streamType);
+      if (!ok && !streamState.stopped && streamType === 'raw') {
+        console.log('[LiveStreamPlayer] Chưa mở được hình gốc (RAW), chuyển về ảnh AI qua WebSocket/HTTP...');
       }
       if (ok) return;
     }
@@ -10859,6 +10881,7 @@ function openLiveStreamModal(name, streamType, streamUrl, camId) {
 
   // TẠM DỪNG các luồng ở lưới nền để dồn 100% băng thông cho cửa sổ phóng to
   LiveStreamPlayer.pauseGrid();
+  _updateLiveViewModeBtn();
   // KHỞI ĐỘNG luồng phóng to cận cảnh
   LiveStreamPlayer.start('liveStreamImg', cId, true);
 
@@ -10900,6 +10923,22 @@ function closeLiveStreamModal() {
   if (LiveStreamPlayer._canResumeGrid()) {
     LiveStreamPlayer.resumeGrid();
   }
+}
+
+function _updateLiveViewModeBtn() {
+  const btn = document.getElementById('btnLiveViewMode');
+  if (btn) btn.innerText = LiveStreamPlayer._viewMode === 'ai' ? '🤖 Khung AI' : '🎥 Hình gốc';
+}
+
+function toggleLiveViewMode() {
+  const next = LiveStreamPlayer._viewMode === 'ai' ? 'raw' : 'ai';
+  LiveStreamPlayer._viewMode = next;
+  try { localStorage.setItem('stem_cam_view_mode', next); } catch (e) {}
+  _updateLiveViewModeBtn();
+  toast('Chế độ xem', next === 'raw'
+    ? 'Hình gốc camera: mượt và nét, không có khung tên học sinh'
+    : 'Khung AI: hiện khung nhận diện và tên học sinh', 'info');
+  retryLiveStreamModal();
 }
 
 function toggleLiveStreamFit() {

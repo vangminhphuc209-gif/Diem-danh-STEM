@@ -7,6 +7,7 @@ Hỗ trợ cả:
   - Luồng RAW (cam_{id}_raw): passthrough trực tiếp từ RTSP camera (0% CPU, siêu nét).
 """
 import os
+import sys
 import json
 import sqlite3
 from pathlib import Path
@@ -16,6 +17,28 @@ FFMPEG_BIN = BASE_DIR / "edge" / "tools" / "bin" / "ffmpeg"
 CONF_FILE = BASE_DIR / "edge" / "go2rtc.yaml"
 CAMERAS_JSON = BASE_DIR / "edge" / "data" / "cameras.json"
 DB_FILE = BASE_DIR / "backend" / "data" / "stem_platform.db"
+# Tài khoản đăng nhập trang xem go2rtc trong mạng LAN (tự sinh lần đầu, KHÔNG đưa lên Git)
+AUTH_FILE = BASE_DIR / "edge" / "data" / "go2rtc_auth.json"
+
+
+def load_lan_auth() -> dict:
+    """Đọc (hoặc tự tạo) tài khoản bảo vệ cổng 1984 khi mở cho các máy trong mạng trường."""
+    try:
+        d = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
+        if d.get("username") and d.get("password"):
+            return d
+    except Exception:
+        pass
+    import secrets
+    import string
+    alphabet = string.ascii_letters + string.digits
+    d = {
+        "username": "giamsat",
+        "password": "".join(secrets.choice(alphabet) for _ in range(12)),
+    }
+    AUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
+    AUTH_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    return d
 
 def has_nvenc(ffmpeg_path: Path) -> bool:
     """Kiểm tra ffmpeg có thực sự encode được h264_nvenc trên GPU hay không."""
@@ -69,13 +92,19 @@ def generate_config():
     else:
         v_enc = "libx264 -preset ultrafast -tune zerolatency -b:v 2000k -maxrate 2500k -bufsize 5000k -g 30 -pix_fmt yuv420p"
 
+    auth = load_lan_auth()
+
     lines = [
         "# go2rtc.yaml — Tự động sinh bởi EduSAMS WebRTC Engine",
         "log:",
         "  level: info",
         "",
         "api:",
-        "  listen: \"127.0.0.1:1984\"",
+        # Mở cho cả mạng LAN của trường để xem luồng RAW (http://<IP-may-tram>:1984).
+        # Máy khác phải đăng nhập; chính máy trạm (localhost, backend WHEP) không cần.
+        "  listen: \":1984\"",
+        f"  username: \"{auth['username']}\"",
+        f"  password: \"{auth['password']}\"",
         "",
         "rtsp:",
         "  listen: \"127.0.0.1:8554\"",
@@ -115,4 +144,8 @@ def generate_config():
     print(f"   Encoder: {'NVIDIA NVENC (GPU RTX 2050)' if nvenc_supported else 'libx264 (CPU Ultrafast)'}")
 
 if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     generate_config()
