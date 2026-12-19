@@ -1274,16 +1274,18 @@ class FaceEngine:
 # =============================================================================
 # MỞ LUỒNG CAMERA (RTSP IP / Webcam) VỚI TIMEOUT NGẮN
 # =============================================================================
-RTSP_OPEN_TIMEOUT_MS = 6000   # Không chờ quá 6s khi camera không phản hồi
-RTSP_READ_TIMEOUT_MS = 5000   # Mất hình quá 5s -> coi như rớt luồng, kết nối lại
+RTSP_OPEN_TIMEOUT_MS = 5000   # OpenCV interrupt callback: tối đa 5s khi mở kết nối
+RTSP_READ_TIMEOUT_MS = 8000   # OpenCV interrupt callback: tối đa 8s khi chờ khung hình qua Wi-Fi
 
-# Ghi chú: FFmpeg >= 5 (đi kèm OpenCV 4.8+/5.x) đã BỎ tùy chọn 'stimeout' -> trước đây
-# tùy chọn này bị bỏ qua, mỗi lần mất kết nối camera bị treo ~30 giây.
-# Dùng 'timeout' (micro giây) + CAP_PROP_*_TIMEOUT_MSEC của OpenCV.
-# 'allowed_media_types;video': bỏ luồng âm thanh của camera (giảm lỗi "Error parsing AU headers").
+# Ghi chú quan trọng:
+# - TUYỆT ĐỐI KHÔNG truyền 'timeout;...' vào OPENCV_FFMPEG_CAPTURE_OPTIONS: trên FFmpeg 6/7 đi kèm
+#   OpenCV mới, tùy chọn 'timeout' của demuxer RTSP gây ngắt cưỡng bức phiên TCP đang sống đúng sau mỗi
+#   N giây (5s/8s) ngay cả khi hình đang về đều 12 FPS! Timeout mở/đọc đã được OpenCV xử lý chuẩn xác
+#   qua cv2.CAP_PROP_OPEN_TIMEOUT_MSEC & cv2.CAP_PROP_READ_TIMEOUT_MSEC.
+# - probesize=500KB, analyzeduration=0.5s đủ để bắt trọn header VPS/SPS/PPS của luồng HEVC (H.265) 2K.
 RTSP_FFMPEG_OPTIONS = (
-    "rtsp_transport;tcp|allowed_media_types;video|fflags;nobuffer|flags;low_delay|"
-    f"probesize;500000|analyzeduration;1000000|timeout;{RTSP_READ_TIMEOUT_MS * 1000}"
+    "rtsp_transport;tcp|allowed_media_types;video|flags;low_delay|"
+    "probesize;500000|analyzeduration;500000"
 )
 
 
@@ -1375,6 +1377,7 @@ class ThreadedCamera:
         self.fps = 0.0
         self._camera_mac = ""
         self._last_relocate = 0.0
+        self._ever_connected = False
 
         self.thread = threading.Thread(target=self._update, daemon=True, name="ThreadedCamera")
         self.thread.start()
@@ -1388,6 +1391,10 @@ class ThreadedCamera:
         try:
             if self.cap is not None:
                 self.cap.release()
+                self.cap = None
+                if is_network_source(self.src):
+                    # Nhường 0.5s để gói TCP FIN tới camera EZVIZ/Hikvision, giải phóng slot RTSP cũ
+                    time.sleep(0.5)
         except Exception:
             pass
         self.cap = open_video_capture(self.src, self.width, self.height)
@@ -1397,9 +1404,11 @@ class ThreadedCamera:
         if not ok or frame is None:
             return False
         self._publish(frame)
-        # Vua ket noi (ke ca lan dau): camera con dang tu chinh phoi sang/can bang trang vai giay
-        # -> coi nhu "vua mat tin hieu" de main.py tam bo qua cham trang phuc & che khuat 10s.
-        self.last_lost_ts = time.time()
+        # Lần đầu kết nối: chờ 10s để cảm biến camera ổn định phơi sáng.
+        # Kết nối lại sau rớt mạng ngắn: cảm biến vẫn đang chạy bình thường -> chỉ cần nghỉ 3s.
+        now_c = time.time()
+        self.last_lost_ts = (now_c - 7.0) if self._ever_connected else now_c
+        self._ever_connected = True
         # Ghi nhớ MAC của camera để sau này nhận ra nó khi router cấp IP mới
         if is_network_source(self.src) and not self._camera_mac:
             try:
@@ -1486,11 +1495,14 @@ class ThreadedCamera:
                     self.last_error = ""
                     fail_streak = 0
                     read_fails = 0
-                    retry_delay = self.MIN_RETRY_S
+                    retry_delay = 0.8 if self._ever_connected else self.MIN_RETRY_S
                     continue
                 fail_streak += 1
-                wait_s = retry_delay
-                code = self._rtsp_status()
+                max_wait = 4.0 if self._ever_connected else self.MAX_RETRY_S
+                wait_s = min(max_wait, retry_delay)
+                # Nếu camera đã từng kết nối thành công, mật khẩu & đường dẫn đã đúng -> KHÔNG gọi
+                # rtsp_describe() ở những lần rớt Wi-Fi đầu tiên (tránh chiếm thêm slot RTSP và treo thêm 4s).
+                code = self._rtsp_status() if (not self._ever_connected or fail_streak >= 8) else None
                 if code == 401:
                     wait_s = self.AUTH_FAIL_RETRY_S
                     if self.last_error != "AUTH" or fail_streak % 10 == 0:
@@ -1512,18 +1524,19 @@ class ThreadedCamera:
                 t_end = time.time() + wait_s
                 while not self.stopped and time.time() < t_end:
                     time.sleep(0.2)
-                retry_delay = min(self.MAX_RETRY_S, retry_delay * 2)
+                retry_delay = min(max_wait, retry_delay * 1.8)
                 continue
 
             grabbed, frame = self.cap.read()
             if not grabbed or frame is None:
                 read_fails += 1
-                # Webcam đôi khi trả hụt vài frame; RTSP đã có read-timeout 5s nên hỏng 1 lần là rớt luồng
-                if read_fails >= (1 if is_network_source(self.src) else 30):
+                # Cho phép 2 lần đọc hụt liên tiếp trên RTSP trước khi hủy phiên TCP
+                if read_fails >= (2 if is_network_source(self.src) else 30):
                     print(f"[CAMERA] ⚠️ Mất tín hiệu camera {_mask_url(self.src)} -> kết nối lại...")
                     self._mark_lost()
+                    retry_delay = 0.8 if self._ever_connected else self.MIN_RETRY_S
                 else:
-                    time.sleep(0.02)
+                    time.sleep(0.03)
                 continue
             read_fails = 0
             self._publish(frame)

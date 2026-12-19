@@ -1522,6 +1522,26 @@ def run(args=None):
     else:
         print(f"[EDGE CAMERA] ⚠️ Tính năng phát hiện che khuất camera ĐANG TẮT cho trạm này.")
     _occ_last_fid = None
+    _last_submitted_fid = None
+    _roster_sync_busy = False
+
+    def _bg_roster_sync():
+        nonlocal students, _roster_sync_busy
+        try:
+            new_stus = fetch_students_from_server(args.server, args.school, args.cam_id, args.secret)
+            if new_stus and (set(new_stus.keys()) != set(students.keys())):
+                print("\n[ROSTER AUTO-SYNC] 🔄 Đồng bộ danh sách học sinh từ Web:")
+                print(f"                   Trước: {len(students)} HS -> Hiện tại: {len(new_stus)} HS.")
+                students = new_stus
+                face_eng.students = students
+        except Exception:
+            pass
+        try:
+            face_eng.check_for_updates()
+        except Exception:
+            pass
+        finally:
+            _roster_sync_busy = False
 
     while True:
         ret, frame = cap.read()
@@ -1585,7 +1605,7 @@ def run(args=None):
         _perf_loops += 1
         if now - _perf_t0 >= 30.0:
             _dt = now - _perf_t0
-            if _perf_ok or _perf_unc:
+            if _perf_loops > 0:
                 print(f"  [PERF] 30s: vong lap {_perf_loops/_dt:.1f} fps | AI {_perf_ai/_dt:.1f} kq/s | "
                       f"mat ok {_perf_ok}, mat chua chac (uncertain) {_perf_unc}")
             _perf_t0, _perf_loops, _perf_ai, _perf_ok, _perf_unc = now, 0, 0, 0, 0
@@ -1602,22 +1622,12 @@ def run(args=None):
             if bg_logger is not None:
                 bg_logger.trigger_sync_async()
 
-        # Tự động đồng bộ lại danh sách học sinh từ Server mỗi 30s (để cập nhật khi Admin thêm/sửa HS trên Web)
-        if (now - last_roster_sync) > 30:
+        # Tự động đồng bộ lại danh sách học sinh từ Server ở LUỒNG NỀN mỗi 90s
+        # (trước đây gọi đồng bộ mỗi 30s ngay trên vòng lặp chính làm đơ luồng đọc khung & nghẽn Wi-Fi Hotspot)
+        if (now - last_roster_sync) > 90 and not _roster_sync_busy:
             last_roster_sync = now
-            try:
-                new_stus = fetch_students_from_server(args.server, args.school, args.cam_id, args.secret)
-                if new_stus and (set(new_stus.keys()) != set(students.keys())):
-                    print(f"\n[ROSTER AUTO-SYNC] 🔄 Đồng bộ danh sách học sinh từ Web:")
-                    print(f"                   Trước: {len(students)} HS -> Hiện tại: {len(new_stus)} HS.")
-                    students = new_stus
-                    face_eng.students = students
-            except Exception:
-                pass
-            try:
-                face_eng.check_for_updates()
-            except Exception:
-                pass
+            _roster_sync_busy = True
+            threading.Thread(target=_bg_roster_sync, daemon=True, name="RosterAutoSync").start()
 
         # =====================================================================
         # BUOC 0: MOT — CAP NHAT MULTI-OBJECT TRACKER (v6)
@@ -1724,7 +1734,10 @@ def run(args=None):
             cached_display_results = []
             cached_display_locs    = []
         elif face_worker is not None:
-            face_worker.submit_frame(frame, skip_faces=done_skip_faces)
+            _cur_fid = getattr(cap, "frame_id", None)
+            if _cur_fid is None or _cur_fid != _last_submitted_fid:
+                _last_submitted_fid = _cur_fid
+                face_worker.submit_frame(frame, skip_faces=done_skip_faces)
             raw_fast_locs, raw_face_results, ai_latency = face_worker.get_results()
 
             current_result_frame_id = face_worker.result_frame_id

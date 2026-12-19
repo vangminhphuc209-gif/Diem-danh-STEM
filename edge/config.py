@@ -117,7 +117,7 @@ ASYNC_CAMERA_ENABLE    = True   # Luong capture rieng khong lag camera RTSP/Webc
 ASYNC_WORKER_ENABLE    = True   # Worker background cho AI / QR
 FACE_SKIP_FRAMES       = 1      # Voi YuNet/SFace co the chay moi 1-2 frame
 FACE_SCALE             = 1.0    # YuNet chay truc tiep 1.0 hoac 0.5 tuy do phan giai
-FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "2304"))  # [2K 3MP + xa-cong] Giu nguyen do phan giai goc 2304x1296 cua cam RTSP giup mat o xa to them +20%
+FRAME_MAX_WIDTH        = int(os.environ.get("STEM_FRAME_MAX_WIDTH", "1280"))  # [CPU Optimal 720p] 1280x720 giam 2.6x thoi gian YuNet/copy tren CPU (32ms vs 84ms o 2304px) ma van bat tot mat 3.5-5m; dat STEM_FRAME_MAX_WIDTH=2304 neu co GPU roi
 GPU_DEVICE_ID          = int(os.environ.get("STEM_GPU_DEVICE_ID", "1"))       # [RTX 2050] DirectML adapter: 1 = GPU roi NVIDIA (laptop 2 GPU), tu fallback 0 neu may chi co 1 GPU
 SKIP_RECOG_FOR_DONE_TRACKS = True   # [crowd-20] Bo qua SFace & Liveness cho track da diem danh xong -> giai phong CPU cho HS phia sau
 SKIP_RECOG_IOU_THRESHOLD   = 0.45   # Nguong IoU de khop mat YuNet voi track da diem danh xong
