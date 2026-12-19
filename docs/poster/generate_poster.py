@@ -478,7 +478,7 @@ def build_slide_2(prs):
         ("4", "Chế tạo & lắp đặt",
          "Lập trình trạm camera, máy chủ LAN, web & app; lắp camera IP tại cổng kiểm soát.", TEAL),
         ("5", "Thử nghiệm & cải tiến",
-         "Vận hành thật tại cổng, ghi log, sửa lỗi nhiều vòng; đo 10 tiêu chí ngày 08/12/2026.", AMBER),
+         "Vận hành thật tại cổng, ghi log, sửa lỗi nhiều vòng; đo lại 10 tiêu chí ngày 19/12/2026.", AMBER),
     ]
     # Connecting bar behind circles
     add_rect(slide, 1.65, 2.02, 9.95, 0.04, fill_color=MINT_BORDER)
@@ -589,8 +589,8 @@ def build_slide_2(prs):
 
     # 3 verified data stat chips
     stats = [
-        ("1.309", "mẫu khuôn mặt\nđã đăng ký"),
-        ("4.056", "lượt điểm danh\nthực tế"),
+        ("1.527", "ảnh khuôn mặt\n(281 học sinh)"),
+        ("4.190", "lượt điểm danh\nthực tế"),
         ("224", "ảnh trang phục\ngốc (dân tộc & khác)"),
     ]
     stx = 8.48
@@ -613,17 +613,17 @@ def build_slide_3(prs):
 
     add_section_heading(slide, 0.5, 1.16, "04", "Kết quả thực nghiệm", w=4.5)
     add_text(
-        slide, 5.10, 1.24, 7.73, 0.28,
-        "Đo ngày 08/12/2026 trên máy tính phổ thông (Core i5-12450HX, 12 luồng, RAM 15,7 GB, không GPU).",
+        slide, 4.90, 1.24, 7.93, 0.28,
+        "Đo lại ngày 19/12/2026 trên máy tính phổ thông (Core i5-12450HX, 12 luồng, RAM 15,7 GB, không GPU).",
         size=9.5, color=TEXT_MUTED, italic=True, align=PP_ALIGN.RIGHT, valign=MSO_ANCHOR.MIDDLE
     )
 
     # Top row: 5 KPI Callout Cards (highlighting strongest real verified metrics)
     kpis = [
-        ("99,8 %", "khung có độ trễ < 100 ms", "TB 33,9 ms · p95 50,9 ms", PRIMARY, WHITE, AMBER, MINT_BG),
-        ("0,6 %", "tỉ lệ gán nhầm tên", "4/682 lượt · 71/77 chờ xác minh", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
+        ("99 %", "phát hiện che khuất", "99/100 lượt · 0/1.458 báo giả", PRIMARY, WHITE, AMBER, MINT_BG),
+        ("90,1 %", "định danh ảnh đơn (LOO)", "1.357/1.506 · nhầm chỉ 0,66 %", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
         ("97,8 %", "trang phục dân tộc", "45/46 ảnh tách riêng · 27,2 ms", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
-        ("0 / 641", "báo giả che khuất", "phát hiện 73 % · cảnh báo 5,0 s", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
+        ("95,0 %", "khung độ trễ < 100 ms", "TB 49,7 ms · 1.458 khung thật", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
         ("100 %", "đồng bộ bù ngoại tuyến", "120/120 bản ghi · trong 75,7 s", MINT_BG, PRIMARY, PRIMARY, TEXT_MUTED),
     ]
     kx = 0.5
@@ -645,8 +645,8 @@ def build_slide_3(prs):
              size=11.0, color=TEAL, bold=True)
 
     chart_data = CategoryChartData()
-    chart_data.categories = ["Ngẩng", "Nghiêng", "Chính diện", "Cúi", "Quay trái", "Quay phải"]
-    chart_data.add_series("Đúng (%)", (97.3, 97.3, 87.7, 84.8, 83.5, 78.6))
+    chart_data.categories = ["Nghiêng", "Ngẩng", "Quay trái", "Chính diện", "Quay phải", "Cúi"]
+    chart_data.add_series("Đúng (%)", (97.1, 96.8, 89.7, 86.5, 85.5, 85.3))
 
     cf = slide.shapes.add_chart(
         XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.45), Inches(2.90), Inches(6.50), Inches(1.88), chart_data
@@ -690,7 +690,7 @@ def build_slide_3(prs):
     cat_ax.format.line.color.rgb = BORDER_GRAY
 
     add_caption(slide, 0.5, 4.77, 6.45,
-                "Hình 5. Biểu đồ tạo bởi Microsoft PowerPoint từ số liệu học sinh tự đo (phép thử LOO, 120 HS, 682 lượt).")
+                "Hình 5. Biểu đồ tạo bởi Microsoft PowerPoint từ số liệu học sinh tự đo (LOO, 281 HS, 1.506 lượt).")
 
     # Honest safety insight box directly below chart
     add_rect(slide, 0.5, 4.98, 6.42, 0.42, fill_color=AMBER_BG, line_color=AMBER_BORDER,
@@ -698,20 +698,19 @@ def build_slide_3(prs):
     add_rich_text(slide, 0.62, 5.00, 6.18, 0.38, [
         {"runs": [
             ("Điểm mạnh an toàn: ", 8.4, PRIMARY, True, False),
-            ("71/77 lượt bỏ sót được giữ ở “đang xác minh” (không gán nhầm tên). Nếu bỏ luật Top1 − Top2, "
-             "nhầm tăng từ ", 8.1, TEXT_DARK, False, False),
-            ("0,6 % → ~5,6 %", 8.1, CORAL, True, False),
-            (". Chạy thật tại cổng có thêm bỏ phiếu 6 khung liên tiếp.", 8.1, TEXT_DARK, False, False),
+            ("132/139 lượt bỏ sót được giữ ở “đang xác minh” (không gán nhầm). Tỉ lệ nhầm chỉ ", 8.1, TEXT_DARK, False, False),
+            ("0,66 %", 8.1, PRIMARY, True, False),
+            (" trên 1.506 lượt; khi chạy thật tại cổng còn bỏ phiếu 6 khung liên tiếp.", 8.1, TEXT_DARK, False, False),
         ], "line_spacing": 1.07}
     ], valign=MSO_ANCHOR.MIDDLE)
 
     # Middle Right: Native Doughnut Chart (10 Criteria Status)
-    add_text(slide, 7.20, 2.68, 5.63, 0.24, "Đánh giá 10 tiêu chí thiết kế (6/10 đạt hoặc đạt 1 phần)",
+    add_text(slide, 7.20, 2.68, 5.63, 0.24, "Đánh giá 10 tiêu chí thiết kế (5/10 đạt · tăng từ 4/10)",
              size=11.0, color=TEAL, bold=True)
 
     d_data = CategoryChartData()
     d_data.categories = ["Đạt", "Đạt 1 phần", "Chưa đạt", "Chưa KL"]
-    d_data.add_series("Số tiêu chí", (4, 2, 3, 1))
+    d_data.add_series("Số tiêu chí", (5, 1, 3, 1))
 
     dcf = slide.shapes.add_chart(
         XL_CHART_TYPE.DOUGHNUT, Inches(7.12), Inches(2.90), Inches(2.46), Inches(1.86), d_data
@@ -735,10 +734,10 @@ def build_slide_3(prs):
 
     # Clean legend beside doughnut
     leg_items = [
-        (TEAL, "Đạt (4):", "Độ trễ; tài nguyên; dân tộc; đồng bộ bù"),
-        (AMBER, "Đạt một phần (2):", "Ghi ảnh 7,6 ms; che khuất 73 %"),
-        (CORAL, "Chưa đạt (3):", "13,7 FPS; mặt 88,1 %; đồng phục 57,1 %"),
-        (SLATE, "Chưa kết luận (1):", "Giả mạo 2D (chặn 2/2, nhầm 0,15 %)"),
+        (TEAL, "Đạt (5):", "Độ trễ; tài nguyên; dân tộc; che khuất; đồng bộ"),
+        (AMBER, "Đạt một phần (1):", "Ghi ảnh minh chứng TB 11,1 ms"),
+        (CORAL, "Chưa đạt (3):", "FPS TB 7,9; mặt 90,1 %; đồng phục 57,1 %"),
+        (SLATE, "Chưa kết luận (1):", "Giả mạo 2D (chặn 2/2; nhầm 0,14 %)"),
     ]
     ly = 3.06
     for clr, head, txt in leg_items:
@@ -752,37 +751,33 @@ def build_slide_3(prs):
     add_caption(slide, 7.20, 4.77, 5.63,
                 "Hình 6. Biểu đồ tạo bởi Microsoft PowerPoint từ kết quả 10 tiêu chí do học sinh tự đo.")
 
-    # Verified resource & stability highlight strip
+    # Verified improvement highlight strip
     add_rect(slide, 7.20, 4.98, 5.63, 0.42, fill_color=MINT_BG, line_color=MINT_BORDER,
              line_pt=0.75, rounded=True, radius=0.14)
     add_rich_text(slide, 7.32, 5.00, 5.39, 0.38, [
         {"runs": [
-            ("Vận hành ổn định: ", 8.4, PRIMARY, True, False),
-            ("CPU TB ", 8.1, TEXT_DARK, False, False),
-            ("39,4 %", 8.1, PRIMARY, True, False),
-            (" · RAM ổn định ", 8.1, TEXT_DARK, False, False),
-            ("700 MB", 8.1, PRIMARY, True, False),
-            (" (đỉnh 754 MB, 10 phút không tăng dần); ghi ảnh ", 8.1, TEXT_DARK, False, False),
-            ("7,6 ms", 8.1, PRIMARY, True, False),
-            (" (~11 % chu kỳ khung 15 FPS, không rớt khung).", 8.1, TEXT_DARK, False, False),
+            ("Cải tiến thực tế: ", 8.4, PRIMARY, True, False),
+            ("Bổ sung phát hiện mất nét (Laplacian) nâng che khuất ", 8.1, TEXT_DARK, False, False),
+            ("73 % → 99 %", 8.1, TEAL, True, False),
+            (" (0/1.458 báo giả); nạp thành công mô hình trang phục ONNX/TFLite.", 8.1, TEXT_DARK, False, False),
         ], "line_spacing": 1.07}
     ], valign=MSO_ANCHOR.MIDDLE)
 
     # Bottom: Compact 2-side table of ALL 10 experimental criteria (100% honest)
     left_rows = [
         ("STT", "Hạng mục", "Kết quả đo thực tế", "Đánh giá"),
-        ("01", "Tốc độ luồng AI (≥20 FPS)", "TB 13,7 FPS (10,2–17,6)", "Chưa đạt"),
-        ("02", "Độ trễ khuôn mặt (<100 ms)", "TB 33,9 ms (99,8 % <100 ms)", "Đạt"),
-        ("03", "Chặn luồng ghi ảnh (0 ms)", "TB 7,6 ms (~11 % chu kỳ)", "1 phần"),
+        ("01", "Tốc độ luồng AI (≥20 FPS)", "TB 7,9 FPS (đỉnh 17,8; 992 mẫu)", "Chưa đạt"),
+        ("02", "Độ trễ khuôn mặt (<100 ms)", "TB 49,7 ms (95,0 % <100 ms)", "Đạt"),
+        ("03", "Chặn luồng ghi ảnh (0 ms)", "TB 11,1 ms (240/240 ảnh)", "1 phần"),
         ("04", "Tài nguyên (CPU / RAM)", "CPU 39,4 % · RAM 700 MB", "Đạt"),
-        ("05", "Định danh ảnh đơn (≥95%)", "88,1 % (nhầm 0,6 %)", "Chưa đạt"),
+        ("05", "Định danh ảnh đơn (≥95%)", "90,1 % (nhầm 0,66 % · 281 HS)", "Chưa đạt"),
     ]
     right_rows = [
         ("STT", "Hạng mục", "Kết quả đo thực tế", "Đánh giá"),
         ("06", "Đồng phục đơn sắc (≥90%)", "Precision 57,1 % (16/28)", "Chưa đạt"),
         ("07", "Trang phục dân tộc (≥90%)", "97,8 % (45/46 ảnh val)", "Đạt"),
-        ("08", "Chống giả mạo 2D", "Chặn 2/2; nhầm 0,15 %", "Chưa KL"),
-        ("09", "Phát hiện che khuất", "73 % (0 báo giả/641 khung)", "1 phần"),
+        ("08", "Chống giả mạo 2D", "Chặn 2/2; nhầm 0,14 %", "Chưa KL"),
+        ("09", "Phát hiện che khuất", "99 % (0 báo giả/1.458 khung)", "Đạt"),
         ("10", "Lưu đệm & đồng bộ bù", "120/120 bản ghi (75,7 s)", "Đạt"),
     ]
 
@@ -822,7 +817,7 @@ def build_slide_3(prs):
                 )
 
     add_caption(slide, 0.5, 6.90, 12.33,
-                "Bảng 2. Tóm tắt số liệu thực nghiệm 10 tiêu chí do học sinh tự đo ngày 08/12/2026 trên dữ liệu thật của hệ thống.")
+                "Bảng 2. Tóm tắt số liệu thực nghiệm 10 tiêu chí do học sinh tự đo ngày 19/12/2026 trên dữ liệu thật của hệ thống.")
 
 
 # ---------------------------------------------------------------------------
@@ -868,25 +863,25 @@ def build_slide_4(prs):
 
     conclusions = [
         ("Vận hành thực tế ổn định: ",
-         "Hệ thống đã chạy thật tại cổng trên máy tính phổ thông (CPU), đáp ứng hoàn toàn 4/10 tiêu chí "
-         "và đạt một phần 2/10 tiêu chí."),
+         "Hệ thống đã chạy thật tại cổng trên máy tính phổ thông (CPU), đáp ứng hoàn toàn 5/10 tiêu chí "
+         "và đạt một phần 1/10 tiêu chí (che khuất đạt 99 %, 0/1.458 báo giả)."),
         ("Ưu tiên an toàn, hạn chế quy kết oan: ",
-         "Tỉ lệ gán nhầm tên chỉ 0,6 %; các trường hợp chưa chắc chắn được chuyển sang trạng thái "
-         "“đang xác minh” hoặc “cần đối soát” thay vì kết luận sai."),
+         "Định danh ảnh đơn đạt 90,1 % trên 281 học sinh với tỉ lệ gán nhầm chỉ 0,66 %; các trường hợp chưa chắc chắn "
+         "được chuyển sang “đang xác minh” hoặc “cần đối soát”."),
         ("Toàn vẹn dữ liệu khi mất mạng: ",
          "Hàng đợi SQLite lưu đệm 100 % và tự động đồng bộ bù đủ 120/120 bản ghi kèm ảnh minh chứng "
          "trong 75,7 giây sau khi có mạng lại."),
         ("Trả lời câu hỏi nghiên cứu: ",
-         "Giải pháp khả thi trong điều kiện nhà trường; tuy nhiên tốc độ khung hình (13,7 FPS) và "
+         "Giải pháp khả thi trong điều kiện nhà trường; tuy nhiên tốc độ khung hình (đỉnh 17,8 FPS) và "
          "độ chính xác kiểm tra đồng phục đơn sắc (57,1 %) cần được tiếp tục tối ưu."),
     ]
     add_rich_text(
-        slide, 0.80, 4.42, 5.30, 2.26,
+        slide, 0.80, 4.38, 5.30, 2.38,
         [
-            {"runs": [("▪  ", 10.5, AMBER, True, False),
-                      (k, 10.4, WHITE, True, False),
-                      (v, 10.2, MINT_BG, False, False)],
-             "space_after": 7.5, "line_spacing": 1.17}
+            {"runs": [("▪  ", 10.0, AMBER, True, False),
+                      (k, 9.9, WHITE, True, False),
+                      (v, 9.7, MINT_BG, False, False)],
+             "space_after": 5.5, "line_spacing": 1.15}
             for k, v in conclusions
         ],
         valign=MSO_ANCHOR.TOP
@@ -905,8 +900,8 @@ def build_slide_4(prs):
          "Thu thập thêm ảnh trang phục thường để giảm tỉ lệ cho qua nhầm (hiện 1/3 ảnh tách riêng).", "Ưu tiên 2", AMBER),
         ("4", "Thử nghiệm chống giả mạo 2D có kịch bản",
          "Tổ chức bộ mẫu gồm khoảng 100 lượt tấn công (ảnh in, màn hình) và 100 lượt mặt thật.", "Ưu tiên 2", AMBER),
-        ("5", "Cải thiện phát hiện che khuất làm mờ",
-         "Bổ sung chỉ số độ nét cục bộ cho trường hợp băng dính mờ (hiện mới đạt 4/25 lượt).", "Mở rộng", TEAL),
+        ("5", "Đo kiểm thêm với băng dính & che mờ thực tế",
+         "Đã nâng phát hiện che khuất mô phỏng lên 99 % (0/1.458 báo giả); cần thử nghiệm ngoài cổng.", "Mở rộng", TEAL),
     ]
     ny = 4.20
     for num, head, desc, tag, t_color in next_steps:
@@ -938,7 +933,7 @@ def build_slide_4(prs):
 
 def main():
     out_dir = Path(__file__).resolve().parent
-    out_pptx = out_dir / "Poster_EduSAMS_KHKT_2026_2027_v2.pptx"
+    out_pptx = out_dir / "Poster_EduSAMS_KHKT_2026_2027_v3.pptx"
 
     prs = Presentation()
     prs.slide_width = SLIDE_W

@@ -1,121 +1,127 @@
 {
   "fps_log": {
-    "so_cua_so_30s": 36,
-    "tong_phut": 18.0,
-    "tong_khung_hinh": 14793,
-    "fps_tb": 13.7,
-    "fps_min": 10.2,
-    "fps_max": 17.6,
-    "fps_p5": 10.6,
-    "ai_kq_s_tb": 6.36,
+    "so_cua_so_30s": 992,
+    "tong_phut": 496.0,
+    "tong_khung_hinh": 234516,
+    "fps_tb": 7.88,
+    "fps_min": 0.0,
+    "fps_max": 17.8,
+    "fps_p5": 1.5,
+    "ai_kq_s_tb": 2.58,
     "ty_le_cua_so_dat_20fps": 0.0
   },
   "face_accuracy": {
-    "so_anh": 684,
-    "so_hs": 120,
-    "anh_khong_phat_hien_mat": 87,
+    "so_anh": 1527,
+    "so_hs": 281,
+    "anh_khong_phat_hien_mat": 139,
     "genuine_LOO": {
-      "dung": 601,
-      "nham": 4,
-      "bo_sot_uncertain": 71,
-      "bo_sot_stranger": 6,
-      "tong": 682,
-      "ty_le_dung_%": 88.12
+      "dung": 1357,
+      "nham": 10,
+      "bo_sot_uncertain": 132,
+      "bo_sot_stranger": 7,
+      "tong": 1506,
+      "ty_le_dung_%": 90.11
     },
     "theo_goc": {
       "chinh_dien": {
-        "bo_sot_uncertain": 9,
-        "tong": 114,
-        "dung": 100,
-        "bo_sot_stranger": 5
+        "dung": 217,
+        "tong": 251,
+        "bo_sot_uncertain": 29,
+        "nham": 1,
+        "bo_sot_stranger": 4
       },
       "left": {
-        "nham": 1,
-        "tong": 115,
-        "dung": 96,
-        "bo_sot_uncertain": 17,
-        "bo_sot_stranger": 1
+        "dung": 227,
+        "tong": 253,
+        "nham": 3,
+        "bo_sot_uncertain": 21,
+        "bo_sot_stranger": 2
       },
       "right": {
-        "bo_sot_uncertain": 25,
-        "tong": 117,
-        "dung": 92
+        "dung": 219,
+        "tong": 256,
+        "bo_sot_uncertain": 37
       },
       "tilt": {
-        "bo_sot_uncertain": 3,
-        "tong": 111,
-        "dung": 108
+        "dung": 235,
+        "tong": 242,
+        "bo_sot_uncertain": 7
       },
       "tilt_down": {
-        "nham": 2,
-        "tong": 112,
-        "dung": 95,
-        "bo_sot_uncertain": 15
+        "dung": 215,
+        "tong": 252,
+        "bo_sot_uncertain": 32,
+        "nham": 5
       },
       "tilt_up": {
-        "bo_sot_uncertain": 2,
-        "tong": 113,
-        "dung": 110,
+        "dung": 243,
+        "tong": 251,
+        "bo_sot_uncertain": 6,
+        "bo_sot_stranger": 1,
         "nham": 1
+      },
+      "1": {
+        "dung": 1,
+        "tong": 1
       }
     },
     "impostor_LOSO": {
-      "gan_nham_ten": 24,
-      "uncertain": 600,
-      "dung_la_nguoi_la": 60,
-      "tong": 684,
-      "FAR_%": 3.51
+      "gan_nham_ten": 69,
+      "uncertain": 1406,
+      "dung_la_nguoi_la": 52,
+      "tong": 1527,
+      "FAR_%": 4.52
     }
   },
   "latency": {
-    "so_khung": 641,
-    "do_phan_giai": "1280x720",
-    "so_mat": 448,
-    "tb_ms": 33.9,
-    "p95_ms": 50.9,
-    "max_ms": 100.6,
-    "min_ms": 21.7,
-    "ty_le_duoi_100ms": 99.8
+    "so_khung": 1458,
+    "do_phan_giai": "2304x1296",
+    "so_mat": 2399,
+    "tb_ms": 49.7,
+    "p95_ms": 100.1,
+    "max_ms": 292.5,
+    "min_ms": 25.3,
+    "ty_le_duoi_100ms": 95.0
   },
   "capture": {
     "so_su_kien": 120,
     "anh_da_ghi": 240,
-    "chan_luong_camera_tb_ms": 7.64,
-    "p95_ms": 8.93,
-    "max_ms": 26.75,
-    "neu_ghi_dong_bo_tb_ms": 6.22
+    "chan_luong_camera_tb_ms": 11.13,
+    "p95_ms": 16.11,
+    "max_ms": 73.81,
+    "neu_ghi_dong_bo_tb_ms": 10.36
   },
   "occlusion": {
     "so_luot": 100,
-    "phat_hien": 73,
-    "bo_sot": 27,
-    "ty_le_": 73,
+    "phat_hien": 99,
+    "bo_sot": 1,
+    "ty_le_": 99,
     "thoi_gian_canh_bao_tb_s": 5.0,
     "max_s": 5.0,
     "bao_dong_gia_tren_khung_that": 0,
-    "so_khung_that": 641
+    "so_khung_that": 1458
   },
   "db": {
-    "attendance_tong": 4075,
+    "attendance_tong": 4190,
     "spoof_status": {
-      "FAILED": 3,
-      "PASSED": 48,
-      "REAL": 3993,
+      "FAILED": 7,
+      "PASSED": 129,
+      "REAL": 4023,
       "SKIPPED": 31
     },
     "uniform_status": {
-      "OK": 3500,
-      "UNKNOWN": 139,
-      "VIOLATION": 436
+      "OK": 3542,
+      "UNKNOWN": 143,
+      "VIOLATION": 505
     },
     "khoang_ngay": [
       "2026-09-10",
-      "2026-12-08"
+      "2026-12-16"
     ],
-    "canh_bao_nguoi_la": 1199,
+    "canh_bao_nguoi_la": 1210,
     "canh_bao_theo_loai": {
       "CAMERA_OCCLUSION": 191,
-      "STRANGER": 1008
+      "STRANGER": 1019
     }
   }
 }
