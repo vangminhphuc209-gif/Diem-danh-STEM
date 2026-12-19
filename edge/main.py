@@ -1431,7 +1431,7 @@ def run(args=None):
             return
         # go2rtc dang lay hinh tu IP cu -> doi nguon ngay (AI + nguoi xem RAW dung chung luong nay)
         if str(new_url).lower().startswith("rtsp://"):
-            if go2rtc_update_stream(f"cam_{int(args.cam_id)}_raw", new_url):
+            if go2rtc_update_stream(f"cam_{int(args.cam_id)}_raw", f"{new_url}#backchannel=0"):
                 print(f"[CAMERA] Da chuyen go2rtc sang IP moi cua Tram #{args.cam_id}.")
         _conf_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "cameras.json")
         try:

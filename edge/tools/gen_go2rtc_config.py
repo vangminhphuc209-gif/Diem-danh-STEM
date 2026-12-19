@@ -134,7 +134,9 @@ def generate_config():
         # 2. Luồng RAW gốc trực tiếp từ RTSP (0% CPU, cực mượt):
         if rtsp_url and rtsp_url.startswith("rtsp://"):
             lines.append(f"  cam_{cam_id}_raw:")
-            lines.append(f"    - \"{rtsp_url}\"")
+            # #backchannel=0: không mở kênh âm thanh 2 chiều (nói xuống loa camera). Camera này
+            # có track audio sendonly; go2rtc xin backchannel thì camera ngắt RTSP liên tục (EOF).
+            lines.append(f"    - \"{rtsp_url}#backchannel=0\"")
 
     lines.append("")
     content = "\n".join(lines)
