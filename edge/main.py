@@ -121,7 +121,7 @@ from utils import (
     draw_overlay, draw_banner, draw_clock, draw_stats,
     print_log, NetworkChecker, FPSCounter
 )
-from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker, open_video_capture, _mask_url
+from face_engine import FaceEngine, ThreadedCamera, AsyncFaceWorker, open_video_capture, _mask_url, go2rtc_update_stream
 from stranger_filter import StrangerGate
 from face_voter import FaceVoter
 
@@ -1429,6 +1429,10 @@ def run(args=None):
         cam_source = new_url
         if not getattr(args, "cam_id", None):
             return
+        # go2rtc dang lay hinh tu IP cu -> doi nguon ngay (AI + nguoi xem RAW dung chung luong nay)
+        if str(new_url).lower().startswith("rtsp://"):
+            if go2rtc_update_stream(f"cam_{int(args.cam_id)}_raw", new_url):
+                print(f"[CAMERA] Da chuyen go2rtc sang IP moi cua Tram #{args.cam_id}.")
         _conf_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "cameras.json")
         try:
             with open(_conf_json, "r", encoding="utf-8") as _f:
@@ -1462,7 +1466,9 @@ def run(args=None):
     if ASYNC_CAMERA_ENABLE:
         print(f"[CAMERA] Khoi chay ThreadedCamera doc lap -> {_mask_url(cam_source)} (max {cam_w}x{cam_h})")
         cap = ThreadedCamera(cam_source, width=cam_w, height=cam_h,
-                             on_source_changed=_on_camera_ip_changed)
+                             on_source_changed=_on_camera_ip_changed,
+                             relay_stream=(f"cam_{int(args.cam_id)}_raw"
+                                           if getattr(args, "cam_id", None) else None))
     else:
         cap = open_video_capture(cam_source, cam_w, cam_h)
         if not cap.isOpened():

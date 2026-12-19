@@ -1288,18 +1288,28 @@ RTSP_FFMPEG_OPTIONS = (
     "rtsp_transport;tcp|allowed_media_types;video|flags;low_delay|"
     "probesize;500000|analyzeduration;500000"
 )
+# Đọc qua go2rtc (rtsp://127.0.0.1:8554/...): go2rtc đã kéo luồng camera từ trước nên trạm vào
+# GIỮA chừng, phải chờ tới khung khóa (keyframe) kế tiếp mới biết kích thước hình (camera này
+# không gửi VPS trong SDP). Cho FFmpeg chờ tới 8s thay vì 0.5s; mạng nội bộ nên không tốn gì thêm.
+RELAY_FFMPEG_OPTIONS = (
+    "rtsp_transport;tcp|allowed_media_types;video|flags;low_delay|"
+    "probesize;5000000|analyzeduration;8000000"
+)
+RELAY_OPEN_TIMEOUT_MS = 20000
 
 
 def is_network_source(src: Any) -> bool:
     return isinstance(src, str) and not src.strip().isdigit()
 
 
-def open_video_capture(src: Any, width: int = 1280, height: int = 720) -> "cv2.VideoCapture":
-    """Mở camera: RTSP/HTTP qua FFmpeg (TCP, timeout ngắn), webcam qua DirectShow trên Windows."""
+def open_video_capture(src: Any, width: int = 1280, height: int = 720,
+                       relay: bool = False) -> "cv2.VideoCapture":
+    """Mở camera: RTSP/HTTP qua FFmpeg (TCP, timeout ngắn), webcam qua DirectShow trên Windows.
+    relay=True: nguồn là luồng phát lại của go2rtc trên máy trạm (chờ keyframe lâu hơn)."""
     if is_network_source(src):
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = RTSP_FFMPEG_OPTIONS
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = RELAY_FFMPEG_OPTIONS if relay else RTSP_FFMPEG_OPTIONS
         params = [
-            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_OPEN_TIMEOUT_MS,
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RELAY_OPEN_TIMEOUT_MS if relay else RTSP_OPEN_TIMEOUT_MS,
             cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MS,
         ]
         try:
@@ -1335,6 +1345,32 @@ def _mask_url(src: Any) -> str:
 # =============================================================================
 # THREADED CAMERA STREAM (Zero-Lag Capture + Tự kết nối lại + Tự dò IP mới)
 # =============================================================================
+GO2RTC_API = "http://127.0.0.1:1984"
+GO2RTC_RTSP = "rtsp://127.0.0.1:8554"
+
+
+def go2rtc_has_stream(name: str, timeout: float = 0.8) -> bool:
+    """go2rtc tren chinh may tram dang chay va co khai bao luong `name` (vd cam_1229_raw)?"""
+    try:
+        import json as _json
+        with urllib.request.urlopen(f"{GO2RTC_API}/api/streams", timeout=timeout) as resp:
+            return name in (_json.loads(resp.read() or b"{}") or {})
+    except Exception:
+        return False
+
+
+def go2rtc_update_stream(name: str, src: str, timeout: float = 2.0) -> bool:
+    """Doi nguon cua 1 luong go2rtc dang chay (vd camera doi IP) ma khong can khoi dong lai go2rtc."""
+    try:
+        import urllib.parse as _up
+        q = _up.urlencode({"name": name, "src": src})
+        req = urllib.request.Request(f"{GO2RTC_API}/api/streams?{q}", method="PUT")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 class ThreadedCamera:
     """
     Luồng đọc camera nền độc lập.
@@ -1343,6 +1379,10 @@ class ThreadedCamera:
     - Mất hình -> tự kết nối lại (giãn cách 2s, 4s, 8s... tối đa 15s).
     - Camera RTSP mất kết nối lâu -> tự dò IP mới của camera trong mạng LAN
       (nhận đúng camera theo địa chỉ MAC), thay IP và kết nối lại.
+    - relay_stream (vd "cam_1229_raw"): nếu go2rtc trên máy trạm đang chạy thì đọc hình qua
+      go2rtc (rtsp://127.0.0.1:8554/...) để camera chỉ phải phục vụ 1 kết nối (go2rtc chia
+      cho cả AI lẫn người xem RAW). go2rtc tắt / lỗi -> tự nối thẳng camera như cũ.
+      Chẩn đoán mật khẩu, đường dẫn, dò IP mới vẫn làm trên địa chỉ camera thật (self.src).
     """
 
     MIN_RETRY_S = 2.0
@@ -1353,7 +1393,7 @@ class ThreadedCamera:
     AUTH_FAIL_RETRY_S = 180.0
 
     def __init__(self, src: Any = 0, width: int = 1280, height: int = 720,
-                 on_source_changed=None):
+                 on_source_changed=None, relay_stream: Optional[str] = None):
         if isinstance(src, str):
             clean_src = src.strip().strip('"\'')
             self.src = int(clean_src) if clean_src.isdigit() else clean_src
@@ -1363,6 +1403,9 @@ class ThreadedCamera:
         self.width = width
         self.height = height
         self.on_source_changed = on_source_changed   # callback(new_url) khi đổi IP camera
+        self.relay_stream = relay_stream if (isinstance(self.src, str)
+                                             and self.src.lower().startswith("rtsp://")) else None
+        self.via_relay = False      # Phiên hiện tại đang đọc qua go2rtc?
         self.last_error = ""  # "AUTH" (sai mật khẩu / camera khóa), "PATH" (sai đường dẫn) hoặc ""
 
         self.cap = None
@@ -1398,12 +1441,23 @@ class ThreadedCamera:
                     time.sleep(0.5)
         except Exception:
             pass
-        self.cap = open_video_capture(self.src, self.width, self.height)
-        if not self.cap.isOpened():
-            return False
-        ok, frame = self.cap.read()
-        if not ok or frame is None:
-            return False
+        frame = None
+        if self.relay_stream and go2rtc_has_stream(self.relay_stream):
+            frame = self._open(f"{GO2RTC_RTSP}/{self.relay_stream}", relay=True)
+            if frame is not None:
+                if not self.via_relay:
+                    print(f"[CAMERA] Doc hinh qua go2rtc ({self.relay_stream}) -> camera chi con 1 ket noi.")
+                self.via_relay = True
+            elif self.cap is not None:
+                self.cap.release()
+                self.cap = None
+        if frame is None:
+            frame = self._open(self.src)
+            if frame is None:
+                return False
+            if self.via_relay or (self.relay_stream and not self._ever_connected):
+                print("[CAMERA] go2rtc chua san sang -> tam noi thang camera.")
+            self.via_relay = False
         self._publish(frame)
         # Lần đầu kết nối: chờ 10s để cảm biến camera ổn định phơi sáng.
         # Kết nối lại sau rớt mạng ngắn: cảm biến vẫn đang chạy bình thường -> chỉ cần nghỉ 3s.
@@ -1418,6 +1472,14 @@ class ThreadedCamera:
             except Exception:
                 pass
         return True
+
+    def _open(self, src, relay: bool = False):
+        """Mo nguon va doc khung dau tien; tra ve frame hoac None."""
+        self.cap = open_video_capture(src, self.width, self.height, relay=relay)
+        if not self.cap.isOpened():
+            return None
+        ok, frame = self.cap.read()
+        return frame if ok and frame is not None else None
 
     def _rtsp_status(self):
         """Mã RTSP khi DESCRIBE (200/401/404) hoặc None nếu không kết nối được / không phải RTSP."""
